@@ -12,17 +12,20 @@ export type AnalysisPhase =
   | "not_catalog"
   | "error"
 
-export function useProductAnalysis(itemId: string | null) {
+export function useProductAnalysis(itemId: string | null, sourceInput?: string | null) {
   const [phase, setPhase] = useState<AnalysisPhase>("idle")
   const [data, setData] = useState<FullAnalysis | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const fetch_ = useCallback(async (id: string) => {
+  const fetch_ = useCallback(async (id: string, source?: string | null) => {
     setPhase("loading")
     setError(null)
     setData(null)
     try {
-      const res = await fetch(`/api/ml/analysis/${id}?ts=${Date.now()}`, {
+      const params = new URLSearchParams({ ts: String(Date.now()) })
+      if (source && source !== id) params.set("sourceUrl", source)
+
+      const res = await fetch(`/api/ml/analysis/${encodeURIComponent(id)}?${params}`, {
         cache: "no-store",
       })
       const json = await res.json()
@@ -43,7 +46,7 @@ export function useProductAnalysis(itemId: string | null) {
   useEffect(() => {
     if (itemId) {
       queueMicrotask(() => {
-        void fetch_(itemId)
+        void fetch_(itemId, sourceInput)
       })
     } else {
       queueMicrotask(() => {
@@ -52,11 +55,11 @@ export function useProductAnalysis(itemId: string | null) {
         setError(null)
       })
     }
-  }, [itemId, fetch_])
+  }, [itemId, sourceInput, fetch_])
 
   const refresh = useCallback(() => {
-    if (itemId) fetch_(itemId)
-  }, [itemId, fetch_])
+    if (itemId) fetch_(itemId, sourceInput)
+  }, [itemId, sourceInput, fetch_])
 
   return { phase, data, error, refresh }
 }

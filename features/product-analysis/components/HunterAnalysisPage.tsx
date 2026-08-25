@@ -18,6 +18,7 @@ import {
   Filter,
   Package,
   MapPin,
+  Store,
   X,
   Download,
 } from "lucide-react"
@@ -33,16 +34,12 @@ import { AnalysisEmpty } from "./AnalysisEmpty"
 import { CatalogOverview } from "./CatalogOverview"
 import { CompetitorTable } from "./CompetitorTable"
 import { AnalysisDiagnostics } from "./AnalysisDiagnostics"
+import { SupplierAnalysisPanel } from "./SupplierAnalysisPanel"
 import type { CompetitorEntry } from "@/features/product-analysis/domain/types"
-
-function parseMlId(input: string): string | null {
-  const trimmed = input.trim()
-  const match = trimmed.match(/ML[A-Z][-]?\d+/i)
-  if (!match) return null
-  return match[0].toUpperCase().replace("-", "")
-}
+import { extractMercadoLivreAnalysisId } from "@/features/product-analysis/utils/analysis-id"
 
 type RecentSearch = { id: string; title: string; timestamp: number }
+type HunterAnalysisMode = "listing" | "prepurchase"
 
 type ExtensionStockStatus = "idle" | "waiting" | "scanning" | "success" | "unavailable" | "error"
 
@@ -146,26 +143,35 @@ function itemIdFromUrl(): string | null {
   if (typeof window === "undefined") return null
   const itemIdFromQuery = new URLSearchParams(window.location.search).get("itemId")
   if (!itemIdFromQuery) return null
-  return parseMlId(itemIdFromQuery)
+  return extractMercadoLivreAnalysisId(itemIdFromQuery)
 }
 
-export function HunterAnalysisPage() {
-  const initialItemId = itemIdFromUrl()
+export function HunterAnalysisPage({
+  initialMode = "listing",
+}: {
+  initialMode?: HunterAnalysisMode
+}) {
+  const initialItemId = initialMode === "listing" ? itemIdFromUrl() : null
+  const [activeMode, setActiveMode] = useState<HunterAnalysisMode>(initialMode)
   const [searchInput, setSearchInput] = useState(initialItemId ?? "")
   const [activeItemId, setActiveItemId] = useState<string | null>(initialItemId)
+  const [activeSourceInput, setActiveSourceInput] = useState<string | null>(initialItemId)
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>([])
   const [searchError, setSearchError] = useState<string | null>(null)
   const lastRecordedId = useRef<string | null>(null)
 
-  const { phase, data, error, refresh } = useProductAnalysis(activeItemId)
+  const { phase, data, error, refresh } = useProductAnalysis(activeItemId, activeSourceInput)
 
   const handleAnalyze = useCallback(() => {
     setSearchError(null)
-    const mlId = parseMlId(searchInput)
+    const mlId = extractMercadoLivreAnalysisId(searchInput)
     if (!mlId) {
-      setSearchError("Insira um link ou ID valido do Mercado Livre (ex: MLB1234567890)")
+      setSearchError(
+        "Insira um link ou ID valido do Mercado Livre (ex: MLB123, MLB-P, MLBU ou link com wid).",
+      )
       return
     }
+    setActiveSourceInput(searchInput)
     setActiveItemId(mlId)
   }, [searchInput])
 
@@ -190,12 +196,14 @@ export function HunterAnalysisPage() {
 
   const handleBack = useCallback(() => {
     setActiveItemId(null)
+    setActiveSourceInput(null)
     setSearchError(null)
     lastRecordedId.current = null
   }, [])
 
   const handleLoadRecent = useCallback((id: string) => {
     setSearchInput(id)
+    setActiveSourceInput(id)
     setActiveItemId(id)
     lastRecordedId.current = null
   }, [])
@@ -232,8 +240,7 @@ export function HunterAnalysisPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Analise de Anuncio</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Analise anuncios e catalogos do Mercado Livre para ver metricas de vendas, informacoes
-              do vendedor e desempenho.
+              Analise anuncios individuais ou rode a pre-compra de fornecedores com margem real.
             </p>
           </div>
           <Button asChild variant="outline" className="shrink-0 gap-2">
@@ -245,93 +252,136 @@ export function HunterAnalysisPage() {
         </div>
       )}
 
-      {/* Search bar */}
-      <div className="space-y-1.5">
-        <div className="flex gap-2">
-          <Input
-            placeholder="Cole o link do Mercado Livre (https://mercadolivre.com.br/.../p/MLB... ou https://produto.mercadolivre.com.br/MLB-...)"
-            value={searchInput}
-            onChange={(e) => {
-              setSearchInput(e.target.value)
-              setSearchError(null)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleAnalyze()
-            }}
-            className="flex-1"
-          />
-          <Button
-            className="shrink-0 gap-2 bg-orange-500 text-white hover:bg-orange-600 dark:bg-orange-600 dark:hover:bg-orange-500"
-            onClick={handleAnalyze}
-            disabled={phase === "loading"}
-          >
-            <Search className="size-4" />
-            Analisar
-          </Button>
-        </div>
-        {searchError && <p className="text-xs text-destructive">{searchError}</p>}
-      </div>
-
-      {/* ── Empty state ── */}
       {!isShowingResults && (
+        <div className="grid gap-2 rounded-2xl border bg-muted/30 p-1 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setActiveMode("listing")}
+            className={
+              activeMode === "listing"
+                ? "rounded-xl bg-background px-4 py-3 text-left text-sm font-semibold shadow-sm"
+                : "rounded-xl px-4 py-3 text-left text-sm text-muted-foreground transition hover:bg-background/60"
+            }
+          >
+            <Search className="mr-2 inline size-4" />
+            Anuncio individual
+            <span className="mt-1 block text-xs font-normal text-muted-foreground">
+              Link ou ID do ML para concorrencia, catalogo e diagnosticos.
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveMode("prepurchase")}
+            className={
+              activeMode === "prepurchase"
+                ? "rounded-xl bg-background px-4 py-3 text-left text-sm font-semibold shadow-sm"
+                : "rounded-xl px-4 py-3 text-left text-sm text-muted-foreground transition hover:bg-background/60"
+            }
+          >
+            <Store className="mr-2 inline size-4" />
+            Pre-compra
+            <span className="mt-1 block text-xs font-normal text-muted-foreground">
+              Lista de fornecedor, custo alvo e decisao de compra.
+            </span>
+          </button>
+        </div>
+      )}
+
+      {activeMode === "prepurchase" && !isShowingResults ? (
+        <SupplierAnalysisPanel />
+      ) : (
         <>
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <div className="mb-4 rounded-2xl bg-orange-50 p-5 dark:bg-orange-950/30">
-              <BarChart3 className="size-10 text-orange-500" />
+          {/* Search bar */}
+          <div className="space-y-1.5">
+            <div className="flex gap-2">
+              <Input
+                placeholder="Cole o link do Mercado Livre (MLB, catalogo /p/MLB-P..., /up/MLBU... ou link com wid)"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value)
+                  setSearchError(null)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleAnalyze()
+                }}
+                className="flex-1"
+              />
+              <Button
+                className="shrink-0 gap-2 bg-orange-500 text-white hover:bg-orange-600 dark:bg-orange-600 dark:hover:bg-orange-500"
+                onClick={handleAnalyze}
+                disabled={phase === "loading"}
+              >
+                <Search className="size-4" />
+                Analisar
+              </Button>
             </div>
-            <h3 className="text-lg font-semibold">Analise anuncios do Mercado Livre</h3>
-            <p className="mt-1 max-w-md text-sm text-muted-foreground">
-              Cole o link ou ID de um anuncio e veja metricas de vendas, informacoes do vendedor e
-              desempenho em segundos.
-            </p>
+            {searchError && <p className="text-xs text-destructive">{searchError}</p>}
           </div>
 
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold">Buscas Recentes</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {recentSearches.length === 0 ? (
-                <p className="py-4 text-center text-xs text-muted-foreground">
-                  Nenhuma busca recente
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {recentSearches.map((s) => (
-                    <button
-                      key={s.id}
-                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-muted"
-                      onClick={() => handleLoadRecent(s.id)}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Search className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{s.title}</span>
-                      </div>
-                      <span className="ml-2 shrink-0 text-xs text-muted-foreground">Carregar</span>
-                    </button>
-                  ))}
+          {/* Empty state */}
+          {!isShowingResults && (
+            <>
+              <div className="flex flex-col items-center justify-center py-16 text-center">
+                <div className="mb-4 rounded-2xl bg-orange-50 p-5 dark:bg-orange-950/30">
+                  <BarChart3 className="size-10 text-orange-500" />
                 </div>
-              )}
-            </CardContent>
-          </Card>
+                <h3 className="text-lg font-semibold">Analise anuncios do Mercado Livre</h3>
+                <p className="mt-1 max-w-md text-sm text-muted-foreground">
+                  Cole o link ou ID de um anuncio e veja metricas de vendas, informacoes do vendedor
+                  e desempenho em segundos.
+                </p>
+              </div>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm font-semibold">Buscas Recentes</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {recentSearches.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-muted-foreground">
+                      Nenhuma busca recente
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {recentSearches.map((s) => (
+                        <button
+                          key={s.id}
+                          className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-muted"
+                          onClick={() => handleLoadRecent(s.id)}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Search className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{s.title}</span>
+                          </div>
+                          <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                            Carregar
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          {/* Loading */}
+          {isShowingResults && phase === "loading" && <AnalysisLoading />}
+
+          {/* Error */}
+          {isShowingResults && phase === "error" && (
+            <AnalysisError message={error ?? "Erro desconhecido"} onRetry={refresh} />
+          )}
+
+          {/* Results */}
+          {isShowingResults &&
+            (phase === "success" ||
+              phase === "partial" ||
+              phase === "no_competitors" ||
+              phase === "not_catalog") &&
+            data && <AnalysisResults data={data} refresh={refresh} phase={phase} />}
         </>
       )}
-
-      {/* ── Loading ── */}
-      {isShowingResults && phase === "loading" && <AnalysisLoading />}
-
-      {/* ── Error ── */}
-      {isShowingResults && phase === "error" && (
-        <AnalysisError message={error ?? "Erro desconhecido"} onRetry={refresh} />
-      )}
-
-      {/* ── Results ── */}
-      {isShowingResults &&
-        (phase === "success" ||
-          phase === "partial" ||
-          phase === "no_competitors" ||
-          phase === "not_catalog") &&
-        data && <AnalysisResults data={data} refresh={refresh} phase={phase} />}
     </div>
   )
 }

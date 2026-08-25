@@ -7,6 +7,7 @@ import { api } from "@/convex/_generated/api"
 import { requireMlConnection } from "@/lib/mercadolivre/server"
 import { jsonOk, jsonError } from "@/lib/mercadolivre/http"
 import { getProductAnalysis } from "@/features/product-analysis/application/get-product-analysis"
+import { extractMercadoLivreAnalysisId } from "@/features/product-analysis/utils/analysis-id"
 import { MlUpstreamError } from "@/features/product-analysis/infra/ml-api"
 import type { FullAnalysis } from "@/features/product-analysis/domain/types"
 
@@ -55,12 +56,20 @@ async function saveAnalysisSnapshot(appUserId: string, analysis: FullAnalysis) {
   })
 }
 
-export async function GET(_req: Request, { params }: { params: Promise<{ itemId: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ itemId: string }> }) {
   const { itemId } = await params
   if (!itemId) return jsonError("Missing itemId", 400)
+  const sourceUrl = new URL(req.url).searchParams.get("sourceUrl")
+  const normalizedItemId =
+    (sourceUrl ? extractMercadoLivreAnalysisId(sourceUrl) : null) ??
+    extractMercadoLivreAnalysisId(itemId)
+  if (!normalizedItemId) return jsonError("ID Mercado Livre invalido.", 400)
 
   console.log(`\n${"=".repeat(60)}`)
-  console.log(`[analysis route] START itemId=${itemId}`)
+  console.log(`[analysis route] START itemId=${normalizedItemId}`)
+  if (sourceUrl) {
+    console.log(`[analysis route] sourceUrlResolved=${normalizedItemId}`)
+  }
   console.log(`${"=".repeat(60)}`)
 
   let token: string
@@ -78,7 +87,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ itemId:
   }
 
   try {
-    const analysis = await getProductAnalysis(token, itemId)
+    const analysis = await getProductAnalysis(token, normalizedItemId)
     try {
       await saveAnalysisSnapshot(appUserId, analysis)
     } catch (snapshotErr) {

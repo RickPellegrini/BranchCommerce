@@ -2,6 +2,8 @@ import type {
   FullAnalysis,
   MlItemFull,
   MlProduct,
+  MlUserProductFamily,
+  MlUserProduct,
   CatalogCompetitor,
   CompetitorEntry,
   AnalysisDataSource,
@@ -13,6 +15,9 @@ import { createAnalysisLogger } from "@/features/product-analysis/infra/logger"
 import {
   getItem,
   getProduct,
+  getUserProduct,
+  getUserProductFamily,
+  getUserItemsByUserProduct,
   getAllProductItems,
   getSellersBatch,
   getItemsReferenceStockBatch,
@@ -22,6 +27,11 @@ import {
   MlUpstreamError,
 } from "@/features/product-analysis/infra/ml-api"
 import { dateRange } from "@/features/product-analysis/utils/dates"
+import {
+  classifyMercadoLivreAnalysisId,
+  extractMercadoLivreAnalysisId,
+  normalizeMercadoLivreAnalysisId,
+} from "@/features/product-analysis/utils/analysis-id"
 import { buildCatalogSection } from "@/features/product-analysis/application/build-catalog-section"
 import { aggregateCompetitors } from "@/features/product-analysis/application/aggregate-competitors"
 
@@ -59,6 +69,13 @@ const SOURCE_DEFS: Record<
   catalog_product: {
     key: "catalog_product",
     label: "Produto de catalogo",
+    kind: "mercadolivre_api",
+    status: "skipped",
+    used: false,
+  },
+  user_product: {
+    key: "user_product",
+    label: "User Product",
     kind: "mercadolivre_api",
     status: "skipped",
     used: false,
@@ -248,96 +265,322 @@ function synthesizeItem(product: MlProduct, firstListing: CatalogCompetitor): Ml
 
 // ─── Step 1: Catalog-first resolution ───────────────────────────────
 
+function uniqueStrings(values: Array<string | null | undefined>) {
+  return [...new Set(values.filter((value): value is string => Boolean(value)))]
+}
+
+function collectStringValuesByKey(value: unknown, keyPattern: RegExp): string[] {
+  const found: string[] = []
+
+  function visit(node: unknown, parentKey = "") {
+    if (typeof node === "string") {
+      if (keyPattern.test(parentKey)) found.push(node)
+      return
+    }
+    if (!node || typeof node !== "object") return
+
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, parentKey)
+      return
+    }
+
+    for (const [key, child] of Object.entries(node)) {
+      if (typeof child === "string") {
+        if (keyPattern.test(key) || keyPattern.test(parentKey)) found.push(child)
+        continue
+      }
+      visit(child, key)
+    }
+  }
+
+  visit(value)
+  return found
+}
+
+function collectAnalysisIds(value: unknown) {
+  const found: string[] = []
+
+  function visit(node: unknown) {
+    if (typeof node === "string") {
+      const normalized = extractMercadoLivreAnalysisId(node)
+      if (normalized) found.push(normalized)
+      return
+    }
+    if (!node || typeof node !== "object") return
+
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+
+    for (const child of Object.values(node)) {
+      visit(child)
+    }
+  }
+
+  visit(value)
+  return uniqueStrings(found)
+}
+
+function isLikelyItemId(value: string) {
+  return classifyMercadoLivreAnalysisId(value) === "item" && value.replace(/\D/g, "").length >= 8
+}
+
+function extractUserProductCatalogCandidates(userProduct: MlUserProduct | MlUserProductFamily) {
+  const directCatalogId =
+    "catalog_product_id" in userProduct && typeof userProduct.catalog_product_id === "string"
+      ? userProduct.catalog_product_id
+      : undefined
+
+  return uniqueStrings([
+    directCatalogId,
+    ...collectStringValuesByKey(userProduct, /catalog.*product.*id|catalog_product_id/i),
+    ...collectAnalysisIds(userProduct).filter(
+      (value) => classifyMercadoLivreAnalysisId(value) === "catalog_product",
+    ),
+  ])
+    .map((value) => normalizeMercadoLivreAnalysisId(value))
+    .filter(
+      (value): value is string => classifyMercadoLivreAnalysisId(value ?? "") === "catalog_product",
+    )
+}
+
+function extractUserProductItemCandidates(userProduct: MlUserProduct | MlUserProductFamily) {
+  const directItems =
+    "items" in userProduct && Array.isArray(userProduct.items)
+      ? userProduct.items.flatMap((item) => [item.id, item.item_id])
+      : []
+
+  return uniqueStrings([
+    ...directItems,
+    ...collectStringValuesByKey(userProduct, /^item_id$|^item_ids$|marketplace_items|^items$/i),
+    ...collectAnalysisIds(userProduct).filter(isLikelyItemId),
+  ])
+    .map((value) => normalizeMercadoLivreAnalysisId(value))
+    .filter((value): value is string => {
+      if (!value) return false
+      return isLikelyItemId(value)
+    })
+}
+
+function extractNestedUserProductCandidates(
+  value: MlUserProduct | MlUserProductFamily,
+  currentId: string,
+) {
+  return collectAnalysisIds(value).filter(
+    (candidate) =>
+      classifyMercadoLivreAnalysisId(candidate) === "user_product" && candidate !== currentId,
+  )
+}
+
+function extractUserProductSellerId(userProduct: MlUserProduct) {
+  const sellerId = Number(userProduct.seller_id ?? userProduct.user_id)
+  return Number.isFinite(sellerId) && sellerId > 0 ? sellerId : null
+}
+
 async function resolveId(
   rawId: string,
   token: string,
   logger: ReturnType<typeof createAnalysisLogger>,
   recordSource: RecordSource,
 ): Promise<ResolveResult> {
-  // Strategy A — catalog-first: /products/{rawId}/items + /products/{rawId}
-  logger.log("resolve:A", `GET /products/${rawId}/items (with token)`)
-  const catalogT0 = Date.now()
-  try {
-    const [itemsRes, product] = await Promise.all([
-      getAllProductItems(rawId, token),
-      getProduct(rawId, token),
-    ])
-    const listings = itemsRes ?? []
-    recordSource("catalog_product_items", listings.length > 0 ? "success" : "unavailable", {
-      endpoint: `/products/${rawId}/items`,
-      count: listings.length,
-      used: listings.length > 0,
-      durationMs: Date.now() - catalogT0,
-      detail: listings.length > 0 ? "Catalogo resolvido com anuncios." : "Catalogo sem anuncios.",
-    })
-    recordSource("catalog_product", "success", {
-      endpoint: `/products/${rawId}`,
-      used: listings.length > 0,
-      durationMs: Date.now() - catalogT0,
-      detail: product.name,
-    })
+  const normalizedId = normalizeMercadoLivreAnalysisId(rawId) ?? rawId
+  const idKind = classifyMercadoLivreAnalysisId(normalizedId)
 
-    if (listings.length > 0) {
-      logger.log("resolve:A", `✓ CATALOG_RESOLVED — "${product.name}", ${listings.length} listings`)
-      return {
-        type: "catalog_product",
-        catalogProductId: rawId,
-        listings,
-        product,
+  async function tryResolveCatalogProduct(catalogProductId: string): Promise<ResolveResult | null> {
+    logger.log("resolve:A", `GET /products/${catalogProductId}/items (with token)`)
+    const catalogT0 = Date.now()
+    try {
+      const [itemsRes, product] = await Promise.all([
+        getAllProductItems(catalogProductId, token),
+        getProduct(catalogProductId, token),
+      ])
+      const listings = itemsRes ?? []
+      recordSource("catalog_product_items", listings.length > 0 ? "success" : "unavailable", {
+        endpoint: `/products/${catalogProductId}/items`,
+        count: listings.length,
+        used: listings.length > 0,
+        durationMs: Date.now() - catalogT0,
+        detail: listings.length > 0 ? "Catalogo resolvido com anuncios." : "Catalogo sem anuncios.",
+      })
+      recordSource("catalog_product", "success", {
+        endpoint: `/products/${catalogProductId}`,
+        used: listings.length > 0,
+        durationMs: Date.now() - catalogT0,
+        detail: product.name,
+      })
+
+      if (listings.length > 0) {
+        logger.log(
+          "resolve:A",
+          `✓ CATALOG_RESOLVED — "${product.name}", ${listings.length} listings`,
+        )
+        return {
+          type: "catalog_product",
+          catalogProductId,
+          listings,
+          product,
+        }
+      }
+      logger.log("resolve:A", `✗ 0 listings — not a valid catalog`)
+    } catch (err: unknown) {
+      recordSource("catalog_product_items", "failed", {
+        endpoint: `/products/${catalogProductId}/items`,
+        used: false,
+        durationMs: Date.now() - catalogT0,
+        error: sourceError(err),
+      })
+      recordSource("catalog_product", "failed", {
+        endpoint: `/products/${catalogProductId}`,
+        used: false,
+        durationMs: Date.now() - catalogT0,
+        error: sourceError(err),
+      })
+      if (err instanceof MlUpstreamError) {
+        logger.log("resolve:A", `✗ ML ${err.mlStatus} — not a catalog_product_id`)
+      } else {
+        logger.log("resolve:A", `✗ ${String(err)}`)
       }
     }
-    logger.log("resolve:A", `✗ 0 listings — not a valid catalog`)
-  } catch (err: unknown) {
-    recordSource("catalog_product_items", "failed", {
-      endpoint: `/products/${rawId}/items`,
-      used: false,
-      durationMs: Date.now() - catalogT0,
-      error: sourceError(err),
-    })
-    recordSource("catalog_product", "failed", {
-      endpoint: `/products/${rawId}`,
-      used: false,
-      durationMs: Date.now() - catalogT0,
-      error: sourceError(err),
-    })
-    if (err instanceof MlUpstreamError) {
-      logger.log("resolve:A", `✗ ML ${err.mlStatus} — not a catalog_product_id`)
-    } else {
-      logger.log("resolve:A", `✗ ${String(err)}`)
+    return null
+  }
+
+  async function tryResolveItem(itemId: string): Promise<ResolveResult | null> {
+    logger.log("resolve:B", `GET /items/${itemId} (with token)`)
+    const itemT0 = Date.now()
+    try {
+      const item = await getItem(itemId, token)
+      recordSource("item", "success", {
+        endpoint: `/items/${itemId}`,
+        used: true,
+        durationMs: Date.now() - itemT0,
+        detail: item.title,
+      })
+      logger.log(
+        "resolve:B",
+        `✓ ITEM_RESOLVED — "${item.title}" (catalog=${item.catalog_product_id ?? "none"})`,
+      )
+      return { type: "item", item }
+    } catch (err: unknown) {
+      recordSource("item", "failed", {
+        endpoint: `/items/${itemId}`,
+        used: false,
+        durationMs: Date.now() - itemT0,
+        error: sourceError(err),
+      })
+      if (err instanceof MlUpstreamError) {
+        logger.log("resolve:B", `✗ ML ${err.mlStatus}: ${err.bodyText.slice(0, 200)}`)
+      } else {
+        logger.log("resolve:B", `✗ ${String(err)}`)
+      }
+    }
+    return null
+  }
+
+  if (idKind === "user_product") {
+    logger.log("resolve:UP", `GET /user-products/${normalizedId} (with token)`)
+    const userProductT0 = Date.now()
+    try {
+      const userProduct = await getUserProduct(normalizedId, token)
+      recordSource("user_product", "success", {
+        endpoint: `/user-products/${normalizedId}`,
+        used: true,
+        durationMs: Date.now() - userProductT0,
+        detail: userProduct.family_id
+          ? `family ${userProduct.family_id}`
+          : "User Product resolvido.",
+      })
+
+      let family: MlUserProductFamily | null = null
+      const familyId = typeof userProduct.family_id === "string" ? userProduct.family_id : null
+      if (familyId) {
+        const siteId = typeof userProduct.site_id === "string" ? userProduct.site_id : "MLB"
+        logger.log("resolve:UP", `GET /sites/${siteId}/user-products-families/${familyId}`)
+        family = await getUserProductFamily(siteId, familyId, token).catch((err: unknown) => {
+          logger.log("resolve:UP", `family failed: ${sourceError(err)}`)
+          return null
+        })
+      }
+
+      const relatedUserProducts = uniqueStrings([
+        ...extractNestedUserProductCandidates(userProduct, normalizedId),
+        ...(family ? extractNestedUserProductCandidates(family, normalizedId) : []),
+      ]).slice(0, 5)
+
+      const relatedUserProductPayloads = (
+        await Promise.allSettled(
+          relatedUserProducts.map((candidateId) => getUserProduct(candidateId, token)),
+        )
+      )
+        .filter(
+          (result): result is PromiseFulfilledResult<MlUserProduct> =>
+            result.status === "fulfilled",
+        )
+        .map((result) => result.value)
+
+      const catalogCandidates = uniqueStrings([
+        ...extractUserProductCatalogCandidates(userProduct),
+        ...(family ? extractUserProductCatalogCandidates(family) : []),
+        ...relatedUserProductPayloads.flatMap((payload) =>
+          extractUserProductCatalogCandidates(payload),
+        ),
+      ])
+      for (const catalogProductId of catalogCandidates) {
+        const resolved = await tryResolveCatalogProduct(catalogProductId)
+        if (resolved) return resolved
+      }
+
+      const sellerId = extractUserProductSellerId(userProduct)
+      const itemCandidatesFromSearch =
+        sellerId === null
+          ? []
+          : await getUserItemsByUserProduct(sellerId, normalizedId, token)
+              .then((response) => response.results ?? [])
+              .catch((err: unknown) => {
+                logger.log("resolve:UP", `items/search failed: ${sourceError(err)}`)
+                return []
+              })
+
+      const itemCandidates = uniqueStrings([
+        ...extractUserProductItemCandidates(userProduct),
+        ...(family ? extractUserProductItemCandidates(family) : []),
+        ...relatedUserProductPayloads.flatMap((payload) =>
+          extractUserProductItemCandidates(payload),
+        ),
+        ...itemCandidatesFromSearch,
+      ])
+
+      for (const itemId of itemCandidates) {
+        const normalizedItemId = normalizeMercadoLivreAnalysisId(itemId)
+        if (!normalizedItemId || classifyMercadoLivreAnalysisId(normalizedItemId) !== "item") {
+          continue
+        }
+        const resolved = await tryResolveItem(normalizedItemId)
+        if (resolved) return resolved
+      }
+
+      logger.log(
+        "resolve:UP",
+        `✗ MLBU resolved but no usable catalog/item candidate was found (${catalogCandidates.length} catalog, ${itemCandidates.length} item).`,
+      )
+    } catch (err: unknown) {
+      recordSource("user_product", "failed", {
+        endpoint: `/user-products/${normalizedId}`,
+        used: false,
+        durationMs: Date.now() - userProductT0,
+        error: sourceError(err),
+      })
+      logger.log("resolve:UP", `✗ ${sourceError(err)}`)
     }
   }
 
-  // Strategy B — item fallback: /items/{rawId} (works for user's own items)
-  logger.log("resolve:B", `GET /items/${rawId} (with token)`)
-  const itemT0 = Date.now()
-  try {
-    const item = await getItem(rawId, token)
-    recordSource("item", "success", {
-      endpoint: `/items/${rawId}`,
-      used: true,
-      durationMs: Date.now() - itemT0,
-      detail: item.title,
-    })
-    logger.log(
-      "resolve:B",
-      `✓ ITEM_RESOLVED — "${item.title}" (catalog=${item.catalog_product_id ?? "none"})`,
-    )
-    return { type: "item", item }
-  } catch (err: unknown) {
-    recordSource("item", "failed", {
-      endpoint: `/items/${rawId}`,
-      used: false,
-      durationMs: Date.now() - itemT0,
-      error: sourceError(err),
-    })
-    if (err instanceof MlUpstreamError) {
-      logger.log("resolve:B", `✗ ML ${err.mlStatus}: ${err.bodyText.slice(0, 200)}`)
-    } else {
-      logger.log("resolve:B", `✗ ${String(err)}`)
-    }
-  }
+  const catalogResolved = await tryResolveCatalogProduct(normalizedId)
+  if (catalogResolved) return catalogResolved
 
-  throw new Error("UNRESOLVABLE_ID: ID nao encontrado nem como catalogo nem como item.")
+  const itemResolved = await tryResolveItem(normalizedId)
+  if (itemResolved) return itemResolved
+
+  throw new Error("UNRESOLVABLE_ID: ID nao encontrado nem como user product, catalogo ou item.")
 }
 
 // ─── Competitor mapping ─────────────────────────────────────────────

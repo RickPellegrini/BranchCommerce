@@ -7,6 +7,9 @@ import type {
   MlItemBatchEntry,
   MlPriceToWinResult,
   MlVisitsEntry,
+  MlUserItemsSearchResult,
+  MlUserProductFamily,
+  MlUserProduct,
   CatalogProductItemsResponse,
   CatalogCompetitor,
 } from "@/features/product-analysis/domain/types"
@@ -100,6 +103,38 @@ export async function getItem(itemId: string, token: string): Promise<MlItemFull
 
 export async function getProduct(productId: string, token: string): Promise<MlProduct> {
   return fetchMl<MlProduct>(`/products/${productId}`, `GET /products/${productId}`, token)
+}
+
+export async function getUserProduct(userProductId: string, token: string): Promise<MlUserProduct> {
+  return fetchMl<MlUserProduct>(
+    `/user-products/${userProductId}`,
+    `GET /user-products/${userProductId}`,
+    token,
+  )
+}
+
+export async function getUserItemsByUserProduct(
+  sellerId: number,
+  userProductId: string,
+  token: string,
+): Promise<MlUserItemsSearchResult> {
+  return fetchMl<MlUserItemsSearchResult>(
+    `/users/${sellerId}/items/search?user_product_id=${encodeURIComponent(userProductId)}`,
+    `GET /users/${sellerId}/items/search?user_product_id`,
+    token,
+  )
+}
+
+export async function getUserProductFamily(
+  siteId: string,
+  familyId: string,
+  token: string,
+): Promise<MlUserProductFamily> {
+  return fetchMl<MlUserProductFamily>(
+    `/sites/${siteId}/user-products-families/${familyId}`,
+    `GET /sites/${siteId}/user-products-families/${familyId}`,
+    token,
+  )
 }
 
 export async function getProductItems(

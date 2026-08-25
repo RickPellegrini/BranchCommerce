@@ -116,7 +116,6 @@ import {
 } from "@/components/finance/anexos-lancamento-modal"
 import { cn } from "@/lib/utils"
 import { AnalysisModal } from "@/features/product-analysis/components/AnalysisModal"
-import { BranchHunterSupplierPage } from "@/features/product-analysis/components/BranchHunterSupplierPage"
 import { HunterAnalysisPage } from "@/features/product-analysis/components/HunterAnalysisPage"
 import { AdministrativePage } from "@/components/administrativo/administrative-page"
 import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
@@ -126,6 +125,15 @@ import type { ProductKanbanEventRow } from "@/components/estoque/ProductDetailMo
 import { StockFeedbackAlert } from "@/components/estoque/stock-feedback-alert"
 import type { KanbanColumnId, KanbanProduct, KanbanStatus } from "@/components/estoque/types"
 import type { ProductSuggestionCandidate } from "@/lib/stock/product-name-suggestions"
+import {
+  buildDataQualityIssues,
+  buildListingDiagnostics,
+  buildSkuMarginSummaries,
+  classifyOrderMargin,
+  type DataQualityIssue,
+  type OrderMarginStatus,
+  type SkuMarginSummary,
+} from "@/lib/mercadolivre/intelligence"
 import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { suggestUnitCostFromInventory, type ProductCostLookup } from "@/lib/stock/suggest-unit-cost"
 import { BranchNotifyPage } from "@/components/branchnotify/branch-notify-page"
@@ -576,6 +584,23 @@ function valueToneClass(value: number) {
   if (value > 0) return "text-emerald-700 dark:text-emerald-400"
   if (value < 0) return "text-destructive"
   return "text-foreground"
+}
+
+function orderMarginBadgeClass(status: OrderMarginStatus) {
+  if (status === "healthy") {
+    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+  }
+  if (status === "low_margin") {
+    return "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+  }
+  return "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
+}
+
+function skuMarginStatusLabel(status: OrderMarginStatus) {
+  if (status === "healthy") return "Saudavel"
+  if (status === "low_margin") return "Baixa margem"
+  if (status === "loss") return "Prejuizo"
+  return "Sem custo"
 }
 
 function monthDateRange(year: number, month1to12: number) {
@@ -3602,52 +3627,26 @@ export function FinancialDashboard({
     () => mlPlainListings.filter((listing) => !listing.sku?.trim()),
     [mlPlainListings],
   )
-  const dataQualityIssues = useMemo(
-    () => [
-      {
-        title: "Produtos sem custo",
-        count: productsWithoutCost.length,
-        description: "Margem, DRE e ABC dependem deste custo.",
-        tone: productsWithoutCost.length > 0 ? "danger" : "success",
+  const dataQualityIssues = useMemo<Array<DataQualityIssue & { action: () => void }>>(
+    () =>
+      buildDataQualityIssues({
+        productsWithoutCostCount: productsWithoutCost.length,
+        ordersWithoutProductLinkCount: ordersWithoutProductLink.length,
+        listingsWithoutSkuCount: listingsWithoutSku.length,
+        stockDivergenceCount: stockDivergenceSignals.length,
+        hasListings: mlPlainListings.length > 0,
+      }).map((issue) => ({
+        ...issue,
         action: () => {
-          setActiveModule("stock")
-          setActiveStockSection("overview")
-        },
-      },
-      {
-        title: "Pedidos ML sem vinculo",
-        count: ordersWithoutProductLink.length,
-        description: "Itens vendidos sem produto encontrado no estoque.",
-        tone: ordersWithoutProductLink.length > 0 ? "warning" : "success",
-        action: () => {
+          if (issue.id === "products_without_cost" || issue.id === "full_divergence") {
+            setActiveModule("stock")
+            setActiveStockSection("overview")
+            return
+          }
           setActiveModule("mercadolivre")
-          setActiveMlSection("orders")
+          setActiveMlSection(issue.id === "orders_without_product_link" ? "orders" : "anuncios")
         },
-      },
-      {
-        title: "Anuncios sem SKU",
-        count: listingsWithoutSku.length,
-        description:
-          mlPlainListings.length > 0
-            ? "Amostra carregada dos anuncios ML."
-            : "Carregue anuncios para validar.",
-        tone: listingsWithoutSku.length > 0 ? "warning" : "success",
-        action: () => {
-          setActiveModule("mercadolivre")
-          setActiveMlSection("anuncios")
-        },
-      },
-      {
-        title: "Full divergente",
-        count: stockDivergenceSignals.length,
-        description: "Comparacao entre estoque Convex e quantidade ML carregada.",
-        tone: stockDivergenceSignals.length > 0 ? "danger" : "success",
-        action: () => {
-          setActiveModule("stock")
-          setActiveStockSection("overview")
-        },
-      },
-    ],
+      })),
     [
       listingsWithoutSku.length,
       mlPlainListings.length,
@@ -3660,6 +3659,8 @@ export function FinancialDashboard({
     (total, issue) => total + (issue.tone === "success" ? 0 : issue.count || 1),
     technologyHealth.ok ? 0 : technologyHealth.disconnected.length,
   )
+  const dataQualityAlertCount = dataQualityIssues.filter((issue) => issue.tone !== "success").length
+  const hasCriticalDataQualityIssue = dataQualityIssues.some((issue) => issue.tone === "danger")
   const lastWebhookStatus = "Sem historico persistido"
   const stockSyncStatus = syncStatusByProvider.get("stock")
   const mpSyncProviderStatus = syncStatusByProvider.get("mercado_pago")
@@ -4040,6 +4041,37 @@ export function FinancialDashboard({
       ),
     [abcRowsFiltered, products, rangeDays],
   )
+  const mlSkuMarginSummaries = useMemo<SkuMarginSummary[]>(
+    () =>
+      buildSkuMarginSummaries(
+        topProductRows.map((row) => ({
+          productId: row.productId,
+          productName: row.productName,
+          sku: row.sku,
+          mlbId: row.mlbId,
+          revenue: row.revenue,
+          quantitySold: row.quantitySold,
+          cogs: row.cogs,
+          feesAndShipping: row.feesAndShipping,
+          totalCost: row.totalCost,
+          profit: row.profit,
+          marginPercent: row.marginPercent,
+        })),
+      ),
+    [topProductRows],
+  )
+  const negativeSkuMarginRows = useMemo(
+    () => mlSkuMarginSummaries.filter((row) => row.status === "loss"),
+    [mlSkuMarginSummaries],
+  )
+  const missingCostSkuRows = useMemo(
+    () => mlSkuMarginSummaries.filter((row) => row.status === "missing_cost"),
+    [mlSkuMarginSummaries],
+  )
+  const worstSkuMarginRows = useMemo(
+    () => mlSkuMarginSummaries.slice().sort((a, b) => a.marginPercent - b.marginPercent),
+    [mlSkuMarginSummaries],
+  )
   const highVelocityThreshold = useMemo(() => {
     if (topProductRows.length === 0) return 0
     return Math.max(
@@ -4244,138 +4276,165 @@ export function FinancialDashboard({
     mlOrdersStatusFilter,
   ])
 
+  const mlOrderMarginHealth = useMemo(() => {
+    const counts: Record<OrderMarginStatus, number> = {
+      healthy: 0,
+      low_margin: 0,
+      loss: 0,
+      missing_cost: 0,
+    }
+    let analyzed = 0
+    let netProfit = 0
+    let revenue = 0
+
+    for (const order of mlOrders) {
+      if (
+        !isValidMarketplaceOrder(order) ||
+        !orderInRange(order, { startDate: filters.startDate, endDate: filters.endDate })
+      ) {
+        continue
+      }
+      const analysis = buildOrderCostAnalysis(order)
+      const classification = classifyOrderMargin({
+        netProfit: analysis.netProfit,
+        contributionMargin: analysis.contributionMargin,
+        productCost: analysis.productCost,
+      })
+      counts[classification.status] += 1
+      analyzed += 1
+      netProfit += analysis.netProfit
+      revenue += analysis.revenueTotal
+    }
+
+    return {
+      analyzed,
+      netProfit,
+      marginPercent: revenue > 0 ? (netProfit / revenue) * 100 : 0,
+      healthy: counts.healthy,
+      lowMargin: counts.low_margin,
+      loss: counts.loss,
+      missingCost: counts.missing_cost,
+    }
+  }, [buildOrderCostAnalysis, filters.endDate, filters.startDate, mlOrders])
+
   const mlIntelligenceAlerts = useMemo(() => {
-    const alerts: Array<{
-      id: string
-      title: string
-      description: string
-      severity: "danger" | "warning" | "info"
-      actionLabel: string
-      action: () => void
-    }> = []
-
-    const classicListings = mlNormalListingsFiltered
-    const listingsWithoutStock = classicListings.filter(
-      (listing) => listing.status === "active" && listing.available_quantity <= 0,
-    )
-    if (listingsWithoutStock.length > 0) {
-      alerts.push({
-        id: "listings-without-stock",
-        title: `${listingsWithoutStock.length} anuncio(s) ativo(s) sem estoque ML`,
-        description: "Revise estoque e pausa para evitar venda sem disponibilidade.",
-        severity: "danger",
-        actionLabel: "Ver anuncios",
-        action: () => setActiveMlSection("anuncios"),
-      })
-    }
-
-    const pausedWithStock = classicListings.filter((listing) => {
-      const product = productMapByMlItemId.get(normalizeMercadoLibreItemId(listing.id))
-      return listing.status === "paused" && (product?.quantity ?? listing.available_quantity) > 0
-    })
-    if (pausedWithStock.length > 0) {
-      alerts.push({
-        id: "paused-with-stock",
-        title: `${pausedWithStock.length} anuncio(s) pausado(s) com estoque`,
-        description: "Pode haver venda parada por anuncio pausado com produto disponivel.",
-        severity: "warning",
-        actionLabel: "Ver anuncios",
-        action: () => setActiveMlSection("anuncios"),
-      })
-    }
-
-    const listingsWithoutCatalog = classicListings.filter((listing) => !listing.catalogProductId)
-    if (listingsWithoutCatalog.length > 0) {
-      alerts.push({
-        id: "without-catalog-product",
-        title: `${listingsWithoutCatalog.length} anuncio(s) sem catalog_product_id`,
-        description: "Priorize vinculo de catalogo onde fizer sentido para ampliar exposicao.",
-        severity: "info",
-        actionLabel: "Ver anuncios",
-        action: () => setActiveMlSection("anuncios"),
-      })
-    }
-
-    const aboveWinner = filteredCatalogCompetitionRows.filter((row) => {
-      if (row.winnerPrice === null || row.winnerPrice <= 0) return false
-      const difference = row.price - row.winnerPrice
-      return difference > 1 || difference / row.winnerPrice > 0.02
-    })
-    if (aboveWinner.length > 0) {
-      alerts.push({
-        id: "above-winner",
-        title: `${aboveWinner.length} item(ns) acima do menor preco encontrado`,
-        description: "Compare margem antes de ajustar preco para recuperar buy box.",
-        severity: "warning",
-        actionLabel: "Ver catalogo",
-        action: () => setActiveMlSection("catalogo"),
-      })
-    }
-
-    const activeCatalogRows = filteredCatalogCompetitionRows.filter((row) => row.price > 0)
-    const averageCatalogPrice =
-      activeCatalogRows.length > 0
-        ? activeCatalogRows.reduce((sum, row) => sum + row.price, 0) / activeCatalogRows.length
-        : 0
-    const farBelowAverage = activeCatalogRows.filter(
-      (row) => averageCatalogPrice > 0 && row.price < averageCatalogPrice * 0.8,
-    )
-    if (farBelowAverage.length > 0) {
-      alerts.push({
-        id: "below-average",
-        title: `${farBelowAverage.length} item(ns) muito abaixo da media`,
-        description: "Valide custo e margem; pode haver preco agressivo demais.",
-        severity: "warning",
-        actionLabel: "Ver catalogo",
-        action: () => setActiveMlSection("catalogo"),
-      })
-    }
-
-    const soldQuantities = classicListings
-      .map((listing) => listing.sold_quantity)
-      .filter((quantity) => quantity > 0)
-      .sort((a, b) => a - b)
-    const highSalesThreshold =
-      soldQuantities.length > 0
-        ? soldQuantities[Math.max(0, Math.floor(soldQuantities.length * 0.75) - 1)]
-        : 0
-    const highSalesLowStock = classicListings.filter((listing) => {
-      if (listing.sold_quantity < highSalesThreshold || highSalesThreshold <= 0) return false
-      const product = productMapByMlItemId.get(normalizeMercadoLibreItemId(listing.id))
-      const stock = product?.quantity ?? listing.available_quantity
-      const minStock = product?.minStock ?? 1
-      return stock <= minStock
-    })
-    if (highSalesLowStock.length > 0) {
-      alerts.push({
-        id: "high-sales-low-stock",
-        title: `${highSalesLowStock.length} campeao(oes) com estoque baixo`,
-        description: "Produtos com venda alta e estoque no minimo merecem reposicao primeiro.",
-        severity: "danger",
-        actionLabel: "Ver anuncios",
-        action: () => setActiveMlSection("anuncios"),
-      })
-    }
-
-    if (alerts.length === 0) {
-      alerts.push({
-        id: "no-alerts",
-        title: "Nenhum alerta acionavel no momento",
-        description:
-          "Os dados carregados nao mostram riscos simples de preco, catalogo ou estoque.",
-        severity: "info",
-        actionLabel: "Ver visao geral",
-        action: () => setActiveMlSection("overview"),
-      })
-    }
-
-    return alerts.sort((a, b) => {
-      const score = { danger: 0, warning: 1, info: 2 }
-      return score[a.severity] - score[b.severity]
-    })
-  }, [filteredCatalogCompetitionRows, mlNormalListingsFiltered, productMapByMlItemId])
+    return buildListingDiagnostics({
+      listings: mlNormalListingsFiltered.map((listing) => ({
+        id: normalizeMercadoLibreItemId(listing.id),
+        title: listing.title,
+        status: listing.status,
+        price: listing.price,
+        availableQuantity: listing.available_quantity,
+        soldQuantity: listing.sold_quantity,
+        sku: listing.sku,
+        catalogProductId: listing.catalogProductId,
+      })),
+      catalogRows: filteredCatalogCompetitionRows.map((row) => ({
+        itemId: normalizeMercadoLibreItemId(row.itemId),
+        title: row.title,
+        status: row.status,
+        price: row.price,
+        winnerPrice: row.winnerPrice,
+      })),
+      resolveProduct: (listing) =>
+        productMapByMlItemId.get(normalizeMercadoLibreItemId(listing.id)) ??
+        (listing.sku ? productMapBySku.get(listing.sku.toLowerCase()) : undefined),
+    }).map((alert) => ({
+      ...alert,
+      action: () => setActiveMlSection(alert.targetSection),
+    }))
+  }, [
+    filteredCatalogCompetitionRows,
+    mlNormalListingsFiltered,
+    productMapByMlItemId,
+    productMapBySku,
+  ])
 
   const mlOverviewAlerts = mlIntelligenceAlerts.slice(0, 3)
+  const mlNextAction = useMemo(() => {
+    const pausedWithStockAlert = mlIntelligenceAlerts.find(
+      (alert) => alert.id === "paused-with-stock",
+    )
+    const listingsWithoutSkuAlert = mlIntelligenceAlerts.find(
+      (alert) => alert.id === "listings-without-sku",
+    )
+
+    if (mlOrderMarginHealth.loss > 0 || negativeSkuMarginRows.length > 0) {
+      return {
+        title: "Estancar pedidos/anuncios com prejuizo",
+        description: `${mlOrderMarginHealth.loss} pedido(s) e ${negativeSkuMarginRows.length} SKU(s) com margem negativa.`,
+        tone: "danger" as const,
+        actionLabel: "Ver pedidos",
+        action: () => setActiveMlSection("orders"),
+      }
+    }
+    if (mlOrderMarginHealth.missingCost > 0 || productsWithoutCost.length > 0) {
+      return {
+        title: "Cadastrar custos ausentes",
+        description: `${productsWithoutCost.length} produto(s) e ${mlOrderMarginHealth.missingCost} pedido(s) sem CMV confiavel.`,
+        tone: "danger" as const,
+        actionLabel: "Ir para estoque",
+        action: () => {
+          setActiveModule("stock")
+          setActiveStockSection("overview")
+        },
+      }
+    }
+    if (ordersWithoutProductLink.length > 0) {
+      return {
+        title: "Vincular pedidos ML ao estoque",
+        description: `${ordersWithoutProductLink.length} pedido(s) sem produto encontrado.`,
+        tone: "warning" as const,
+        actionLabel: "Ver pedidos",
+        action: () => setActiveMlSection("orders"),
+      }
+    }
+    if (stockSummary.lowStockCount > 0) {
+      return {
+        title: "Repor estoque critico",
+        description: `${stockSummary.lowStockCount} produto(s) abaixo do minimo.`,
+        tone: "warning" as const,
+        actionLabel: "Ver estoque",
+        action: () => {
+          setActiveModule("stock")
+          setActiveStockSection("overview")
+        },
+      }
+    }
+    if (pausedWithStockAlert) {
+      return {
+        title: pausedWithStockAlert.title,
+        description: pausedWithStockAlert.description,
+        tone: "warning" as const,
+        actionLabel: pausedWithStockAlert.actionLabel,
+        action: pausedWithStockAlert.action,
+      }
+    }
+    if (listingsWithoutSkuAlert) {
+      return {
+        title: listingsWithoutSkuAlert.title,
+        description: listingsWithoutSkuAlert.description,
+        tone: "warning" as const,
+        actionLabel: listingsWithoutSkuAlert.actionLabel,
+        action: listingsWithoutSkuAlert.action,
+      }
+    }
+    return {
+      title: "Conta ML sem alerta prioritario",
+      description: "Margem, custos, vinculos e estoque nao apontam bloqueio critico agora.",
+      tone: "success" as const,
+      actionLabel: "Ver Intelligence",
+      action: () => setActiveMlSection("intelligence"),
+    }
+  }, [
+    mlIntelligenceAlerts,
+    mlOrderMarginHealth.loss,
+    mlOrderMarginHealth.missingCost,
+    negativeSkuMarginRows.length,
+    ordersWithoutProductLink.length,
+    productsWithoutCost.length,
+    stockSummary.lowStockCount,
+  ])
 
   const saveLaunch = async () => {
     if (!userId || !launchForm.amount || !launchForm.description || !launchForm.categoryId) {
@@ -5546,6 +5605,14 @@ export function FinancialDashboard({
     mlOrdersLoading,
   ])
 
+  const mlOrderCostMarginStatus = mlOrderCostAnalysis
+    ? classifyOrderMargin({
+        netProfit: mlOrderCostAnalysis.netProfit,
+        contributionMargin: mlOrderCostAnalysis.contributionMargin,
+        productCost: mlOrderCostAnalysis.productCost,
+      })
+    : null
+
   if (!isLoaded) {
     return (
       <main className="mx-auto flex min-h-screen w-full max-w-7xl items-center justify-center p-6">
@@ -6052,10 +6119,25 @@ export function FinancialDashboard({
               <HomeExecutiveCard
                 icon={AlertCircle}
                 label="Alertas criticos"
-                value={String(homeActionItems.filter((item) => item.tone !== "success").length)}
-                detail="Pendencias que pedem acao"
-                tone={homeActionItems.some((item) => item.tone === "danger") ? "danger" : "neutral"}
-                onClick={homeActionItems[0]?.onClick ?? (() => setActiveModule("home"))}
+                value={String(
+                  homeActionItems.filter((item) => item.tone !== "success").length +
+                    dataQualityAlertCount,
+                )}
+                detail={`${dataQualityAlertCount} alerta(s) de qualidade ML`}
+                tone={
+                  homeActionItems.some((item) => item.tone === "danger") ||
+                  hasCriticalDataQualityIssue
+                    ? "danger"
+                    : "neutral"
+                }
+                onClick={
+                  dataQualityAlertCount > 0
+                    ? () => {
+                        setActiveModule("mercadolivre")
+                        setActiveMlSection("intelligence")
+                      }
+                    : (homeActionItems[0]?.onClick ?? (() => setActiveModule("home")))
+                }
               />
             </div>
 
@@ -10445,6 +10527,130 @@ export function FinancialDashboard({
                           </CardHeader>
                         </Card>
                       </div>
+                      <Card
+                        className={cn(
+                          "rounded-none border-dashed",
+                          mlNextAction.tone === "danger" && "border-red-500/40 bg-red-500/5",
+                          mlNextAction.tone === "warning" && "border-amber-500/40 bg-amber-500/5",
+                          mlNextAction.tone === "success" &&
+                            "border-emerald-500/40 bg-emerald-500/5",
+                        )}
+                      >
+                        <CardContent className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                              Proxima acao mais importante
+                            </p>
+                            <p className="mt-1 font-semibold">{mlNextAction.title}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {mlNextAction.description}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="shrink-0"
+                            onClick={mlNextAction.action}
+                          >
+                            {mlNextAction.actionLabel}
+                          </Button>
+                        </CardContent>
+                      </Card>
+                      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <Database className="size-3.5" />
+                              Qualidade dos dados
+                            </CardDescription>
+                            <CardTitle className="text-lg">
+                              {dataQualityIssues.filter((issue) => issue.tone !== "success").length}
+                            </CardTitle>
+                            <CardDescription>alerta(s) de base</CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <TrendingUp className="size-3.5" />
+                              Margem real
+                            </CardDescription>
+                            <CardTitle className="text-lg">
+                              {mlOrderMarginHealth.marginPercent.toFixed(1)}%
+                            </CardTitle>
+                            <CardDescription>
+                              {formatCurrency(mlOrderMarginHealth.netProfit)} lucro
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <AlertCircle className="size-3.5" />
+                              Anuncios com problema
+                            </CardDescription>
+                            <CardTitle className="text-lg">
+                              {
+                                mlIntelligenceAlerts.filter((alert) => alert.severity !== "info")
+                                  .length
+                              }
+                            </CardTitle>
+                            <CardDescription>diagnosticos acionaveis</CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <Boxes className="size-3.5" />
+                              Estoque critico
+                            </CardDescription>
+                            <CardTitle className="text-lg">{stockSummary.lowStockCount}</CardTitle>
+                            <CardDescription>abaixo do minimo</CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <ReceiptText className="size-3.5" />
+                              Pedidos analisados
+                            </CardDescription>
+                            <CardTitle className="text-lg">
+                              {mlOrderMarginHealth.analyzed}
+                            </CardTitle>
+                            <CardDescription>
+                              {mlOrderMarginHealth.loss} prejuizo · {mlOrderMarginHealth.lowMargin}{" "}
+                              baixa margem
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <Trophy className="size-3.5" />
+                              Produtos campeoes
+                            </CardDescription>
+                            <CardTitle className="text-lg">{topProductRows.length}</CardTitle>
+                            <CardDescription>
+                              {topProductRows[0]?.productName ?? "sem ranking no periodo"}
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed sm:col-span-2">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="inline-flex items-center gap-1">
+                              <ShieldCheck className="size-3.5" />
+                              Integracoes ML/MP
+                            </CardDescription>
+                            <CardTitle className="text-lg">
+                              {mlConnectionStatus?.connected ? "ML online" : "ML pendente"} ·{" "}
+                              {mpConnectionStatus?.connected ? "MP online" : "MP pendente"}
+                            </CardTitle>
+                            <CardDescription>
+                              Sync geral: {formatSyncTimestamp(allSyncStatus?.lastSuccessAt)}
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                      </div>
                       <div className="grid gap-3 lg:grid-cols-[1fr_1fr]">
                         <Card className="rounded-none border-dashed">
                           <CardHeader className="pb-2">
@@ -11130,6 +11336,11 @@ export function FinancialDashboard({
                         const orderAnalysis = buildOrderCostAnalysis(order)
                         const profit = orderAnalysis.netProfit
                         const margin = orderAnalysis.contributionMargin
+                        const marginStatus = classifyOrderMargin({
+                          netProfit: orderAnalysis.netProfit,
+                          contributionMargin: orderAnalysis.contributionMargin,
+                          productCost: orderAnalysis.productCost,
+                        })
                         return (
                           <Card key={order.id} className="rounded-none">
                             <CardContent className="space-y-4 pt-6">
@@ -11155,6 +11366,15 @@ export function FinancialDashboard({
                                   <Badge variant="outline" className="text-xs">
                                     <Truck className="mr-1 size-3.5" />
                                     {mlShippingLabel(order)}
+                                  </Badge>
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "text-xs",
+                                      orderMarginBadgeClass(marginStatus.status),
+                                    )}
+                                  >
+                                    {marginStatus.label}
                                   </Badge>
                                 </div>
                                 <div className="flex items-center gap-3 text-sm">
@@ -11312,7 +11532,7 @@ export function FinancialDashboard({
                 {activeMlSection === "intelligence" && (
                   <Card>
                     <CardHeader>
-                      <CardTitle>Intelligence</CardTitle>
+                      <CardTitle>Raio-X Mercado Livre</CardTitle>
                       <CardDescription>
                         Alertas acionáveis gerados a partir de anúncios, catálogo, pedidos e
                         estoque.
@@ -11351,6 +11571,53 @@ export function FinancialDashboard({
                             </CardTitle>
                           </CardHeader>
                         </Card>
+                      </div>
+                      <Card className="rounded-none border-dashed">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-sm">Qualidade dos dados</CardTitle>
+                          <CardDescription>
+                            Base minima para margem real, ranking por SKU e decisao de estoque.
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+                          {dataQualityIssues.map((issue) => (
+                            <button
+                              key={issue.id}
+                              type="button"
+                              onClick={issue.action}
+                              className="rounded-none border px-3 py-2 text-left transition hover:bg-muted/40"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-sm font-medium">{issue.title}</p>
+                                  <p className="mt-1 text-xs text-muted-foreground">
+                                    {issue.description}
+                                  </p>
+                                </div>
+                                <Badge
+                                  variant={issue.tone === "success" ? "default" : "secondary"}
+                                  className={cn(
+                                    "shrink-0",
+                                    issue.tone === "danger" &&
+                                      "bg-red-500/15 text-red-700 dark:text-red-300",
+                                    issue.tone === "warning" &&
+                                      "bg-amber-500/15 text-amber-800 dark:text-amber-200",
+                                  )}
+                                >
+                                  {issue.count}
+                                </Badge>
+                              </div>
+                            </button>
+                          ))}
+                        </CardContent>
+                      </Card>
+                      <div className="space-y-2">
+                        <div>
+                          <h3 className="text-sm font-semibold">Diagnosticos de anuncio</h3>
+                          <p className="text-xs text-muted-foreground">
+                            Regras v1 para estoque, SKU, custo vinculado, preco e campeoes.
+                          </p>
+                        </div>
                       </div>
                       <div className="space-y-2">
                         {mlIntelligenceAlerts.map((alert) => (
@@ -11392,6 +11659,125 @@ export function FinancialDashboard({
                           </Card>
                         ))}
                       </div>
+                      <Card className="rounded-none border-dashed">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-sm">Margem por SKU/anuncio</CardTitle>
+                          <CardDescription>
+                            Ranking consolidado por pedidos ML, estoque vinculado, custos, frete e
+                            taxas.
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                          <div className="grid gap-3 md:grid-cols-4">
+                            <Card className="rounded-none border-dashed">
+                              <CardHeader className="pb-2">
+                                <CardDescription>Melhores por lucro</CardDescription>
+                                <CardTitle className="text-lg">
+                                  {mlSkuMarginSummaries.length}
+                                </CardTitle>
+                              </CardHeader>
+                            </Card>
+                            <Card className="rounded-none border-dashed">
+                              <CardHeader className="pb-2">
+                                <CardDescription>Piores por margem</CardDescription>
+                                <CardTitle className="text-lg">
+                                  {worstSkuMarginRows[0]?.marginPercent.toFixed(1) ?? "0.0"}%
+                                </CardTitle>
+                              </CardHeader>
+                            </Card>
+                            <Card className="rounded-none border-dashed">
+                              <CardHeader className="pb-2">
+                                <CardDescription>Margem negativa</CardDescription>
+                                <CardTitle className="text-lg">
+                                  {negativeSkuMarginRows.length}
+                                </CardTitle>
+                              </CardHeader>
+                            </Card>
+                            <Card className="rounded-none border-dashed">
+                              <CardHeader className="pb-2">
+                                <CardDescription>Sem custo</CardDescription>
+                                <CardTitle className="text-lg">
+                                  {missingCostSkuRows.length}
+                                </CardTitle>
+                              </CardHeader>
+                            </Card>
+                          </div>
+                          {mlSkuMarginSummaries.length === 0 ? (
+                            <p className="text-sm text-muted-foreground">
+                              Sem pedidos suficientes no periodo filtrado para montar o ranking.
+                            </p>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <Table className="min-w-[920px]">
+                                <TableHeader>
+                                  <TableRow>
+                                    <TableHead>SKU/anuncio</TableHead>
+                                    <TableHead className="text-right">Un.</TableHead>
+                                    <TableHead className="text-right">Receita</TableHead>
+                                    <TableHead className="text-right">CMV</TableHead>
+                                    <TableHead className="text-right">Taxas/Frete</TableHead>
+                                    <TableHead className="text-right">Lucro</TableHead>
+                                    <TableHead className="text-right">Margem</TableHead>
+                                    <TableHead className="text-right">ROI</TableHead>
+                                    <TableHead>Status</TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {mlSkuMarginSummaries.slice(0, 10).map((row) => (
+                                    <TableRow key={`${row.productId}-${row.sku}-${row.mlbId}`}>
+                                      <TableCell className="max-w-[260px]">
+                                        <p className="truncate font-medium">{row.productName}</p>
+                                        <p className="truncate text-xs text-muted-foreground">
+                                          {row.sku || "sem SKU"} · {row.mlbId}
+                                        </p>
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                        {row.quantitySold}
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                        {formatCurrency(row.revenue)}
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                        {formatCurrency(row.cogs)}
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                        {formatCurrency(row.feesAndShipping)}
+                                      </TableCell>
+                                      <TableCell
+                                        className={cn(
+                                          "text-right font-semibold",
+                                          valueToneClass(row.profit),
+                                        )}
+                                      >
+                                        {formatCurrency(row.profit)}
+                                      </TableCell>
+                                      <TableCell
+                                        className={cn(
+                                          "text-right font-semibold",
+                                          valueToneClass(row.marginPercent),
+                                        )}
+                                      >
+                                        {row.marginPercent.toFixed(1)}%
+                                      </TableCell>
+                                      <TableCell className="text-right">
+                                        {row.roi.toFixed(1)}%
+                                      </TableCell>
+                                      <TableCell>
+                                        <Badge
+                                          variant="outline"
+                                          className={orderMarginBadgeClass(row.status)}
+                                        >
+                                          {skuMarginStatusLabel(row.status)}
+                                        </Badge>
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
                     </CardContent>
                   </Card>
                 )}
@@ -11447,11 +11833,11 @@ export function FinancialDashboard({
         )}
 
         {activeModule === "branchhunter" && activeHunterSection === "analise-anuncio" && (
-          <HunterAnalysisPage />
+          <HunterAnalysisPage key="branchhunter-listing-analysis" />
         )}
 
         {activeModule === "branchhunter" && activeHunterSection === "analise-fornecedor" && (
-          <BranchHunterSupplierPage />
+          <HunterAnalysisPage key="branchhunter-prepurchase-analysis" initialMode="prepurchase" />
         )}
 
         {activeModule === "branchnotify" && (
@@ -11655,6 +12041,27 @@ export function FinancialDashboard({
                   ? "API Mercado Livre"
                   : "API Mercado Livre + custos cadastrados no estoque"}
               </div>
+              {mlOrderCostMarginStatus && (
+                <div
+                  className={cn(
+                    "rounded-none border px-3 py-3",
+                    orderMarginBadgeClass(mlOrderCostMarginStatus.status),
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold">{mlOrderCostMarginStatus.label}</p>
+                      <p className="text-xs opacity-90">{mlOrderCostMarginStatus.recommendation}</p>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className={cn(orderMarginBadgeClass(mlOrderCostMarginStatus.status))}
+                    >
+                      {mlOrderCostAnalysis.contributionMargin.toFixed(1)}% margem
+                    </Badge>
+                  </div>
+                </div>
+              )}
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2 text-base">

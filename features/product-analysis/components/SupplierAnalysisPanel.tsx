@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { formatBrl } from "@/features/product-analysis/utils/money"
+import type { PrePurchaseDecision } from "@/lib/mercadolivre/intelligence"
 import {
   createDefaultBranchHunterOperationSettings,
   type BranchHunterListingType,
@@ -58,6 +59,7 @@ type SupplierWinner = {
   netProfit: number
   netMargin: number
   grossMargin: number
+  prePurchaseDecision: PrePurchaseDecision
   offers: number
   catalogLink: string
   itemLink: string
@@ -194,6 +196,10 @@ function parseSupplierRowsFromText(rawText: string): SupplierRow[] {
 
 function formatPercent(value: number) {
   return `${value.toFixed(1)}%`
+}
+
+function formatDecisionMoney(value: number) {
+  return Number.isFinite(value) ? formatBrl(value) : "Inviavel"
 }
 
 function SummaryMetric({
@@ -436,7 +442,7 @@ export function SupplierAnalysisPanel() {
     const text = visibleResults
       .map(
         (row) =>
-          `${row.supplierName} | custo ${formatBrl(row.supplierCost)} | venda ${formatBrl(row.salePrice)} | taxa ${formatBrl(row.feeAmount)} | lucro ${formatBrl(row.netProfit)} | margem ${formatPercent(row.netMargin)} | ${row.catalogLink}`,
+          `${row.supplierName} | ${row.prePurchaseDecision.label} | custo ${formatBrl(row.supplierCost)} | venda ${formatBrl(row.salePrice)} | lucro ${formatBrl(row.netProfit)} | margem ${formatPercent(row.netMargin)} | max fornecedor ${formatDecisionMoney(row.prePurchaseDecision.maxSupplierCost)} | preco minimo ${formatDecisionMoney(row.prePurchaseDecision.minSalePrice)} | ${row.catalogLink}`,
       )
       .join("\n")
     await navigator.clipboard.writeText(text)
@@ -699,18 +705,29 @@ export function SupplierAnalysisPanel() {
                         </div>
 
                         <div className="flex shrink-0 items-start xl:justify-end">
-                          <span
-                            className={
-                              row.netMargin >=
-                              (summary?.minMargin ?? parseLocaleNumber(minMargin) ?? 15)
-                                ? "rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-800"
-                                : row.netMargin >= 0
-                                  ? "rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-800"
-                                  : "rounded-full bg-rose-100 px-3 py-1 text-sm font-semibold text-rose-800"
-                            }
-                          >
-                            {formatPercent(row.netMargin)}
-                          </span>
+                          <div className="flex flex-wrap justify-start gap-2 xl:justify-end">
+                            <Badge
+                              className={
+                                row.prePurchaseDecision.status === "buy"
+                                  ? "rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+                                  : "rounded-full bg-rose-100 px-3 py-1 text-sm font-semibold text-rose-800 hover:bg-rose-100"
+                              }
+                            >
+                              {row.prePurchaseDecision.label}
+                            </Badge>
+                            <span
+                              className={
+                                row.netMargin >=
+                                (summary?.minMargin ?? parseLocaleNumber(minMargin) ?? 15)
+                                  ? "rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-800"
+                                  : row.netMargin >= 0
+                                    ? "rounded-full bg-amber-100 px-3 py-1 text-sm font-semibold text-amber-800"
+                                    : "rounded-full bg-rose-100 px-3 py-1 text-sm font-semibold text-rose-800"
+                              }
+                            >
+                              {formatPercent(row.netMargin)}
+                            </span>
+                          </div>
                         </div>
                       </div>
 
@@ -766,6 +783,51 @@ export function SupplierAnalysisPanel() {
                         </div>
                         <div className="rounded-xl bg-muted/20 px-3 py-2 text-sm">
                           Total custos: <strong>{formatBrl(row.totalCosts)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 px-4 py-3">
+                        <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
+                          <div>
+                            <div className="text-[11px] uppercase tracking-wide text-emerald-700/80">
+                              Decisao pre-compra
+                            </div>
+                            <p className="mt-1 text-sm font-medium text-emerald-950">
+                              {row.prePurchaseDecision.recommendation}
+                            </p>
+                          </div>
+                          <div className="grid gap-2 text-sm sm:grid-cols-3 lg:min-w-[520px]">
+                            <div className="rounded-xl bg-white/80 px-3 py-2">
+                              <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                                Max fornecedor
+                              </div>
+                              <div className="mt-1 font-semibold">
+                                {formatDecisionMoney(row.prePurchaseDecision.maxSupplierCost)}
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-white/80 px-3 py-2">
+                              <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                                Preco minimo
+                              </div>
+                              <div className="mt-1 font-semibold">
+                                {formatDecisionMoney(row.prePurchaseDecision.minSalePrice)}
+                              </div>
+                            </div>
+                            <div className="rounded-xl bg-white/80 px-3 py-2">
+                              <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                                Folga
+                              </div>
+                              <div
+                                className={
+                                  row.prePurchaseDecision.safetyGap >= 0
+                                    ? "mt-1 font-semibold text-emerald-700"
+                                    : "mt-1 font-semibold text-rose-700"
+                                }
+                              >
+                                {formatDecisionMoney(row.prePurchaseDecision.safetyGap)}
+                              </div>
+                            </div>
+                          </div>
                         </div>
                       </div>
 

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server"
 
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
+import { buildPrePurchaseDecision } from "@/lib/mercadolivre/intelligence"
 import { getAnyValidMlConnection, requestMlApi } from "@/lib/mercadolivre/storage"
 import {
   calculateBranchHunterProfit,
@@ -146,6 +147,7 @@ async function scanRow(
   row: Required<Pick<SupplierRowInput, "name" | "gtin" | "cost">> & { code: string | null },
   accessToken: string,
   settings: BranchHunterOperationSettings,
+  targetMargin: number,
 ) {
   const matchedProduct = await searchMatchingCatalogProduct(row, accessToken)
   if (!matchedProduct?.id || !matchedProduct.name) return null
@@ -177,6 +179,15 @@ async function scanRow(
     },
   )
   const grossMargin = salePrice > 0 ? ((salePrice - row.cost) / salePrice) * 100 : 0
+  const prePurchaseDecision = buildPrePurchaseDecision({
+    supplierCost: row.cost,
+    salePrice,
+    feePercent,
+    totalCosts: calculation.totalCosts,
+    netProfit: calculation.netProfit,
+    netMargin: calculation.netMarginPercent,
+    targetMargin,
+  })
 
   return {
     supplierCode: row.code,
@@ -202,6 +213,7 @@ async function scanRow(
     netProfit: calculation.netProfit,
     netMargin: calculation.netMarginPercent,
     grossMargin,
+    prePurchaseDecision,
     offers: offers.length,
     catalogLink: `https://www.mercadolivre.com.br/p/${matchedProduct.id}`,
     itemLink: `https://produto.mercadolivre.com.br/${cheapest.item_id}`,
@@ -307,7 +319,7 @@ export async function POST(request: NextRequest) {
     const scanned = await Promise.all(
       normalizedRows.map(async (row) => {
         try {
-          return await scanRow(row, connection.accessToken, settings)
+          return await scanRow(row, connection.accessToken, settings, minMargin)
         } catch {
           return null
         }

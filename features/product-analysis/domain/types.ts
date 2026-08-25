@@ -159,6 +159,38 @@ export type MlProduct = {
   tags?: string[]
 }
 
+export type MlUserProduct = {
+  id?: string
+  user_product_id?: string
+  site_id?: string
+  family_id?: string | null
+  seller_id?: number | null
+  user_id?: number | null
+  catalog_product_id?: string | null
+  permalink?: string | null
+  items?: Array<{
+    id?: string
+    item_id?: string
+    catalog_product_id?: string | null
+  }>
+  [key: string]: unknown
+}
+
+export type MlUserProductFamily = {
+  id?: string
+  family_id?: string
+  site_id?: string
+  user_products?: MlUserProduct[]
+  [key: string]: unknown
+}
+
+export type MlUserItemsSearchResult = {
+  seller_id?: number
+  query?: string
+  paging?: { total?: number; offset?: number; limit?: number }
+  results?: string[]
+}
+
 export type MlSearchResultItem = {
   id: string
   title: string
@@ -305,6 +337,7 @@ export type PrimaryItemSource = "real_item" | "synthetic_catalog_item"
 export type AnalysisDataSourceKey =
   | "catalog_product_items"
   | "catalog_product"
+  | "user_product"
   | "item"
   | "competitor_sellers"
   | "competitor_visits"
