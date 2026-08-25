@@ -115,7 +115,10 @@ import {
   LancamentoFormAnexos,
 } from "@/components/finance/anexos-lancamento-modal"
 import { cn } from "@/lib/utils"
-import { AnalysisModal } from "@/features/product-analysis/components/AnalysisModal"
+import {
+  AnalysisModal,
+  type AnalysisProductEconomics,
+} from "@/features/product-analysis/components/AnalysisModal"
 import { BranchHunterSupplierPage } from "@/features/product-analysis/components/BranchHunterSupplierPage"
 import { HunterAnalysisPage } from "@/features/product-analysis/components/HunterAnalysisPage"
 import { AdministrativePage } from "@/components/administrativo/administrative-page"
@@ -1763,6 +1766,8 @@ export function FinancialDashboard({
   const [stockSalesReconcileReport, setStockSalesReconcileReport] =
     useState<StockSalesReconcileReport | null>(null)
   const [analysisItemId, setAnalysisItemId] = useState<string | null>(null)
+  const [analysisProductEconomics, setAnalysisProductEconomics] =
+    useState<AnalysisProductEconomics | null>(null)
   const [mlCatalogCompetitionLoading, setMlCatalogCompetitionLoading] = useState(false)
   const [mlCatalogCompetitionSummary, setMlCatalogCompetitionSummary] =
     useState<MlCatalogCompetitionSummary | null>(null)
@@ -5758,7 +5763,10 @@ export function FinancialDashboard({
     }
   }
 
-  const openAnalysis = (itemId: string) => setAnalysisItemId(itemId)
+  const openAnalysis = (itemId: string, economics?: AnalysisProductEconomics | null) => {
+    setAnalysisProductEconomics(economics ?? null)
+    setAnalysisItemId(itemId)
+  }
 
   const loadMlCatalogCompetition = async () => {
     setMlError(null)
@@ -11520,20 +11528,14 @@ export function FinancialDashboard({
                         </div>
                       ) : (
                         <div className="overflow-x-auto rounded-none border">
-                          <Table className="min-w-[1180px]">
+                          <Table className="min-w-[820px]">
                             <TableHeader>
                               <TableRow>
-                                <TableHead className="w-[20rem]">Seu anuncio</TableHead>
-                                <TableHead className="text-right">CMV</TableHead>
-                                <TableHead className="text-right">Comissao</TableHead>
-                                <TableHead className="text-right">Frete</TableHead>
-                                <TableHead className="text-right">L. bruto</TableHead>
-                                <TableHead className="text-right">Fixo</TableHead>
-                                <TableHead className="text-right">Imposto</TableHead>
-                                <TableHead className="text-right">Lucro</TableHead>
-                                <TableHead className="text-right">Preco ideal</TableHead>
+                                <TableHead>Seu anuncio</TableHead>
+                                <TableHead>Situacao</TableHead>
                                 <TableHead className="text-right">Preco atual</TableHead>
-                                <TableHead className="text-right">% atual</TableHead>
+                                <TableHead className="text-right">Lucro / margem</TableHead>
+                                <TableHead className="text-right">Preco ideal</TableHead>
                                 <TableHead className="text-right">Acoes</TableHead>
                               </TableRow>
                             </TableHeader>
@@ -11541,7 +11543,7 @@ export function FinancialDashboard({
                               {filteredMlListingEconomicsRows.length === 0 ? (
                                 <TableRow>
                                   <TableCell
-                                    colSpan={12}
+                                    colSpan={6}
                                     className="py-8 text-center text-sm text-muted-foreground"
                                   >
                                     Nenhum anuncio encontrado com os filtros atuais.
@@ -11577,65 +11579,34 @@ export function FinancialDashboard({
                                             {row.listing.id}
                                             {row.listing.sku ? ` · SKU ${row.listing.sku}` : ""}
                                           </p>
-                                          <div className="mt-1 flex flex-wrap gap-1">
-                                            <Badge
-                                              variant="outline"
-                                              className={cn(
-                                                "text-[10px]",
-                                                row.status === "good" &&
-                                                  "border-emerald-300 text-emerald-700 dark:text-emerald-300",
-                                                row.status === "low_margin" &&
-                                                  "border-amber-300 text-amber-700 dark:text-amber-300",
-                                                row.status === "loss" &&
-                                                  "border-red-300 text-red-700 dark:text-red-300",
-                                              )}
-                                            >
-                                              {row.statusLabel}
-                                            </Badge>
-                                            {row.hasHistoricalCosts ? (
-                                              <Badge variant="secondary" className="text-[10px]">
-                                                historico real
-                                              </Badge>
-                                            ) : null}
-                                          </div>
                                         </div>
                                       </div>
                                     </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {row.product ? formatCurrency(row.cmv) : "—"}
-                                      {!row.product ? (
-                                        <p className="text-[10px] text-amber-700 dark:text-amber-300">
-                                          sem vinculo
-                                        </p>
-                                      ) : null}
+                                    <TableCell className="align-top">
+                                      <Badge
+                                        variant="outline"
+                                        className={cn(
+                                          "text-[10px]",
+                                          row.status === "good" &&
+                                            "border-emerald-300 text-emerald-700 dark:text-emerald-300",
+                                          row.status === "low_margin" &&
+                                            "border-amber-300 text-amber-700 dark:text-amber-300",
+                                          row.status === "loss" &&
+                                            "border-red-300 text-red-700 dark:text-red-300",
+                                        )}
+                                      >
+                                        {row.statusLabel}
+                                      </Badge>
+                                      <p className="mt-1 text-[11px] text-muted-foreground">
+                                        {row.hasHistoricalCosts ? "com historico" : "estimativa"}
+                                      </p>
                                     </TableCell>
                                     <TableCell className="text-right align-top tabular-nums">
-                                      <span className="block text-[10px] font-semibold text-red-600">
-                                        {(row.marketplaceFeeRate * 100).toFixed(1)}%
-                                      </span>
-                                      {formatCurrency(row.marketplaceFee)}
-                                    </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {formatCurrency(row.shipping)}
-                                      {!row.hasHistoricalCosts ? (
-                                        <p className="text-[10px] text-muted-foreground">
-                                          sem historico
-                                        </p>
-                                      ) : null}
-                                    </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {formatCurrency(row.grossAfterMarketplace)}
-                                    </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {formatCurrency(row.fixedCost)}
-                                    </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {formatCurrency(row.taxes)}
-                                      {row.taxRate > 0 ? (
-                                        <p className="text-[10px] text-muted-foreground">
-                                          {(row.taxRate * 100).toFixed(1)}%
-                                        </p>
-                                      ) : null}
+                                      {formatCurrency(row.currentPrice)}
+                                      <p className="text-[10px] text-muted-foreground">
+                                        Est. {row.listing.available_quantity} · Vend.{" "}
+                                        {row.listing.sold_quantity}
+                                      </p>
                                     </TableCell>
                                     <TableCell className="text-right align-top tabular-nums">
                                       <span
@@ -11649,11 +11620,10 @@ export function FinancialDashboard({
                                           row.status === "missing_cost" && "text-muted-foreground",
                                         )}
                                       >
-                                        {row.product ? formatCurrency(row.profit) : "—"}
+                                        {row.product
+                                          ? `${formatCurrency(row.profit)} · ${row.marginPercent.toFixed(1)}%`
+                                          : "Falta CMV"}
                                       </span>
-                                      <p className="max-w-[10rem] text-[10px] text-muted-foreground">
-                                        {row.statusDescription}
-                                      </p>
                                     </TableCell>
                                     <TableCell className="text-right align-top tabular-nums">
                                       {row.idealPrice != null
@@ -11673,45 +11643,25 @@ export function FinancialDashboard({
                                         </p>
                                       ) : null}
                                     </TableCell>
-                                    <TableCell className="text-right align-top tabular-nums">
-                                      {formatCurrency(row.currentPrice)}
-                                      <p className="text-[10px] text-muted-foreground">
-                                        Est. {row.listing.available_quantity} · Vend.{" "}
-                                        {row.listing.sold_quantity}
-                                      </p>
-                                    </TableCell>
-                                    <TableCell
-                                      className={cn(
-                                        "text-right align-top font-semibold tabular-nums",
-                                        row.status === "good" &&
-                                          "text-emerald-700 dark:text-emerald-300",
-                                        row.status === "low_margin" &&
-                                          "text-amber-700 dark:text-amber-300",
-                                        row.status === "loss" && "text-red-700 dark:text-red-300",
-                                        row.status === "missing_cost" && "text-muted-foreground",
-                                      )}
-                                    >
-                                      {row.product ? `${row.marginPercent.toFixed(1)}%` : "—"}
-                                    </TableCell>
                                     <TableCell className="text-right align-top">
-                                      <div className="flex flex-col gap-1">
+                                      <div className="flex flex-wrap justify-end gap-1.5">
                                         <Button
                                           size="sm"
-                                          variant="secondary"
+                                          variant="outline"
+                                          onClick={() => openAnalysis(row.listing.id, row)}
+                                        >
+                                          Ver detalhes
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
                                           onClick={() =>
                                             openMlCatalogStockEdit(
                                               mlListingToStockEditSource(row.listing),
                                             )
                                           }
                                         >
-                                          Editar CMV
-                                        </Button>
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          onClick={() => openAnalysis(row.listing.id)}
-                                        >
-                                          Analisar
+                                          CMV
                                         </Button>
                                         {row.listing.permalink ? (
                                           <a
@@ -12350,7 +12300,14 @@ export function FinancialDashboard({
         )}
 
         {activeModule === "mercadolivre" && analysisItemId && (
-          <AnalysisModal itemId={analysisItemId} onClose={() => setAnalysisItemId(null)} />
+          <AnalysisModal
+            itemId={analysisItemId}
+            economics={analysisProductEconomics}
+            onClose={() => {
+              setAnalysisItemId(null)
+              setAnalysisProductEconomics(null)
+            }}
+          />
         )}
 
         <Dialog.Root

@@ -1,6 +1,17 @@
 "use client"
 
-import { X, RefreshCw, ExternalLink, Clock, BarChart3, Users } from "lucide-react"
+import {
+  X,
+  RefreshCw,
+  ExternalLink,
+  Clock,
+  BarChart3,
+  Users,
+  Package,
+  DollarSign,
+  Percent,
+  TrendingUp,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { useProductAnalysis } from "@/features/product-analysis/hooks/use-product-analysis"
@@ -16,7 +27,149 @@ const strategyLabels: Record<string, string> = {
   catalog_product_items: "Catalogo (oficial)",
 }
 
-export function AnalysisModal({ itemId, onClose }: { itemId: string; onClose: () => void }) {
+export type AnalysisProductEconomics = {
+  currentPrice: number
+  cmv: number
+  marketplaceFeeRate: number
+  marketplaceFee: number
+  shipping: number
+  grossAfterMarketplace: number
+  fixedCost: number
+  taxRate: number
+  taxes: number
+  profit: number
+  marginPercent: number
+  idealPrice: number | null
+  idealPriceGap: number | null
+  status: "good" | "low_margin" | "loss" | "missing_cost"
+  statusLabel: string
+  statusDescription: string
+  hasHistoricalCosts: boolean
+}
+
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  }).format(value)
+}
+
+function formatPercent(value: number) {
+  return `${value.toFixed(1)}%`
+}
+
+function economicsToneClass(status: AnalysisProductEconomics["status"]) {
+  if (status === "good") return "border-emerald-300 bg-emerald-50 text-emerald-800"
+  if (status === "low_margin") return "border-amber-300 bg-amber-50 text-amber-800"
+  if (status === "loss") return "border-red-300 bg-red-50 text-red-800"
+  return "border-slate-300 bg-slate-50 text-slate-700"
+}
+
+function ProductEconomicsPanel({ economics }: { economics?: AnalysisProductEconomics | null }) {
+  if (!economics) {
+    return (
+      <div className="rounded-xl border border-dashed bg-muted/20 px-4 py-3 text-sm text-muted-foreground">
+        Abra a analise pela aba <strong>Mercado Livre &gt; Anuncios</strong> para trazer CMV, lucro,
+        margem e preco ideal deste anuncio.
+      </div>
+    )
+  }
+
+  const metrics = [
+    { label: "Preco atual", value: formatCurrency(economics.currentPrice), icon: DollarSign },
+    {
+      label: "CMV",
+      value: economics.cmv > 0 ? formatCurrency(economics.cmv) : "Sem custo",
+      icon: Package,
+    },
+    { label: "Lucro estimado", value: formatCurrency(economics.profit), icon: TrendingUp },
+    { label: "Margem atual", value: formatPercent(economics.marginPercent), icon: Percent },
+  ]
+  const costRows = [
+    {
+      label: "Comissao ML",
+      value: formatCurrency(economics.marketplaceFee),
+      detail: formatPercent(economics.marketplaceFeeRate * 100),
+    },
+    {
+      label: "Frete historico",
+      value: formatCurrency(economics.shipping),
+      detail: economics.hasHistoricalCosts ? "media por venda" : "sem historico",
+    },
+    {
+      label: "Lucro bruto",
+      value: formatCurrency(economics.grossAfterMarketplace),
+      detail: "preco - taxa - frete",
+    },
+    {
+      label: "Fixo Centralize",
+      value: formatCurrency(economics.fixedCost),
+      detail: "full/processamento",
+    },
+    {
+      label: "Imposto",
+      value: formatCurrency(economics.taxes),
+      detail: economics.taxRate > 0 ? formatPercent(economics.taxRate * 100) : "sem historico",
+    },
+    {
+      label: "Preco ideal",
+      value: economics.idealPrice == null ? "Sem CMV" : formatCurrency(economics.idealPrice),
+      detail:
+        economics.idealPriceGap == null
+          ? "informe custo"
+          : economics.idealPriceGap >= 0
+            ? `sobra ${formatCurrency(Math.abs(economics.idealPriceGap))}`
+            : `falta ${formatCurrency(Math.abs(economics.idealPriceGap))}`,
+    },
+  ]
+
+  return (
+    <div className="space-y-4">
+      <div className={`rounded-2xl border px-4 py-3 ${economicsToneClass(economics.status)}`}>
+        <div className="text-xs font-semibold uppercase tracking-wide">Decisao do anuncio</div>
+        <div className="mt-1 text-lg font-bold">{economics.statusLabel}</div>
+        <p className="mt-1 text-sm opacity-80">{economics.statusDescription}</p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {metrics.map((metric) => {
+          const Icon = metric.icon
+          return (
+            <div key={metric.label} className="rounded-xl border bg-card px-4 py-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                <Icon className="h-3.5 w-3.5" />
+                {metric.label}
+              </div>
+              <div className="mt-1 text-base font-bold">{metric.value}</div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {costRows.map((row) => (
+          <div key={row.label} className="rounded-xl border bg-muted/15 px-3 py-2">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              {row.label}
+            </div>
+            <div className="mt-1 font-semibold">{row.value}</div>
+            <div className="text-[11px] text-muted-foreground">{row.detail}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function AnalysisModal({
+  itemId,
+  onClose,
+  economics,
+}: {
+  itemId: string
+  onClose: () => void
+  economics?: AnalysisProductEconomics | null
+}) {
   const { phase, data, error, refresh } = useProductAnalysis(itemId)
 
   return (
@@ -92,14 +245,14 @@ export function AnalysisModal({ itemId, onClose }: { itemId: string; onClose: ()
                   </a>
                 </div>
 
-                <Tabs defaultValue="competitors">
+                <Tabs defaultValue="product">
                   <TabsList className="bg-muted rounded-lg p-1 h-auto">
                     <TabsTrigger
-                      value="catalog"
+                      value="product"
                       className="rounded-md text-xs gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm px-4 py-2"
                     >
-                      <BarChart3 className="h-3.5 w-3.5" />
-                      Catalogo
+                      <Package className="h-3.5 w-3.5" />
+                      Produto
                     </TabsTrigger>
                     <TabsTrigger
                       value="competitors"
@@ -116,7 +269,8 @@ export function AnalysisModal({ itemId, onClose }: { itemId: string; onClose: ()
                     </TabsTrigger>
                   </TabsList>
 
-                  <TabsContent value="catalog" className="mt-5">
+                  <TabsContent value="product" className="mt-5 space-y-5">
+                    <ProductEconomicsPanel economics={economics} />
                     <CatalogOverview
                       data={data.catalog}
                       priceToWinSource={data.dataSources.find(
