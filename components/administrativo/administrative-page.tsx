@@ -20,7 +20,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { AdminDownloadCenter } from "./admin-download-center"
 import { CategoryFilter } from "./category-filter"
 import { DocumentPreviewModal } from "./document-preview-modal"
 import { DocumentUploadDialog, type DocumentUploadPayload } from "./document-upload-dialog"
@@ -315,8 +314,6 @@ export function AdministrativePage({
           value={formatDocumentFileSize(totalBytes)}
         />
       </div>
-
-      {!isFolderRoute && <AdminDownloadCenter />}
 
       {!isFolderRoute && (
         <div className="admin-folder-grid grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-5">

@@ -114,6 +114,7 @@ import {
   AnexosLancamentoModal,
   LancamentoFormAnexos,
 } from "@/components/finance/anexos-lancamento-modal"
+import { AdminDownloadCenter } from "@/components/administrativo/admin-download-center"
 import { cn } from "@/lib/utils"
 import {
   AnalysisModal,
@@ -6736,6 +6737,8 @@ export function FinancialDashboard({
                 {globalSyncStatus}
               </div>
             )}
+
+            <AdminDownloadCenter />
 
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <HomeExecutiveCard
