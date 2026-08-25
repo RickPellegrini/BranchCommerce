@@ -18,10 +18,8 @@ import { useProductAnalysis } from "@/features/product-analysis/hooks/use-produc
 import { AnalysisLoading } from "./AnalysisLoading"
 import { AnalysisEmpty } from "./AnalysisEmpty"
 import { AnalysisError } from "./AnalysisError"
-import { CatalogOverview } from "./CatalogOverview"
 import { CompetitorSummaryCards } from "./CompetitorSummary"
 import { CompetitorTable } from "./CompetitorTable"
-import { AnalysisDiagnostics } from "./AnalysisDiagnostics"
 
 const strategyLabels: Record<string, string> = {
   catalog_product_items: "Catalogo (oficial)",
@@ -104,7 +102,7 @@ function ProductEconomicsPanel({ economics }: { economics?: AnalysisProductEcono
     {
       label: "Fixo Centralize",
       value: formatCurrency(economics.fixedCost),
-      detail: "full/processamento",
+      detail: "processamento",
     },
     {
       label: "Imposto",
@@ -261,22 +259,10 @@ export function AnalysisModal({
                       <Users className="h-3.5 w-3.5" />
                       Concorrentes ({data.competitors.competitors.length})
                     </TabsTrigger>
-                    <TabsTrigger
-                      value="diagnostics"
-                      className="rounded-md text-xs gap-1.5 data-[state=active]:bg-background data-[state=active]:shadow-sm px-4 py-2"
-                    >
-                      Dados
-                    </TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="product" className="mt-5 space-y-5">
                     <ProductEconomicsPanel economics={economics} />
-                    <CatalogOverview
-                      data={data.catalog}
-                      priceToWinSource={data.dataSources.find(
-                        (source) => source.key === "price_to_win",
-                      )}
-                    />
                   </TabsContent>
 
                   <TabsContent value="competitors" className="mt-5 space-y-5">
@@ -306,17 +292,6 @@ export function AnalysisModal({
                             : "Catalogo encontrado, mas nenhum concorrente foi retornado."}
                       </div>
                     )}
-                  </TabsContent>
-
-                  <TabsContent value="diagnostics" className="mt-5">
-                    <AnalysisDiagnostics
-                      dataSources={data.dataSources}
-                      logs={data.logs}
-                      analysisStatus={data.analysisStatus}
-                      receivedId={data.receivedId}
-                      resolvedInputType={data.resolvedInputType}
-                      primaryItemSource={data.primaryItemSource}
-                    />
                   </TabsContent>
                 </Tabs>
               </>
