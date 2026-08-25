@@ -790,7 +790,7 @@ export function SupplierAnalysisPanel() {
                         <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
                           <div>
                             <div className="text-[11px] uppercase tracking-wide text-emerald-700/80">
-                              Decisao pre-compra
+                              Decisao de compra
                             </div>
                             <p className="mt-1 text-sm font-medium text-emerald-950">
                               {row.prePurchaseDecision.recommendation}

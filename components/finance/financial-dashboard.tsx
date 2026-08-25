@@ -116,6 +116,7 @@ import {
 } from "@/components/finance/anexos-lancamento-modal"
 import { cn } from "@/lib/utils"
 import { AnalysisModal } from "@/features/product-analysis/components/AnalysisModal"
+import { BranchHunterSupplierPage } from "@/features/product-analysis/components/BranchHunterSupplierPage"
 import { HunterAnalysisPage } from "@/features/product-analysis/components/HunterAnalysisPage"
 import { AdministrativePage } from "@/components/administrativo/administrative-page"
 import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
@@ -285,6 +286,38 @@ type MlListingStockEditSource = {
   thumbnail?: string
 }
 
+type MlListingViabilityStatus = "good" | "low_margin" | "loss" | "missing_cost"
+
+type MlListingHistoricalCosts = {
+  revenue: number
+  quantity: number
+  marketplaceFees: number
+  shipping: number
+  taxes: number
+}
+
+type MlListingEconomicsRow = {
+  listing: MlListing
+  product?: StockProduct
+  currentPrice: number
+  cmv: number
+  marketplaceFeeRate: number
+  marketplaceFee: number
+  shipping: number
+  grossAfterMarketplace: number
+  fixedCost: number
+  taxRate: number
+  taxes: number
+  profit: number
+  marginPercent: number
+  idealPrice: number | null
+  idealPriceGap: number | null
+  status: MlListingViabilityStatus
+  statusLabel: string
+  statusDescription: string
+  hasHistoricalCosts: boolean
+}
+
 /** Classico = `catalog_listing:false`. Sem flag, cai no heuristic antigo (sem catalog_product_id). */
 function isMlClassicListingRow(l: MlListing): boolean {
   if (l.catalogListing === true) return false
@@ -427,6 +460,7 @@ const HUB_CENTRALIZE_SHIPPING_PER_ITEM = 5
 const HUB_CENTRALIZE_PACKAGING_PER_ITEM = 1.5
 const HUB_CENTRALIZE_MULTIPROCESSADOR_PACKAGING_PER_ITEM = 4.5
 const HUB_ML_AVG_FEE_RATE = 0.16
+const HUB_ML_DEFAULT_TARGET_MARGIN_PERCENT = 12
 
 // Mesmo tokenize usado em convex/stock.ts enrichPhotosFromMl — fallback para
 // casar pedidos com produtos cadastrados manualmente quando o mlItemId nao
@@ -482,6 +516,74 @@ function centralizeFulfillmentCostForItem(
   title = "",
 ) {
   return centralizeFulfillmentBreakdownForItem(product, quantity, title).total
+}
+
+function clampMarketplaceRate(rate: number) {
+  if (!Number.isFinite(rate) || rate <= 0) return HUB_ML_AVG_FEE_RATE
+  return Math.min(0.35, Math.max(0.02, rate))
+}
+
+function clampOptionalRate(rate: number) {
+  if (!Number.isFinite(rate) || rate <= 0) return 0
+  return Math.min(0.35, rate)
+}
+
+function calculateIdealMlListingPrice({
+  cmv,
+  shipping,
+  fixedCost,
+  marketplaceFeeRate,
+  taxRate,
+  targetMarginRate,
+}: {
+  cmv: number
+  shipping: number
+  fixedCost: number
+  marketplaceFeeRate: number
+  taxRate: number
+  targetMarginRate: number
+}) {
+  const fixedBase = Math.max(0, cmv) + Math.max(0, shipping) + Math.max(0, fixedCost)
+  const variableRate = marketplaceFeeRate + taxRate + targetMarginRate
+  if (fixedBase <= 0 || variableRate >= 0.9) return null
+  return fixedBase / (1 - variableRate)
+}
+
+function classifyMlListingViability({
+  hasCost,
+  profit,
+  marginPercent,
+}: {
+  hasCost: boolean
+  profit: number
+  marginPercent: number
+}): Pick<MlListingEconomicsRow, "status" | "statusLabel" | "statusDescription"> {
+  if (!hasCost) {
+    return {
+      status: "missing_cost",
+      statusLabel: "Falta CMV",
+      statusDescription: "Vincule o produto ao Estoque e informe o custo unitario.",
+    }
+  }
+  if (profit < 0) {
+    return {
+      status: "loss",
+      statusLabel: "Nao compensa",
+      statusDescription: "Preco atual nao cobre CMV, taxas e custos operacionais.",
+    }
+  }
+  if (marginPercent < 10) {
+    return {
+      status: "low_margin",
+      statusLabel: "Margem baixa",
+      statusDescription: "Venda positiva, mas com pouca folga para ads, devolucao ou desconto.",
+    }
+  }
+  return {
+    status: "good",
+    statusLabel: "Compensa vender",
+    statusDescription: "Lucro estimado saudavel com os custos atuais.",
+  }
 }
 
 function movementLabel(type: StockMovement["type"]) {
@@ -1633,6 +1735,12 @@ export function FinancialDashboard({
   const [mlOrdersShippingFilter, setMlOrdersShippingFilter] = useState("all")
   const [mlOrdersSortBy, setMlOrdersSortBy] = useState("date_desc")
   const [mlOrdersOnlyNoSku, setMlOrdersOnlyNoSku] = useState(false)
+  const [mlAnnouncementsSearchTerm, setMlAnnouncementsSearchTerm] = useState("")
+  const [mlAnnouncementsViabilityFilter, setMlAnnouncementsViabilityFilter] = useState("all")
+  const [mlAnnouncementsSortBy, setMlAnnouncementsSortBy] = useState("profit_asc")
+  const [mlTargetMarginPercent, setMlTargetMarginPercent] = useState(
+    String(HUB_ML_DEFAULT_TARGET_MARGIN_PERCENT),
+  )
 
   /** Evita loop infinito de fetch quando a API devolve lista vazia (length === 0 re-disparava o effect). */
   const mlCatalogTabBootstrapped = useRef(false)
@@ -3955,6 +4063,189 @@ export function FinancialDashboard({
     () => mlPlainListings.filter(isMlClassicListingRow),
     [mlPlainListings],
   )
+  const mlListingHistoricalCosts = useMemo(() => {
+    const byItemId = new Map<string, MlListingHistoricalCosts>()
+    const bySku = new Map<string, MlListingHistoricalCosts>()
+
+    const addToBucket = (
+      map: Map<string, MlListingHistoricalCosts>,
+      key: string,
+      values: MlListingHistoricalCosts,
+    ) => {
+      if (!key) return
+      const current =
+        map.get(key) ??
+        ({
+          revenue: 0,
+          quantity: 0,
+          marketplaceFees: 0,
+          shipping: 0,
+          taxes: 0,
+        } satisfies MlListingHistoricalCosts)
+      current.revenue += values.revenue
+      current.quantity += values.quantity
+      current.marketplaceFees += values.marketplaceFees
+      current.shipping += values.shipping
+      current.taxes += values.taxes
+      map.set(key, current)
+    }
+
+    for (const order of mlOrders) {
+      if (!isValidMarketplaceOrder(order)) continue
+      const orderItemsRevenue = order.items.reduce(
+        (sum, item) => sum + Math.max(0, item.unitPrice) * Math.max(0, item.quantity),
+        0,
+      )
+      const allocationBase =
+        orderItemsRevenue > 0 ? orderItemsRevenue : Math.max(0, order.totalAmount)
+      if (allocationBase <= 0) continue
+
+      for (const item of order.items) {
+        const quantity = Math.max(0, item.quantity)
+        const revenue = Math.max(0, item.unitPrice) * quantity
+        if (quantity <= 0 || revenue <= 0) continue
+        const weight = revenue / allocationBase
+        const values: MlListingHistoricalCosts = {
+          revenue,
+          quantity,
+          marketplaceFees: Math.max(0, order.mlFeeAmount) * weight,
+          shipping: Math.max(0, order.shippingCostAmount) * weight,
+          taxes: Math.max(0, order.taxesAmount) * weight,
+        }
+        addToBucket(byItemId, normalizeMercadoLibreItemId(item.id), values)
+        if (item.sku.trim()) addToBucket(bySku, item.sku.trim().toLowerCase(), values)
+      }
+    }
+
+    return { byItemId, bySku }
+  }, [mlOrders])
+  const mlListingEconomicsRows = useMemo<MlListingEconomicsRow[]>(() => {
+    const parsedTargetMargin =
+      Number.parseFloat(mlTargetMarginPercent.replace(",", ".")) ||
+      HUB_ML_DEFAULT_TARGET_MARGIN_PERCENT
+    const targetMarginRate = Math.max(0, Math.min(60, parsedTargetMargin)) / 100
+
+    return mlNormalListingsFiltered.map((listing) => {
+      const normalizedItemId = normalizeMercadoLibreItemId(listing.id)
+      const product =
+        productMapByMlItemId.get(normalizedItemId) ??
+        (listing.sku ? productMapBySku.get(listing.sku.toLowerCase()) : undefined)
+      const historicalCosts =
+        mlListingHistoricalCosts.byItemId.get(normalizedItemId) ??
+        (listing.sku ? mlListingHistoricalCosts.bySku.get(listing.sku.toLowerCase()) : undefined)
+      const hasHistoricalCosts = !!historicalCosts && historicalCosts.revenue > 0
+      const cmv = product?.unitCost ?? 0
+      const hasCost = !!product && cmv > 0
+      const marketplaceFeeRate = clampMarketplaceRate(
+        historicalCosts && historicalCosts.revenue > 0
+          ? historicalCosts.marketplaceFees / historicalCosts.revenue
+          : HUB_ML_AVG_FEE_RATE,
+      )
+      const taxRate = clampOptionalRate(
+        historicalCosts && historicalCosts.revenue > 0
+          ? historicalCosts.taxes / historicalCosts.revenue
+          : 0,
+      )
+      const shipping =
+        historicalCosts && historicalCosts.quantity > 0
+          ? historicalCosts.shipping / historicalCosts.quantity
+          : 0
+      const fixedCost = centralizeFulfillmentCostForItem(product, 1, listing.title)
+      const currentPrice = Math.max(0, listing.price)
+      const marketplaceFee = currentPrice * marketplaceFeeRate
+      const taxes = currentPrice * taxRate
+      const grossAfterMarketplace = currentPrice - marketplaceFee - shipping
+      const profit = currentPrice - cmv - marketplaceFee - shipping - fixedCost - taxes
+      const marginPercent = currentPrice > 0 ? (profit / currentPrice) * 100 : 0
+      const idealPrice = hasCost
+        ? calculateIdealMlListingPrice({
+            cmv,
+            shipping,
+            fixedCost,
+            marketplaceFeeRate,
+            taxRate,
+            targetMarginRate,
+          })
+        : null
+      const classification = classifyMlListingViability({
+        hasCost,
+        profit,
+        marginPercent,
+      })
+
+      return {
+        listing,
+        product,
+        currentPrice,
+        cmv,
+        marketplaceFeeRate,
+        marketplaceFee,
+        shipping,
+        grossAfterMarketplace,
+        fixedCost,
+        taxRate,
+        taxes,
+        profit,
+        marginPercent,
+        idealPrice,
+        idealPriceGap: idealPrice == null ? null : currentPrice - idealPrice,
+        ...classification,
+        hasHistoricalCosts,
+      }
+    })
+  }, [
+    mlListingHistoricalCosts.byItemId,
+    mlListingHistoricalCosts.bySku,
+    mlNormalListingsFiltered,
+    mlTargetMarginPercent,
+    productMapByMlItemId,
+    productMapBySku,
+  ])
+  const filteredMlListingEconomicsRows = useMemo(() => {
+    const term = mlAnnouncementsSearchTerm.trim().toLowerCase()
+    const rows = mlListingEconomicsRows.filter((row) => {
+      const matchesTerm =
+        !term ||
+        row.listing.title.toLowerCase().includes(term) ||
+        row.listing.id.toLowerCase().includes(term) ||
+        (row.listing.sku ?? "").toLowerCase().includes(term) ||
+        (row.product?.name ?? "").toLowerCase().includes(term)
+      const matchesViability =
+        mlAnnouncementsViabilityFilter === "all" ||
+        row.status === mlAnnouncementsViabilityFilter ||
+        (mlAnnouncementsViabilityFilter === "with_history" && row.hasHistoricalCosts)
+      return matchesTerm && matchesViability
+    })
+
+    return rows.sort((a, b) => {
+      if (mlAnnouncementsSortBy === "profit_desc") return b.profit - a.profit
+      if (mlAnnouncementsSortBy === "margin_asc") return a.marginPercent - b.marginPercent
+      if (mlAnnouncementsSortBy === "margin_desc") return b.marginPercent - a.marginPercent
+      if (mlAnnouncementsSortBy === "price_desc") return b.currentPrice - a.currentPrice
+      if (mlAnnouncementsSortBy === "sold_desc")
+        return b.listing.sold_quantity - a.listing.sold_quantity
+      return a.profit - b.profit
+    })
+  }, [
+    mlAnnouncementsSearchTerm,
+    mlAnnouncementsSortBy,
+    mlAnnouncementsViabilityFilter,
+    mlListingEconomicsRows,
+  ])
+  const mlListingEconomicsSummary = useMemo(() => {
+    const revenue = mlListingEconomicsRows.reduce((sum, row) => sum + row.currentPrice, 0)
+    const profit = mlListingEconomicsRows.reduce((sum, row) => sum + row.profit, 0)
+    return {
+      total: mlListingEconomicsRows.length,
+      good: mlListingEconomicsRows.filter((row) => row.status === "good").length,
+      lowMargin: mlListingEconomicsRows.filter((row) => row.status === "low_margin").length,
+      loss: mlListingEconomicsRows.filter((row) => row.status === "loss").length,
+      missingCost: mlListingEconomicsRows.filter((row) => row.status === "missing_cost").length,
+      withHistory: mlListingEconomicsRows.filter((row) => row.hasHistoricalCosts).length,
+      profit,
+      marginPercent: revenue > 0 ? (profit / revenue) * 100 : 0,
+    }
+  }, [mlListingEconomicsRows])
 
   const exportCatalogCompetitionCsv = () => {
     const header = [
@@ -11052,25 +11343,166 @@ export function FinancialDashboard({
                 {activeMlSection === "anuncios" && (
                   <Card>
                     <CardHeader>
-                      <CardTitle>Anuncios</CardTitle>
+                      <CardTitle>Raio-X de Anuncios ML</CardTitle>
                       <CardDescription>
-                        Publicacoes em modo classico no ML (
-                        <span className="font-mono">catalog_listing: false</span>
-                        ), incluindo o par sincronizado com a vitrine de catalogo. A competicao de
-                        buy box fica na sub-aba Catalogo. Custo e lucro estimado usam o produto no
-                        Estoque vinculado ao ID do anuncio.
+                        Analise se compensa vender cada anuncio com CMV, taxa ML, frete/imposto
+                        historico, custo Centralize, lucro, margem e preco ideal.
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
-                      <div className="flex flex-wrap gap-2">
+                      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription>Total analisado</CardDescription>
+                            <CardTitle className="text-lg">
+                              {mlListingEconomicsSummary.total}
+                            </CardTitle>
+                            <CardDescription>
+                              {mlListingEconomicsSummary.withHistory} com historico
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed border-emerald-500/30 bg-emerald-500/5">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="text-emerald-700 dark:text-emerald-300">
+                              Compensa vender
+                            </CardDescription>
+                            <CardTitle className="text-lg text-emerald-700 dark:text-emerald-300">
+                              {mlListingEconomicsSummary.good}
+                            </CardTitle>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed border-amber-500/30 bg-amber-500/5">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="text-amber-700 dark:text-amber-300">
+                              Margem baixa
+                            </CardDescription>
+                            <CardTitle className="text-lg text-amber-700 dark:text-amber-300">
+                              {mlListingEconomicsSummary.lowMargin}
+                            </CardTitle>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed border-red-500/30 bg-red-500/5">
+                          <CardHeader className="pb-2">
+                            <CardDescription className="text-red-700 dark:text-red-300">
+                              Prejuizo
+                            </CardDescription>
+                            <CardTitle className="text-lg text-red-700 dark:text-red-300">
+                              {mlListingEconomicsSummary.loss}
+                            </CardTitle>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription>Falta CMV</CardDescription>
+                            <CardTitle className="text-lg">
+                              {mlListingEconomicsSummary.missingCost}
+                            </CardTitle>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardDescription>Margem media</CardDescription>
+                            <CardTitle
+                              className={cn(
+                                "text-lg",
+                                mlListingEconomicsSummary.marginPercent >= 10
+                                  ? "text-emerald-700 dark:text-emerald-300"
+                                  : mlListingEconomicsSummary.marginPercent >= 0
+                                    ? "text-amber-700 dark:text-amber-300"
+                                    : "text-red-700 dark:text-red-300",
+                              )}
+                            >
+                              {mlListingEconomicsSummary.marginPercent.toFixed(1)}%
+                            </CardTitle>
+                            <CardDescription>
+                              {formatCurrency(mlListingEconomicsSummary.profit)}
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                      </div>
+
+                      <div className="grid gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(0,11rem)_minmax(0,12rem)_minmax(0,9rem)_auto_auto] xl:items-end">
+                        <Input
+                          placeholder="Localizar anuncio, SKU, MLB ou produto..."
+                          value={mlAnnouncementsSearchTerm}
+                          onChange={(event) => setMlAnnouncementsSearchTerm(event.target.value)}
+                          className="min-w-0 xl:col-span-1"
+                        />
+                        <Select
+                          value={mlAnnouncementsViabilityFilter}
+                          onValueChange={setMlAnnouncementsViabilityFilter}
+                        >
+                          <SelectTrigger className="h-9 w-full min-w-0 [&_span]:truncate">
+                            <SelectValue placeholder="Status" />
+                          </SelectTrigger>
+                          <SelectContent position="popper" className="max-h-[min(24rem,70vh)]">
+                            <SelectItem value="all">Todos</SelectItem>
+                            <SelectItem value="good">Compensa vender</SelectItem>
+                            <SelectItem value="low_margin">Margem baixa</SelectItem>
+                            <SelectItem value="loss">Prejuizo</SelectItem>
+                            <SelectItem value="missing_cost">Falta CMV</SelectItem>
+                            <SelectItem value="with_history">Com historico</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={mlAnnouncementsSortBy}
+                          onValueChange={setMlAnnouncementsSortBy}
+                        >
+                          <SelectTrigger className="h-9 w-full min-w-0 [&_span]:truncate">
+                            <SelectValue placeholder="Ordenar" />
+                          </SelectTrigger>
+                          <SelectContent position="popper" className="max-h-[min(24rem,70vh)]">
+                            <SelectItem value="profit_asc">Menor lucro</SelectItem>
+                            <SelectItem value="profit_desc">Maior lucro</SelectItem>
+                            <SelectItem value="margin_asc">Menor margem</SelectItem>
+                            <SelectItem value="margin_desc">Maior margem</SelectItem>
+                            <SelectItem value="price_desc">Maior preco</SelectItem>
+                            <SelectItem value="sold_desc">Mais vendidos</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="ml-target-margin"
+                            className="text-xs font-medium text-muted-foreground"
+                          >
+                            Margem alvo %
+                          </label>
+                          <Input
+                            id="ml-target-margin"
+                            inputMode="decimal"
+                            value={mlTargetMarginPercent}
+                            onChange={(event) => setMlTargetMarginPercent(event.target.value)}
+                            className="h-9"
+                          />
+                        </div>
                         <Button variant="outline" onClick={() => void loadMlListings(true)}>
-                          Recarregar lista
+                          Recarregar
                         </Button>
-                        <span className="text-sm text-muted-foreground self-center">
-                          {mlPlainListings.length > 0
-                            ? `${mlNormalListingsFiltered.length} classicos (de ${mlPlainListings.length} nesta pagina)`
-                            : null}
-                        </span>
+                        <Button variant="outline" onClick={() => void loadMlOrders()}>
+                          Atualizar custos
+                        </Button>
+                      </div>
+
+                      <div className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardTitle className="text-sm">Preco ideal</CardTitle>
+                            <CardDescription>
+                              Recalcula o preco minimo para preservar a margem alvo usando custos
+                              reais do Estoque e medias historicas de pedidos.
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
+                        <Card className="rounded-none border-dashed">
+                          <CardHeader className="pb-2">
+                            <CardTitle className="text-sm">Melhor proxima acao</CardTitle>
+                            <CardDescription>
+                              Priorize falta de CMV, prejuizo e margem baixa antes de mexer em
+                              preco.
+                            </CardDescription>
+                          </CardHeader>
+                        </Card>
                       </div>
 
                       {mlListingsLoading ? (
@@ -11087,146 +11519,217 @@ export function FinancialDashboard({
                           </p>
                         </div>
                       ) : (
-                        <div className="space-y-2">
-                          {mlNormalListingsFiltered.map((listing) => {
-                            const stockProduct = productMapByMlItemId.get(
-                              normalizeMercadoLibreItemId(listing.id),
-                            )
-                            const unitCostAnuncio = stockProduct?.unitCost ?? 0
-                            const estimatedFeesAnuncio = listing.price * HUB_ML_AVG_FEE_RATE
-                            const lucroEstimadoAnuncio =
-                              listing.price -
-                              unitCostAnuncio -
-                              estimatedFeesAnuncio -
-                              centralizeFulfillmentCostForItem(stockProduct, 1, listing.title)
-                            return (
-                              <Card key={listing.id} className="rounded-none border">
-                                <CardContent className="pt-4">
-                                  <div className="flex flex-wrap items-start justify-between gap-3">
-                                    <div className="flex items-start gap-3 min-w-0">
-                                      <div className="h-12 w-12 shrink-0 overflow-hidden rounded border bg-muted">
-                                        {listing.thumbnail ? (
-                                          <img
-                                            src={listing.thumbnail}
-                                            alt={listing.title}
-                                            className="h-full w-full object-cover"
-                                            loading="lazy"
-                                          />
-                                        ) : (
-                                          <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
-                                            —
-                                          </div>
-                                        )}
-                                      </div>
-                                      <div className="min-w-0">
-                                        <p className="font-medium line-clamp-2">{listing.title}</p>
-                                        <p className="text-xs font-mono text-muted-foreground">
-                                          {listing.id}
-                                        </p>
-                                        <p className="font-mono text-xs text-muted-foreground">
-                                          {listing.id}
-                                        </p>
-                                        {listing.catalogProductId ? (
-                                          <p className="text-xs text-muted-foreground">
-                                            Par de catalogo ML:{" "}
-                                            <span className="font-mono">
-                                              {listing.catalogProductId}
-                                            </span>
+                        <div className="overflow-x-auto rounded-none border">
+                          <Table className="min-w-[1180px]">
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead className="w-[20rem]">Seu anuncio</TableHead>
+                                <TableHead className="text-right">CMV</TableHead>
+                                <TableHead className="text-right">Comissao</TableHead>
+                                <TableHead className="text-right">Frete</TableHead>
+                                <TableHead className="text-right">L. bruto</TableHead>
+                                <TableHead className="text-right">Fixo</TableHead>
+                                <TableHead className="text-right">Imposto</TableHead>
+                                <TableHead className="text-right">Lucro</TableHead>
+                                <TableHead className="text-right">Preco ideal</TableHead>
+                                <TableHead className="text-right">Preco atual</TableHead>
+                                <TableHead className="text-right">% atual</TableHead>
+                                <TableHead className="text-right">Acoes</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {filteredMlListingEconomicsRows.length === 0 ? (
+                                <TableRow>
+                                  <TableCell
+                                    colSpan={12}
+                                    className="py-8 text-center text-sm text-muted-foreground"
+                                  >
+                                    Nenhum anuncio encontrado com os filtros atuais.
+                                  </TableCell>
+                                </TableRow>
+                              ) : (
+                                filteredMlListingEconomicsRows.map((row, index) => (
+                                  <TableRow key={row.listing.id}>
+                                    <TableCell className="align-top">
+                                      <div className="flex min-w-0 gap-3">
+                                        <div className="mt-1 h-10 w-10 shrink-0 overflow-hidden rounded border bg-muted">
+                                          {row.listing.thumbnail ? (
+                                            <img
+                                              src={row.listing.thumbnail}
+                                              alt={row.listing.title}
+                                              className="h-full w-full object-cover"
+                                              loading="lazy"
+                                            />
+                                          ) : (
+                                            <div className="flex h-full w-full items-center justify-center text-[10px] text-muted-foreground">
+                                              —
+                                            </div>
+                                          )}
+                                        </div>
+                                        <div className="min-w-0">
+                                          <p className="text-[11px] text-muted-foreground">
+                                            {index + 1}.
                                           </p>
-                                        ) : null}
+                                          <p className="line-clamp-2 font-medium">
+                                            {row.listing.title}
+                                          </p>
+                                          <p className="font-mono text-[11px] text-muted-foreground">
+                                            {row.listing.id}
+                                            {row.listing.sku ? ` · SKU ${row.listing.sku}` : ""}
+                                          </p>
+                                          <div className="mt-1 flex flex-wrap gap-1">
+                                            <Badge
+                                              variant="outline"
+                                              className={cn(
+                                                "text-[10px]",
+                                                row.status === "good" &&
+                                                  "border-emerald-300 text-emerald-700 dark:text-emerald-300",
+                                                row.status === "low_margin" &&
+                                                  "border-amber-300 text-amber-700 dark:text-amber-300",
+                                                row.status === "loss" &&
+                                                  "border-red-300 text-red-700 dark:text-red-300",
+                                              )}
+                                            >
+                                              {row.statusLabel}
+                                            </Badge>
+                                            {row.hasHistoricalCosts ? (
+                                              <Badge variant="secondary" className="text-[10px]">
+                                                historico real
+                                              </Badge>
+                                            ) : null}
+                                          </div>
+                                        </div>
                                       </div>
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                      <Badge
-                                        variant="secondary"
-                                        className="text-[10px] font-normal"
-                                      >
-                                        Classico
-                                      </Badge>
-                                      <Badge variant="outline">{listing.status}</Badge>
-                                    </div>
-                                  </div>
-                                  <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-6">
-                                    <div>
-                                      <p className="text-muted-foreground">Preco</p>
-                                      <p className="font-semibold">
-                                        {formatCurrency(listing.price)}
-                                      </p>
-                                    </div>
-                                    <div>
-                                      <p className="text-muted-foreground">Custo unit. (estoque)</p>
-                                      <p
-                                        className={cn(
-                                          "font-semibold tabular-nums",
-                                          stockProduct
-                                            ? "text-foreground"
-                                            : "text-muted-foreground font-normal",
-                                        )}
-                                      >
-                                        {stockProduct ? formatCurrency(unitCostAnuncio) : "—"}
-                                      </p>
-                                      {!stockProduct ? (
-                                        <p className="text-[10px] text-muted-foreground mt-0.5">
-                                          Sem produto com este mlItemId
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {row.product ? formatCurrency(row.cmv) : "—"}
+                                      {!row.product ? (
+                                        <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                                          sem vinculo
                                         </p>
                                       ) : null}
-                                    </div>
-                                    <div>
-                                      <p className="text-muted-foreground">Estoque ML</p>
-                                      <p className="font-semibold">{listing.available_quantity}</p>
-                                    </div>
-                                    <div>
-                                      <p className="text-muted-foreground">Vendidos</p>
-                                      <p className="font-semibold">{listing.sold_quantity}</p>
-                                    </div>
-                                    <div className="sm:col-span-2 lg:col-span-2">
-                                      <p className="text-muted-foreground">Lucro/Venda (~)</p>
-                                      <p
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      <span className="block text-[10px] font-semibold text-red-600">
+                                        {(row.marketplaceFeeRate * 100).toFixed(1)}%
+                                      </span>
+                                      {formatCurrency(row.marketplaceFee)}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {formatCurrency(row.shipping)}
+                                      {!row.hasHistoricalCosts ? (
+                                        <p className="text-[10px] text-muted-foreground">
+                                          sem historico
+                                        </p>
+                                      ) : null}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {formatCurrency(row.grossAfterMarketplace)}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {formatCurrency(row.fixedCost)}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {formatCurrency(row.taxes)}
+                                      {row.taxRate > 0 ? (
+                                        <p className="text-[10px] text-muted-foreground">
+                                          {(row.taxRate * 100).toFixed(1)}%
+                                        </p>
+                                      ) : null}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      <span
                                         className={cn(
                                           "font-semibold",
-                                          stockProduct
-                                            ? lucroEstimadoAnuncio >= 0
-                                              ? "text-emerald-700 dark:text-emerald-400"
-                                              : "text-red-700 dark:text-red-300"
-                                            : "text-muted-foreground",
+                                          row.status === "good" &&
+                                            "text-emerald-700 dark:text-emerald-300",
+                                          row.status === "low_margin" &&
+                                            "text-amber-700 dark:text-amber-300",
+                                          row.status === "loss" && "text-red-700 dark:text-red-300",
+                                          row.status === "missing_cost" && "text-muted-foreground",
                                         )}
                                       >
-                                        {stockProduct ? formatCurrency(lucroEstimadoAnuncio) : "—"}
+                                        {row.product ? formatCurrency(row.profit) : "—"}
+                                      </span>
+                                      <p className="max-w-[10rem] text-[10px] text-muted-foreground">
+                                        {row.statusDescription}
                                       </p>
-                                    </div>
-                                  </div>
-                                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                                    {listing.permalink ? (
-                                      <a
-                                        href={listing.permalink}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                                      >
-                                        Ver no ML
-                                      </a>
-                                    ) : null}
-                                    <Button
-                                      size="sm"
-                                      variant="secondary"
-                                      onClick={() =>
-                                        openMlCatalogStockEdit(mlListingToStockEditSource(listing))
-                                      }
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {row.idealPrice != null
+                                        ? formatCurrency(row.idealPrice)
+                                        : "—"}
+                                      {row.idealPriceGap != null ? (
+                                        <p
+                                          className={cn(
+                                            "text-[10px]",
+                                            row.idealPriceGap >= 0
+                                              ? "text-emerald-700 dark:text-emerald-300"
+                                              : "text-amber-700 dark:text-amber-300",
+                                          )}
+                                        >
+                                          {row.idealPriceGap >= 0 ? "sobra " : "falta "}
+                                          {formatCurrency(Math.abs(row.idealPriceGap))}
+                                        </p>
+                                      ) : null}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top tabular-nums">
+                                      {formatCurrency(row.currentPrice)}
+                                      <p className="text-[10px] text-muted-foreground">
+                                        Est. {row.listing.available_quantity} · Vend.{" "}
+                                        {row.listing.sold_quantity}
+                                      </p>
+                                    </TableCell>
+                                    <TableCell
+                                      className={cn(
+                                        "text-right align-top font-semibold tabular-nums",
+                                        row.status === "good" &&
+                                          "text-emerald-700 dark:text-emerald-300",
+                                        row.status === "low_margin" &&
+                                          "text-amber-700 dark:text-amber-300",
+                                        row.status === "loss" && "text-red-700 dark:text-red-300",
+                                        row.status === "missing_cost" && "text-muted-foreground",
+                                      )}
                                     >
-                                      Editar custo / estoque
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => openAnalysis(listing.id)}
-                                    >
-                                      Abrir analise
-                                    </Button>
-                                  </div>
-                                </CardContent>
-                              </Card>
-                            )
-                          })}
+                                      {row.product ? `${row.marginPercent.toFixed(1)}%` : "—"}
+                                    </TableCell>
+                                    <TableCell className="text-right align-top">
+                                      <div className="flex flex-col gap-1">
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          onClick={() =>
+                                            openMlCatalogStockEdit(
+                                              mlListingToStockEditSource(row.listing),
+                                            )
+                                          }
+                                        >
+                                          Editar CMV
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => openAnalysis(row.listing.id)}
+                                        >
+                                          Analisar
+                                        </Button>
+                                        {row.listing.permalink ? (
+                                          <a
+                                            href={row.listing.permalink}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                                          >
+                                            Ver no ML
+                                          </a>
+                                        ) : null}
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                ))
+                              )}
+                            </TableBody>
+                          </Table>
                         </div>
                       )}
                     </CardContent>
@@ -11837,7 +12340,7 @@ export function FinancialDashboard({
         )}
 
         {activeModule === "branchhunter" && activeHunterSection === "analise-fornecedor" && (
-          <HunterAnalysisPage key="branchhunter-prepurchase-analysis" initialMode="prepurchase" />
+          <BranchHunterSupplierPage key="branchhunter-supplier-analysis" />
         )}
 
         {activeModule === "branchnotify" && (
