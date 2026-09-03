@@ -26,6 +26,14 @@ export async function requireAuthenticatedAppUserId() {
   return userId
 }
 
+export async function requireAuthenticatedAppUserIdOrRedirect(signInUrl = "/sign-in") {
+  const { userId } = await auth()
+  if (!userId) {
+    redirect(signInUrl)
+  }
+  return userId
+}
+
 export async function getCurrentUserEmail() {
   const user = await currentUser()
   return getPrimaryEmailFromUser(user)

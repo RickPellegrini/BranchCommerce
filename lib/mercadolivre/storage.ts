@@ -1,6 +1,5 @@
-import { ConvexHttpClient } from "convex/browser"
-
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { getMercadoLivreConfig } from "@/lib/mercadolivre/config"
 import { refreshMlAccessToken } from "@/lib/mercadolivre/oauth"
 import type { MlTokenResponse } from "@/lib/mercadolivre/types"
@@ -18,24 +17,18 @@ function safeEncrypt(value: string): string {
 
 type MlConnection = Awaited<ReturnType<typeof getMlConnectionByAppUser>>
 
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
-}
-
 export async function getMlConnectionByAppUser(appUserId: string) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   return client.query(api.mercadolivre.getConnectionByAppUser, { appUserId })
 }
 
 export async function getMlConnectionByMlUserId(mlUserId: string) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient()
   return client.query(api.mercadolivre.getConnectionByMlUser, { mlUserId })
 }
 
 export async function getAnyMlConnection() {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient()
   return client.query(api.mercadolivre.getAnyConnection, {})
 }
 
@@ -49,7 +42,7 @@ export async function upsertMlConnection(params: {
   expiresIn: number
   expiresAt: number
 }) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadolivre.upsertConnection, {
     ...params,
     accessToken: safeEncrypt(params.accessToken),
@@ -66,7 +59,7 @@ export async function updateMlTokens(params: {
   expiresIn: number
   expiresAt: number
 }) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadolivre.updateTokens, {
     ...params,
     accessToken: safeEncrypt(params.accessToken),
@@ -75,7 +68,7 @@ export async function updateMlTokens(params: {
 }
 
 export async function disconnectMlConnection(appUserId: string) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   // Convex codegen may be out-of-date until next `npx convex dev`.
   return client.mutation(api.mercadolivre.disconnectConnection, { appUserId })
 }

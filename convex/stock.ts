@@ -1,9 +1,10 @@
 import { v } from "convex/values"
 
 import type { Doc, Id } from "./_generated/dataModel"
-import { mutation, query, type MutationCtx } from "./_generated/server"
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
 
 import { manualStockDedupeKey, normalizeMlItemIdForStock } from "./dedupeHelpers"
+import { requireActiveOrg, requireOrgPermission } from "./tenant"
 
 const kanbanStatusValidator = v.union(
   v.literal("purchased"),
@@ -17,29 +18,131 @@ const kanbanStatusValidator = v.union(
   v.literal("fulfillment"),
 )
 
+type StockScope = {
+  userId: string
+  organizationId: Id<"organizations">
+}
+
+async function resolveStockScope(ctx: QueryCtx | MutationCtx) {
+  const activeOrg = await requireActiveOrg(ctx)
+  return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+}
+
+async function requireStockManageScope(ctx: MutationCtx) {
+  const scope = await resolveStockScope(ctx)
+  await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
+  return scope
+}
+
+function belongsToStockScope(doc: { organizationId: Id<"organizations"> }, scope: StockScope) {
+  return doc.organizationId === scope.organizationId
+}
+
+function getProductMlItemIds(product: Pick<Doc<"stockProducts">, "mlItemId" | "mlItemAliases">) {
+  return [
+    ...new Set(
+      [product.mlItemId, ...(product.mlItemAliases ?? [])]
+        .map((mlItemId) => normalizeMlItemIdForStock(mlItemId ?? ""))
+        .filter(Boolean),
+    ),
+  ]
+}
+
+async function getIgnoredMlItem(
+  ctx: QueryCtx | MutationCtx,
+  organizationId: Id<"organizations">,
+  mlItemId: string,
+) {
+  return ctx.db
+    .query("stockIgnoredMlItems")
+    .withIndex("by_organization_and_ml_item", (q) =>
+      q.eq("organizationId", organizationId).eq("mlItemId", mlItemId),
+    )
+    .unique()
+}
+
+async function markMlItemIgnored(
+  ctx: MutationCtx,
+  params: {
+    organizationId: Id<"organizations">
+    mlItemId: string
+    ignoredByUserId: string
+    title?: string
+    reason?: string
+    now: number
+  },
+) {
+  const normalizedMlItemId = normalizeMlItemIdForStock(params.mlItemId)
+  if (!normalizedMlItemId) return
+
+  const existing = await getIgnoredMlItem(ctx, params.organizationId, normalizedMlItemId)
+  const patch = {
+    ...(params.title !== undefined ? { title: params.title } : {}),
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
+    ignoredByUserId: params.ignoredByUserId,
+    ignoredAt: params.now,
+    updatedAt: params.now,
+  }
+
+  if (existing) {
+    await ctx.db.patch(existing._id, patch)
+    return
+  }
+
+  await ctx.db.insert("stockIgnoredMlItems", {
+    organizationId: params.organizationId,
+    mlItemId: normalizedMlItemId,
+    createdAt: params.now,
+    ...patch,
+  })
+}
+
+async function unignoreMlItem(
+  ctx: MutationCtx,
+  organizationId: Id<"organizations">,
+  mlItemId: string,
+) {
+  const normalizedMlItemId = normalizeMlItemIdForStock(mlItemId)
+  if (!normalizedMlItemId) return
+
+  const ignored = await getIgnoredMlItem(ctx, organizationId, normalizedMlItemId)
+  if (ignored) {
+    await ctx.db.delete(ignored._id)
+  }
+}
+
 export const getDashboardData = query({
   args: {
     userId: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx) => {
+    const scope = await resolveStockScope(ctx)
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const movements = await ctx.db
       .query("stockMovements")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const kanbanEvents = await ctx.db
       .query("productKanbanEvents")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const kanbanCards = await ctx.db
       .query("stockKanbanCards")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const latestKanbanCardByProductStatus = new Map<string, (typeof kanbanCards)[number]>()
@@ -57,7 +160,9 @@ export const getDashboardData = query({
 
     const preferences = await ctx.db
       .query("stockUserPreferences")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     return {
@@ -76,11 +181,14 @@ export const saveKanbanColumnOrder = mutation({
     columnOrder: v.array(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const normalizedOrder = [...new Set(args.columnOrder.filter(Boolean))]
     const now = Date.now()
     const existing = await ctx.db
       .query("stockUserPreferences")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (existing) {
@@ -92,7 +200,8 @@ export const saveKanbanColumnOrder = mutation({
     }
 
     return await ctx.db.insert("stockUserPreferences", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
       kanbanColumnOrder: normalizedOrder,
       updatedAt: now,
     })
@@ -113,6 +222,7 @@ export const addProduct = mutation({
     mlItemId: v.string(),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const normalizedMl = normalizeMlItemIdForStock(args.mlItemId)
     const normalizedName = args.name.trim()
     const normalizedCategory = args.category.trim()
@@ -126,7 +236,9 @@ export const addProduct = mutation({
 
     const duplicate = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user_ml_item", (q) => q.eq("userId", args.userId).eq("mlItemId", normalizedMl))
+      .withIndex("by_organization_ml_item", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("mlItemId", normalizedMl),
+      )
       .first()
     if (duplicate) {
       throw new Error("MLB ID ja cadastrado em outro produto.")
@@ -136,9 +248,11 @@ export const addProduct = mutation({
     const today = new Date().toISOString().slice(0, 10)
 
     const productId = await ctx.db.insert("stockProducts", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       name: normalizedName,
-      sku: normalizedMl,
+      sku: args.sku?.trim() || normalizedMl,
       category: normalizedCategory,
       quantity: args.quantity,
       minStock: args.minStock,
@@ -155,7 +269,9 @@ export const addProduct = mutation({
 
     if (args.quantity > 0) {
       await ctx.db.insert("stockMovements", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         productId,
         type: "in",
         quantity: args.quantity,
@@ -165,6 +281,8 @@ export const addProduct = mutation({
       })
     }
 
+    await unignoreMlItem(ctx, scope.organizationId, normalizedMl)
+
     return productId
   },
 })
@@ -173,6 +291,7 @@ async function logKanbanTransition(
   ctx: MutationCtx,
   args: {
     userId: string
+    organizationId: Id<"organizations">
     productId: Id<"stockProducts">
     fromStatus: string
     toStatus: string
@@ -183,6 +302,8 @@ async function logKanbanTransition(
   try {
     await ctx.db.insert("productKanbanEvents", {
       userId: args.userId,
+      organizationId: args.organizationId,
+      createdByUserId: args.userId,
       productId: args.productId,
       fromStatus: args.fromStatus,
       toStatus: args.toStatus,
@@ -201,6 +322,7 @@ async function upsertKanbanCardForStatus(
   ctx: MutationCtx,
   args: {
     userId: string
+    organizationId: Id<"organizations">
     productId: Id<"stockProducts">
     kanbanStatus:
       | "purchased"
@@ -218,9 +340,9 @@ async function upsertKanbanCardForStatus(
 ) {
   const existing = await ctx.db
     .query("stockKanbanCards")
-    .withIndex("by_user_product_status", (q) =>
+    .withIndex("by_organization_product_status", (q) =>
       q
-        .eq("userId", args.userId)
+        .eq("organizationId", args.organizationId)
         .eq("productId", args.productId)
         .eq("kanbanStatus", args.kanbanStatus),
     )
@@ -236,6 +358,8 @@ async function upsertKanbanCardForStatus(
   }
   return await ctx.db.insert("stockKanbanCards", {
     userId: args.userId,
+    organizationId: args.organizationId,
+    createdByUserId: args.userId,
     productId: args.productId,
     kanbanStatus: args.kanbanStatus,
     quantity: args.quantity,
@@ -263,8 +387,9 @@ export const updateProduct = mutation({
     mlItemAliases: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     const normalizedName = args.name.trim()
@@ -283,7 +408,8 @@ export const updateProduct = mutation({
     const transitionTarget = movedToMissing ? "em_falta" : nextKanbanStatus
     if (transitionTarget !== undefined && transitionTarget !== prevKanban) {
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: args.productId,
         fromStatus: prevKanban,
         toStatus: transitionTarget,
@@ -305,7 +431,7 @@ export const updateProduct = mutation({
 
       const allProducts = await ctx.db
         .query("stockProducts")
-        .withIndex("by_user", (q) => q.eq("userId", args.userId))
+        .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
         .collect()
       for (const alias of clean) {
         for (const other of allProducts) {
@@ -351,8 +477,9 @@ export const addKanbanCard = mutation({
     estimatedArrival: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     if (args.quantity < 0) {
@@ -360,7 +487,8 @@ export const addKanbanCard = mutation({
     }
 
     const cardId = await upsertKanbanCardForStatus(ctx, {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
       productId: args.productId,
       kanbanStatus: args.kanbanStatus,
       quantity: args.quantity,
@@ -375,7 +503,8 @@ export const addKanbanCard = mutation({
     }
 
     await logKanbanTransition(ctx, {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
       productId: args.productId,
       fromStatus: "novo-card",
       toStatus: args.kanbanStatus,
@@ -396,8 +525,9 @@ export const updateKanbanCard = mutation({
     estimatedArrival: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const card = await ctx.db.get(args.kanbanCardId)
-    if (!card || card.userId !== args.userId) {
+    if (!card || !belongsToStockScope(card, scope)) {
       throw new Error("Card do Kanban nao encontrado.")
     }
     if (args.quantity !== undefined && args.quantity < 0) {
@@ -407,7 +537,8 @@ export const updateKanbanCard = mutation({
     const nextStatus = args.kanbanStatus ?? card.kanbanStatus
     if (args.kanbanStatus !== undefined && args.kanbanStatus !== card.kanbanStatus) {
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: card.productId,
         fromStatus: card.kanbanStatus,
         toStatus: args.kanbanStatus,
@@ -431,8 +562,9 @@ export const deleteKanbanCard = mutation({
     kanbanCardId: v.id("stockKanbanCards"),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const card = await ctx.db.get(args.kanbanCardId)
-    if (!card || card.userId !== args.userId) {
+    if (!card || !belongsToStockScope(card, scope)) {
       throw new Error("Card do Kanban nao encontrado.")
     }
     await ctx.db.delete(args.kanbanCardId)
@@ -448,15 +580,17 @@ export const updateProductKanban = mutation({
     estimatedArrival: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
 
     const prev = product.kanbanStatus ?? "purchased"
     if (prev !== args.kanbanStatus) {
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: args.productId,
         fromStatus: prev,
         toStatus: args.kanbanStatus,
@@ -487,10 +621,37 @@ function isMlListingActiveForStock(status?: string) {
   return (status ?? "active").toLowerCase() === "active"
 }
 
+function normalizedMergeSku(sku?: string) {
+  const normalized = sku?.trim().toLowerCase() ?? ""
+  return /^mlb\d+$/i.test(normalized) ? "" : normalized
+}
+
+function hasRealSku(sku?: string) {
+  return Boolean(normalizedMergeSku(sku))
+}
+
+function nextSkuPreservingManual(
+  currentSku: string | undefined,
+  mlItemId: string,
+  sellerSku?: string,
+) {
+  const cleanSellerSku = sellerSku?.trim()
+  if (cleanSellerSku) return cleanSellerSku
+  if (hasRealSku(currentSku)) return currentSku?.trim()
+  return currentSku?.trim() || mlItemId
+}
+
+function hasConflictingRealSku(left?: string, right?: string) {
+  const leftSku = normalizedMergeSku(left)
+  const rightSku = normalizedMergeSku(right)
+  return Boolean(leftSku && rightSku && leftSku !== rightSku)
+}
+
 async function createStockProductFromMlListing(
   ctx: MutationCtx,
   params: {
     userId: string
+    organizationId: Id<"organizations">
     now: number
     today: string
     mlItemId: string
@@ -504,8 +665,10 @@ async function createStockProductFromMlListing(
 ) {
   const productId = await ctx.db.insert("stockProducts", {
     userId: params.userId,
+    organizationId: params.organizationId,
+    createdByUserId: params.userId,
     name: params.title,
-    sku: params.sku?.trim() || params.mlItemId,
+    sku: nextSkuPreservingManual(undefined, params.mlItemId, params.sku) ?? params.mlItemId,
     mlItemId: params.mlItemId,
     imageUrl: params.imageUrl,
     category: "Mercado Livre",
@@ -521,6 +684,7 @@ async function createStockProductFromMlListing(
 
   await upsertKanbanCardForStatus(ctx, {
     userId: params.userId,
+    organizationId: params.organizationId,
     productId,
     kanbanStatus: params.isFull ? "fulfillment" : "completed",
     quantity: params.quantity,
@@ -532,6 +696,8 @@ async function createStockProductFromMlListing(
   if (params.quantity > 0) {
     await ctx.db.insert("stockMovements", {
       userId: params.userId,
+      organizationId: params.organizationId,
+      createdByUserId: params.userId,
       productId,
       type: "in",
       quantity: params.quantity,
@@ -652,6 +818,112 @@ function findManualProductForMlListing(
   return { product: null, matchMethod: "none", score: bestScore }
 }
 
+function findProductForMlListing(
+  products: Doc<"stockProducts">[],
+  listing: { mlItemId: string; sku?: string },
+) {
+  const normalizedItemId = normalizeMlItemIdForStock(listing.mlItemId)
+  const normalizedSku = normalizeMlItemIdForStock(listing.sku ?? "")
+  const aliasOwner = buildMlAliasOwnerMap(products)
+
+  for (const product of products) {
+    if (
+      normalizedItemId &&
+      normalizeMlItemIdForStock(product.mlItemId ?? "") === normalizedItemId
+    ) {
+      return product
+    }
+  }
+
+  if (normalizedItemId && aliasOwner.has(normalizedItemId)) {
+    return aliasOwner.get(normalizedItemId) ?? null
+  }
+
+  if (normalizedSku) {
+    return (
+      products.find((product) => normalizeMlItemIdForStock(product.sku) === normalizedSku) ?? null
+    )
+  }
+
+  return null
+}
+
+function auditStockAgainstMlListings(
+  products: Doc<"stockProducts">[],
+  items: Array<{
+    mlItemId: string
+    title: string
+    sku?: string
+    availableQuantity: number
+    logisticType?: string
+    status?: string
+    skipAutoCreate?: boolean
+  }>,
+) {
+  const activeItems = items.filter((item) => isMlListingActiveForStock(item.status))
+  const unmatchedListings = []
+  const fullDivergences = []
+  const listingsWithoutSku = []
+
+  for (const item of activeItems) {
+    const product = findProductForMlListing(products, item)
+    const isFull = item.logisticType === "fulfillment"
+
+    if (!item.sku?.trim()) {
+      listingsWithoutSku.push({
+        mlItemId: normalizeMlItemIdForStock(item.mlItemId),
+        title: item.title,
+      })
+    }
+
+    if (!product && item.skipAutoCreate !== true) {
+      unmatchedListings.push({
+        mlItemId: normalizeMlItemIdForStock(item.mlItemId),
+        title: item.title,
+        sku: item.sku,
+      })
+      continue
+    }
+
+    if (product && isFull && product.quantity !== Math.max(0, Math.floor(item.availableQuantity))) {
+      fullDivergences.push({
+        mlItemId: normalizeMlItemIdForStock(item.mlItemId),
+        title: item.title,
+        productId: product._id,
+        localQuantity: product.quantity,
+        mlQuantity: Math.max(0, Math.floor(item.availableQuantity)),
+      })
+    }
+  }
+
+  const skuGroups = new Map<string, string[]>()
+  for (const product of products) {
+    const normalizedSku = normalizedMergeSku(product.sku)
+    if (!normalizedSku) continue
+    const group = skuGroups.get(normalizedSku) ?? []
+    group.push(product._id)
+    skuGroups.set(normalizedSku, group)
+  }
+
+  const duplicateSkuGroups = [...skuGroups.entries()]
+    .filter(([, productIds]) => productIds.length > 1)
+    .map(([sku, productIds]) => ({ sku, productIds }))
+
+  return {
+    activeMlListings: activeItems.length,
+    unmatchedListings: unmatchedListings.length,
+    fullDivergences: fullDivergences.length,
+    listingsWithoutSku: listingsWithoutSku.length,
+    duplicateSkuGroups: duplicateSkuGroups.length,
+    samples: {
+      unmatchedListings: unmatchedListings.slice(0, 10),
+      fullDivergences: fullDivergences.slice(0, 10),
+      listingsWithoutSku: listingsWithoutSku.slice(0, 10),
+      duplicateSkuGroups: duplicateSkuGroups.slice(0, 10),
+    },
+  }
+}
+
 /**
  * Move no Kanban com persistência correta: ir para "Em falta" zera quantidade,
  * registra movimento de saída e mantém status coerente com o estoque.
@@ -666,8 +938,9 @@ export const applyKanbanMove = mutation({
     estimatedArrival: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
 
@@ -681,7 +954,7 @@ export const applyKanbanMove = mutation({
 
     if (args.kanbanCardId !== undefined) {
       const card = await ctx.db.get(args.kanbanCardId)
-      if (!card || card.userId !== args.userId || card.productId !== args.productId) {
+      if (!card || !belongsToStockScope(card, scope) || card.productId !== args.productId) {
         throw new Error("Card do Kanban nao encontrado.")
       }
 
@@ -693,7 +966,8 @@ export const applyKanbanMove = mutation({
       }
       if (card.kanbanStatus !== nextStatus || args.target === "em_falta") {
         await logKanbanTransition(ctx, {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
           productId: args.productId,
           fromStatus: card.kanbanStatus,
           toStatus: args.target,
@@ -731,7 +1005,8 @@ export const applyKanbanMove = mutation({
       })
 
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: args.productId,
         fromStatus: prevKanban,
         toStatus: "em_falta",
@@ -740,7 +1015,9 @@ export const applyKanbanMove = mutation({
 
       if (prevQty > 0) {
         await ctx.db.insert("stockMovements", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           productId: args.productId,
           type: "out",
           quantity: prevQty,
@@ -760,7 +1037,8 @@ export const applyKanbanMove = mutation({
       }
       if (prevKanban !== "in_stock") {
         await logKanbanTransition(ctx, {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
           productId: args.productId,
           fromStatus: prevKanban,
           toStatus: "in_stock",
@@ -778,7 +1056,8 @@ export const applyKanbanMove = mutation({
 
     if (prevKanban !== args.target) {
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: args.productId,
         fromStatus: prevKanban,
         toStatus: args.target,
@@ -809,8 +1088,9 @@ export const setProductKanbanHidden = mutation({
     kanbanHidden: v.boolean(),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     await ctx.db.patch(args.productId, {
@@ -839,6 +1119,7 @@ export const addManualStockEntry = mutation({
     imageUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const normalizedName = args.name.trim()
     const supplier = args.supplier.trim()
     const normalizedMl = normalizeMlItemIdForStock(args.mlItemId)
@@ -852,8 +1133,8 @@ export const addManualStockEntry = mutation({
     if (normalizedMl) {
       const duplicateMl = await ctx.db
         .query("stockProducts")
-        .withIndex("by_user_ml_item", (q) =>
-          q.eq("userId", args.userId).eq("mlItemId", normalizedMl),
+        .withIndex("by_organization_ml_item", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("mlItemId", normalizedMl),
         )
         .first()
       if (duplicateMl) {
@@ -862,7 +1143,7 @@ export const addManualStockEntry = mutation({
     }
 
     const dedupeKey = manualStockDedupeKey(
-      args.userId,
+      scope.organizationId,
       normalizedName,
       supplier,
       args.manualEntryDate,
@@ -870,8 +1151,8 @@ export const addManualStockEntry = mutation({
 
     const duplicate = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user_manual_dedupe", (q) =>
-        q.eq("userId", args.userId).eq("manualDedupeKey", dedupeKey),
+      .withIndex("by_organization_manual_dedupe", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("manualDedupeKey", dedupeKey),
       )
       .first()
     if (duplicate) {
@@ -902,9 +1183,11 @@ export const addManualStockEntry = mutation({
     const today = new Date().toISOString().slice(0, 10)
 
     const productId = await ctx.db.insert("stockProducts", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       name: normalizedName,
-      sku: normalizedMl || args.sku?.trim() || `manual:${dedupeKey}`,
+      sku: args.sku?.trim() || normalizedMl || `manual:${dedupeKey}`,
       ...(normalizedMl ? { mlItemId: normalizedMl } : {}),
       category: "Entrada manual",
       quantity: args.quantity,
@@ -924,7 +1207,8 @@ export const addManualStockEntry = mutation({
     })
 
     await logKanbanTransition(ctx, {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
       productId,
       fromStatus: "novo",
       toStatus: kanbanStatus,
@@ -933,7 +1217,9 @@ export const addManualStockEntry = mutation({
 
     if (args.quantity > 0) {
       await ctx.db.insert("stockMovements", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         productId,
         type: "in",
         quantity: args.quantity,
@@ -1009,6 +1295,7 @@ export const syncFromMercadoLivre = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const now = Date.now()
     const today = new Date().toISOString().slice(0, 10)
     let created = 0
@@ -1016,7 +1303,7 @@ export const syncFromMercadoLivre = mutation({
     let linkedManual = 0
     const allProducts = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
     const aliasOwner = buildMlAliasOwnerMap(allProducts)
     const linkedManualProductIds = new Set<string>()
@@ -1027,8 +1314,10 @@ export const syncFromMercadoLivre = mutation({
 
       const byMlItems = await ctx.db
         .query("stockProducts")
-        .withIndex("by_user_ml_item", (queryBuilder) =>
-          queryBuilder.eq("userId", args.userId).eq("mlItemId", normalizedListingId),
+        .withIndex("by_organization_ml_item", (queryBuilder) =>
+          queryBuilder
+            .eq("organizationId", scope.organizationId)
+            .eq("mlItemId", normalizedListingId),
         )
         .collect()
 
@@ -1047,7 +1336,12 @@ export const syncFromMercadoLivre = mutation({
         const matchedByAlias =
           Boolean(normalizedListingId) && existingMlItemId !== normalizedListingId
         const patchData: Record<string, unknown> = {
-          ...(matchedByAlias ? {} : { mlItemId: normalizedListingId, sku: normalizedListingId }),
+          ...(matchedByAlias
+            ? {}
+            : {
+                mlItemId: normalizedListingId,
+                sku: nextSkuPreservingManual(existing.sku, normalizedListingId, listing.sku),
+              }),
           imageUrl: listing.thumbnail,
           sellingPrice: listing.price,
           updatedAt: now,
@@ -1060,7 +1354,8 @@ export const syncFromMercadoLivre = mutation({
 
         if (isFull && existing.kanbanStatus !== "fulfillment") {
           await upsertKanbanCardForStatus(ctx, {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
             productId: existing._id,
             kanbanStatus: "fulfillment",
             quantity: nextQuantity,
@@ -1076,7 +1371,9 @@ export const syncFromMercadoLivre = mutation({
           existing.quantity !== nextQuantity
         ) {
           await ctx.db.insert("stockMovements", {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
+            createdByUserId: scope.userId,
             productId: existing._id,
             type: "adjustment",
             quantity: nextQuantity,
@@ -1087,6 +1384,13 @@ export const syncFromMercadoLivre = mutation({
         }
 
         updated += 1
+        continue
+      }
+
+      if (
+        normalizedListingId &&
+        (await getIgnoredMlItem(ctx, scope.organizationId, normalizedListingId))
+      ) {
         continue
       }
 
@@ -1105,7 +1409,7 @@ export const syncFromMercadoLivre = mutation({
         const nextStockSource = isFull ? "ml_full" : manualProduct.stockSource
         const patchData: Record<string, unknown> = {
           mlItemId: normalizedListingId,
-          sku: listing.sku?.trim() || normalizedListingId,
+          sku: nextSkuPreservingManual(manualProduct.sku, normalizedListingId, listing.sku),
           imageUrl: listing.thumbnail,
           sellingPrice: listing.price,
           kanbanStatus: nextKanbanStatus,
@@ -1118,7 +1422,8 @@ export const syncFromMercadoLivre = mutation({
 
         await ctx.db.patch(manualProduct._id, patchData)
         await upsertKanbanCardForStatus(ctx, {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
           productId: manualProduct._id,
           kanbanStatus: nextKanbanStatus,
           quantity: isFull ? nextQuantity : manualProduct.quantity,
@@ -1127,7 +1432,9 @@ export const syncFromMercadoLivre = mutation({
 
         if (isFull && previousQuantity !== nextQuantity) {
           await ctx.db.insert("stockMovements", {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
+            createdByUserId: scope.userId,
             productId: manualProduct._id,
             type: "adjustment",
             quantity: nextQuantity,
@@ -1148,7 +1455,8 @@ export const syncFromMercadoLivre = mutation({
       }
 
       await createStockProductFromMlListing(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         now,
         today,
         mlItemId: normalizedListingId,
@@ -1179,15 +1487,28 @@ export const deleteProduct = mutation({
     productId: v.id("stockProducts"),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
+    }
+
+    const now = Date.now()
+    for (const mlItemId of getProductMlItemIds(product)) {
+      await markMlItemIgnored(ctx, {
+        organizationId: scope.organizationId,
+        mlItemId,
+        ignoredByUserId: scope.userId,
+        title: product.name,
+        reason: "deleted_from_stock",
+        now,
+      })
     }
 
     const movements = await ctx.db
       .query("stockMovements")
-      .withIndex("by_user_product", (queryBuilder) =>
-        queryBuilder.eq("userId", args.userId).eq("productId", args.productId),
+      .withIndex("by_organization_product", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId).eq("productId", args.productId),
       )
       .collect()
 
@@ -1197,8 +1518,8 @@ export const deleteProduct = mutation({
 
     const events = await ctx.db
       .query("productKanbanEvents")
-      .withIndex("by_user_product", (q) =>
-        q.eq("userId", args.userId).eq("productId", args.productId),
+      .withIndex("by_organization_product", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("productId", args.productId),
       )
       .collect()
     for (const ev of events) {
@@ -1207,8 +1528,8 @@ export const deleteProduct = mutation({
 
     const kanbanCards = await ctx.db
       .query("stockKanbanCards")
-      .withIndex("by_user_product", (q) =>
-        q.eq("userId", args.userId).eq("productId", args.productId),
+      .withIndex("by_organization_product", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("productId", args.productId),
       )
       .collect()
     for (const card of kanbanCards) {
@@ -1219,13 +1540,42 @@ export const deleteProduct = mutation({
   },
 })
 
+export const ignoreMlItems = mutation({
+  args: {
+    userId: v.string(),
+    mlItemIds: v.array(v.string()),
+    reason: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
+    const now = Date.now()
+    let ignored = 0
+
+    for (const mlItemId of [...new Set(args.mlItemIds)]) {
+      const normalizedMlItemId = normalizeMlItemIdForStock(mlItemId)
+      if (!normalizedMlItemId) continue
+      await markMlItemIgnored(ctx, {
+        organizationId: scope.organizationId,
+        mlItemId: normalizedMlItemId,
+        ignoredByUserId: scope.userId,
+        reason: args.reason ?? "removed_from_stock",
+        now,
+      })
+      ignored += 1
+    }
+
+    return { ignored }
+  },
+})
+
 /** Migração única: planejado + comprando → comprado (unificação de colunas). */
 export const migratePlannedBuyingToPurchased = mutation({
   args: { userId: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx) => {
+    const scope = await requireStockManageScope(ctx)
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
     let updated = 0
     const now = Date.now()
@@ -1261,6 +1611,7 @@ export const reconcileWithMlData = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const now = Date.now()
     const today = new Date().toISOString().slice(0, 10)
     let updated = 0
@@ -1269,7 +1620,7 @@ export const reconcileWithMlData = mutation({
 
     const allProducts = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
     const aliasOwner = buildMlAliasOwnerMap(allProducts)
     const linkedManualProductIds = new Set<string>()
@@ -1278,8 +1629,8 @@ export const reconcileWithMlData = mutation({
       const normalizedItemId = normalizeMlItemIdForStock(item.mlItemId)
       const byMlItems = await ctx.db
         .query("stockProducts")
-        .withIndex("by_user_ml_item", (q) =>
-          q.eq("userId", args.userId).eq("mlItemId", normalizedItemId),
+        .withIndex("by_organization_ml_item", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("mlItemId", normalizedItemId),
         )
         .collect()
 
@@ -1292,6 +1643,13 @@ export const reconcileWithMlData = mutation({
         : (byMlItems[0] ?? (normalizedItemId ? aliasOwner.get(normalizedItemId) : null) ?? null)
 
       if (!product) {
+        if (
+          normalizedItemId &&
+          (await getIgnoredMlItem(ctx, scope.organizationId, normalizedItemId))
+        ) {
+          continue
+        }
+
         const manualMatch = findManualProductForMlListing(allProducts, {
           title: item.title,
           sku: item.sku,
@@ -1306,7 +1664,7 @@ export const reconcileWithMlData = mutation({
           const nextKanbanStatus = isFull ? "fulfillment" : "completed"
           const patch: Record<string, unknown> = {
             mlItemId: normalizedItemId,
-            sku: item.sku?.trim() || normalizedItemId,
+            sku: nextSkuPreservingManual(manualProduct.sku, normalizedItemId, item.sku),
             imageUrl: item.imageUrl,
             sellingPrice: item.price,
             kanbanStatus: nextKanbanStatus,
@@ -1322,7 +1680,8 @@ export const reconcileWithMlData = mutation({
 
           await ctx.db.patch(manualProduct._id, patch)
           await upsertKanbanCardForStatus(ctx, {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
             productId: manualProduct._id,
             kanbanStatus: nextKanbanStatus,
             quantity: isFull ? nextQty : manualProduct.quantity,
@@ -1331,7 +1690,9 @@ export const reconcileWithMlData = mutation({
 
           if (isFull && nextQty !== manualProduct.quantity) {
             await ctx.db.insert("stockMovements", {
-              userId: args.userId,
+              userId: scope.userId,
+              organizationId: scope.organizationId,
+              createdByUserId: scope.userId,
               productId: manualProduct._id,
               type: "adjustment",
               quantity: nextQty,
@@ -1354,7 +1715,8 @@ export const reconcileWithMlData = mutation({
         }
 
         await createStockProductFromMlListing(ctx, {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
           now,
           today,
           mlItemId: normalizedItemId,
@@ -1374,7 +1736,12 @@ export const reconcileWithMlData = mutation({
       const isAlias = Boolean(normalizedItemId) && productMlItemId !== normalizedItemId
       const patch: Record<string, unknown> = {
         updatedAt: now,
-        ...(isAlias ? {} : { mlItemId: normalizedItemId, sku: normalizedItemId }),
+        ...(isAlias
+          ? {}
+          : {
+              mlItemId: normalizedItemId,
+              sku: nextSkuPreservingManual(product.sku, normalizedItemId, item.sku),
+            }),
       }
 
       if (!isAlias && item.title && item.title !== product.name) {
@@ -1390,7 +1757,8 @@ export const reconcileWithMlData = mutation({
       const nextQty = isFull ? Math.max(0, Math.floor(item.availableQuantity)) : product.quantity
       if (isFull && product.kanbanStatus !== "fulfillment") {
         await upsertKanbanCardForStatus(ctx, {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
           productId: product._id,
           kanbanStatus: "fulfillment",
           quantity: nextQty,
@@ -1406,7 +1774,9 @@ export const reconcileWithMlData = mutation({
       if (isFull && product.kanbanStatus === "fulfillment" && nextQty !== product.quantity) {
         patch.quantity = nextQty
         await ctx.db.insert("stockMovements", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           productId: product._id,
           type: "adjustment",
           quantity: nextQty,
@@ -1420,7 +1790,18 @@ export const reconcileWithMlData = mutation({
       updated += 1
     }
 
-    return { updated, created, linkedManual, total: args.items.length }
+    const refreshedProducts = await ctx.db
+      .query("stockProducts")
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
+      .collect()
+
+    return {
+      updated,
+      created,
+      linkedManual,
+      total: args.items.length,
+      audit: auditStockAgainstMlListings(refreshedProducts, args.items),
+    }
   },
 })
 
@@ -1437,9 +1818,10 @@ export const enrichPhotosFromMl = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     function tokenize(text: string) {
@@ -1471,6 +1853,7 @@ export const enrichPhotosFromMl = mutation({
       let bestScore = 0
 
       for (const ml of args.mlItems) {
+        if (hasConflictingRealSku(product.sku, ml.sku)) continue
         if (!product.imageUrl && !ml.imageUrl) continue
         if (product.mlItemId && product.mlItemId === ml.mlItemId) continue
         if (!product.mlItemId && usedMlIds.has(ml.mlItemId)) continue
@@ -1515,6 +1898,7 @@ export const enrichPhotosFromMl = mutation({
       let bestScore = 0
       for (const p of products) {
         if (!p.mlItemId) continue
+        if (hasConflictingRealSku(p.sku, ml.sku)) continue
         const pTokens = tokenize(p.name)
         if (pTokens.length === 0) continue
         const matches = pTokens.filter((t) => mlTokens.includes(t))
@@ -1544,6 +1928,71 @@ export const enrichPhotosFromMl = mutation({
   },
 })
 
+export const repairConflictingMlAliases = mutation({
+  args: {
+    userId: v.string(),
+    mlItems: v.array(
+      v.object({
+        mlItemId: v.string(),
+        sku: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
+    const skuByMlItemId = new Map(
+      args.mlItems.map((item) => [normalizeMlItemIdForStock(item.mlItemId), item.sku]),
+    )
+    const products = await ctx.db
+      .query("stockProducts")
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
+      .collect()
+
+    let productsPatched = 0
+    let aliasesRemoved = 0
+    let primariesPromoted = 0
+
+    for (const product of products) {
+      const aliases = product.mlItemAliases ?? []
+      if (aliases.length === 0) continue
+
+      const primaryMlItemId = normalizeMlItemIdForStock(product.mlItemId ?? "")
+      const promotedAlias =
+        primaryMlItemId && skuByMlItemId.has(primaryMlItemId)
+          ? null
+          : aliases.find((alias) => skuByMlItemId.has(normalizeMlItemIdForStock(alias)))
+      const promotedAliasId = promotedAlias ? normalizeMlItemIdForStock(promotedAlias) : ""
+      const promotedAliasSku = promotedAliasId ? skuByMlItemId.get(promotedAliasId) : undefined
+
+      const keptAliases = aliases.filter((alias) => {
+        if (promotedAliasId && normalizeMlItemIdForStock(alias) === promotedAliasId) {
+          return false
+        }
+        const aliasSku = skuByMlItemId.get(normalizeMlItemIdForStock(alias))
+        return !hasConflictingRealSku(product.sku, aliasSku)
+      })
+
+      if (keptAliases.length !== aliases.length || promotedAliasId) {
+        aliasesRemoved += aliases.length - keptAliases.length
+        productsPatched += 1
+        await ctx.db.patch(product._id, {
+          ...(promotedAliasId
+            ? {
+                mlItemId: promotedAliasId,
+                sku: nextSkuPreservingManual(product.sku, promotedAliasId, promotedAliasSku),
+              }
+            : {}),
+          mlItemAliases: keptAliases,
+          updatedAt: Date.now(),
+        })
+        if (promotedAliasId) primariesPromoted += 1
+      }
+    }
+
+    return { productsPatched, aliasesRemoved, primariesPromoted }
+  },
+})
+
 /**
  * Detecta produtos duplicados por similaridade de titulo (tokens) e merge:
  * - mantém o produto com maior unitCost como survivor
@@ -1552,10 +2001,11 @@ export const enrichPhotosFromMl = mutation({
  */
 export const mergeProductDuplicates = mutation({
   args: { userId: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx) => {
+    const scope = await requireStockManageScope(ctx)
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     function tokenize(text: string) {
@@ -1587,6 +2037,7 @@ export const mergeProductDuplicates = mutation({
       for (let j = i + 1; j < tokenized.length; j++) {
         const cid = tokenized[j].product._id
         if (assigned.has(cid)) continue
+        if (hasConflictingRealSku(tokenized[i].product.sku, tokenized[j].product.sku)) continue
         if (sim(tokenized[i].tokens, tokenized[j].tokens) >= MERGE_THRESHOLD) {
           group.push(tokenized[j].product)
           assigned.add(cid)
@@ -1623,14 +2074,18 @@ export const mergeProductDuplicates = mutation({
 
         const movements = await ctx.db
           .query("stockMovements")
-          .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", dup._id))
+          .withIndex("by_organization_product", (q) =>
+            q.eq("organizationId", scope.organizationId).eq("productId", dup._id),
+          )
           .collect()
         for (const m of movements) {
           await ctx.db.delete(m._id)
         }
         const events = await ctx.db
           .query("productKanbanEvents")
-          .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", dup._id))
+          .withIndex("by_organization_product", (q) =>
+            q.eq("organizationId", scope.organizationId).eq("productId", dup._id),
+          )
           .collect()
         for (const e of events) {
           await ctx.db.delete(e._id)
@@ -1638,7 +2093,9 @@ export const mergeProductDuplicates = mutation({
 
         const kanbanCards = await ctx.db
           .query("stockKanbanCards")
-          .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", dup._id))
+          .withIndex("by_organization_product", (q) =>
+            q.eq("organizationId", scope.organizationId).eq("productId", dup._id),
+          )
           .collect()
         for (const card of kanbanCards) {
           await ctx.db.delete(card._id)
@@ -1670,9 +2127,10 @@ export const bulkSetCosts = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     const byMlId = new Map(products.filter((p) => p.mlItemId).map((p) => [p.mlItemId!, p]))
@@ -1711,18 +2169,20 @@ export const bulkReconcileStock = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const now = Date.now()
     let updated = 0
 
     for (const assignment of args.assignments) {
       const product = await ctx.db.get(assignment.productId)
-      if (!product || product.userId !== args.userId) continue
+      if (!product || !belongsToStockScope(product, scope)) continue
 
       const prev = product.kanbanStatus ?? "purchased"
       if (prev === assignment.targetStatus) continue
 
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: assignment.productId,
         fromStatus: prev,
         toStatus: assignment.targetStatus,
@@ -1763,15 +2223,16 @@ export const reconcileSalesFromMercadoLivre = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const now = Date.now()
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     const categories = await ctx.db
       .query("categories")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     let salesCategoryId = categories.find(
@@ -1781,7 +2242,9 @@ export const reconcileSalesFromMercadoLivre = mutation({
 
     if (!salesCategoryId) {
       salesCategoryId = await ctx.db.insert("categories", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         name: "Vendas de produtos",
         kind: "income",
         createdAt: now,
@@ -1831,9 +2294,9 @@ export const reconcileSalesFromMercadoLivre = mutation({
           item.itemKey.trim() || `${normalizeMlItemIdForStock(item.mlItemId)}:${item.title}`
         const existingMovement = await ctx.db
           .query("stockMovements")
-          .withIndex("by_user_external_order_item", (q) =>
+          .withIndex("by_organization_external_order_item", (q) =>
             q
-              .eq("userId", args.userId)
+              .eq("organizationId", scope.organizationId)
               .eq("externalOrderId", order.orderId)
               .eq("externalItemId", externalItemId),
           )
@@ -1874,7 +2337,8 @@ export const reconcileSalesFromMercadoLivre = mutation({
         })
         if (nextQuantity === 0 && previousKanban !== "in_stock") {
           await logKanbanTransition(ctx, {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
             productId: match.product._id,
             fromStatus: previousKanban,
             toStatus: "em_falta",
@@ -1885,7 +2349,9 @@ export const reconcileSalesFromMercadoLivre = mutation({
         match.product.kanbanStatus = nextKanban
 
         await ctx.db.insert("stockMovements", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           productId: match.product._id,
           type: "sale",
           quantity,
@@ -1902,9 +2368,9 @@ export const reconcileSalesFromMercadoLivre = mutation({
 
         const existingTransaction = await ctx.db
           .query("transactions")
-          .withIndex("by_user_external_order_item", (q) =>
+          .withIndex("by_organization_external_order_item", (q) =>
             q
-              .eq("userId", args.userId)
+              .eq("organizationId", scope.organizationId)
               .eq("externalOrderId", order.orderId)
               .eq("externalItemId", externalItemId),
           )
@@ -1913,7 +2379,9 @@ export const reconcileSalesFromMercadoLivre = mutation({
         const totalSale = item.unitPrice * quantity
         if (!existingTransaction && totalSale > 0) {
           await ctx.db.insert("transactions", {
-            userId: args.userId,
+            userId: scope.userId,
+            organizationId: scope.organizationId,
+            createdByUserId: scope.userId,
             kind: "income",
             amount: totalSale,
             date,
@@ -1966,8 +2434,9 @@ export const addMovement = mutation({
     note: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const product = await ctx.db.get(args.productId)
-    if (!product || product.userId !== args.userId) {
+    if (!product || !belongsToStockScope(product, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     if (
@@ -2015,7 +2484,8 @@ export const addMovement = mutation({
 
     if (nextQuantity === 0 && previousKanban !== "in_stock") {
       await logKanbanTransition(ctx, {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
         productId: args.productId,
         fromStatus: previousKanban,
         toStatus: "em_falta",
@@ -2024,7 +2494,9 @@ export const addMovement = mutation({
     }
 
     const movementId = await ctx.db.insert("stockMovements", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       productId: args.productId,
       type: args.type,
       quantity: args.quantity,
@@ -2037,7 +2509,9 @@ export const addMovement = mutation({
     if (args.type === "sale") {
       const categories = await ctx.db
         .query("categories")
-        .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+        .withIndex("by_organization", (queryBuilder) =>
+          queryBuilder.eq("organizationId", scope.organizationId),
+        )
         .collect()
 
       let salesCategoryId = categories.find(
@@ -2047,7 +2521,9 @@ export const addMovement = mutation({
 
       if (!salesCategoryId) {
         salesCategoryId = await ctx.db.insert("categories", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           name: "Vendas de produtos",
           kind: "income",
           createdAt: Date.now(),
@@ -2058,7 +2534,9 @@ export const addMovement = mutation({
       const totalSale = saleUnitPrice * args.quantity
       if (salesCategoryId && totalSale > 0) {
         await ctx.db.insert("transactions", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           kind: "income",
           amount: totalSale,
           date: args.date,
@@ -2082,28 +2560,35 @@ export const addMovement = mutation({
  */
 export const resetStockToReality = mutation({
   args: { userId: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx) => {
+    const scope = await requireStockManageScope(ctx)
     const existingProducts = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
 
     for (const p of existingProducts) {
       const movements = await ctx.db
         .query("stockMovements")
-        .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", p._id))
+        .withIndex("by_organization_product", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("productId", p._id),
+        )
         .collect()
       for (const m of movements) await ctx.db.delete(m._id)
 
       const events = await ctx.db
         .query("productKanbanEvents")
-        .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", p._id))
+        .withIndex("by_organization_product", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("productId", p._id),
+        )
         .collect()
       for (const e of events) await ctx.db.delete(e._id)
 
       const kanbanCards = await ctx.db
         .query("stockKanbanCards")
-        .withIndex("by_user_product", (q) => q.eq("userId", args.userId).eq("productId", p._id))
+        .withIndex("by_organization_product", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("productId", p._id),
+        )
         .collect()
       for (const card of kanbanCards) await ctx.db.delete(card._id)
 
@@ -2192,7 +2677,9 @@ export const resetStockToReality = mutation({
     let created = 0
     for (const entry of physicalStock) {
       const productId = await ctx.db.insert("stockProducts", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         name: entry.name,
         sku: entry.sku,
         category: entry.category,
@@ -2206,7 +2693,9 @@ export const resetStockToReality = mutation({
 
       if (entry.quantity > 0) {
         await ctx.db.insert("stockMovements", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           productId,
           type: "in",
           quantity: entry.quantity,

@@ -58,16 +58,97 @@ const storeShippingRuleStatusValidator = v.union(v.literal("active"), v.literal(
 const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 
 export default defineSchema({
+  organizations: defineTable({
+    name: v.string(),
+    slug: v.string(),
+    status: v.union(v.literal("active"), v.literal("suspended"), v.literal("archived")),
+    isPlatform: v.optional(v.boolean()),
+    createdByUserId: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_slug", ["slug"])
+    .index("by_status", ["status"]),
+
+  organizationMembers: defineTable({
+    organizationId: v.id("organizations"),
+    authUserId: v.string(),
+    clerkUserId: v.optional(v.string()),
+    email: v.optional(v.string()),
+    normalizedEmail: v.optional(v.string()),
+    role: v.union(
+      v.literal("owner"),
+      v.literal("admin"),
+      v.literal("finance"),
+      v.literal("stock"),
+      v.literal("operator"),
+      v.literal("viewer"),
+    ),
+    status: v.union(v.literal("active"), v.literal("invited"), v.literal("disabled")),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_auth_user", ["authUserId"])
+    .index("by_auth_user_status", ["authUserId", "status"])
+    .index("by_clerk_user_status", ["clerkUserId", "status"])
+    .index("by_normalized_email_status", ["normalizedEmail", "status"])
+    .index("by_organization_and_auth_user", ["organizationId", "authUserId"])
+    .index("by_organization_and_normalized_email", ["organizationId", "normalizedEmail"])
+    .index("by_organization_and_role", ["organizationId", "role"]),
+
+  organizationInvitations: defineTable({
+    organizationId: v.id("organizations"),
+    email: v.string(),
+    normalizedEmail: v.string(),
+    role: v.union(
+      v.literal("owner"),
+      v.literal("admin"),
+      v.literal("finance"),
+      v.literal("stock"),
+      v.literal("operator"),
+      v.literal("viewer"),
+    ),
+    status: v.union(v.literal("pending"), v.literal("accepted"), v.literal("cancelled")),
+    invitedByUserId: v.string(),
+    acceptedByUserId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    acceptedAt: v.optional(v.number()),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_and_status", ["organizationId", "status"])
+    .index("by_normalized_email_status", ["normalizedEmail", "status"])
+    .index("by_organization_and_normalized_email_status", [
+      "organizationId",
+      "normalizedEmail",
+      "status",
+    ]),
+
+  userOrganizationPreferences: defineTable({
+    authUserId: v.string(),
+    activeOrganizationId: v.id("organizations"),
+    updatedAt: v.number(),
+  })
+    .index("by_auth_user", ["authUserId"])
+    .index("by_active_organization", ["activeOrganizationId"]),
+
   categories: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     name: v.string(),
     kind: v.union(v.literal("income"), v.literal("expense")),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"]),
 
   transactions: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     kind: v.union(v.literal("income"), v.literal("expense")),
     amount: v.number(),
     date: v.string(),
@@ -98,6 +179,19 @@ export default defineSchema({
     externalItemId: v.optional(v.string()),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_date", ["organizationId", "date"])
+    .index("by_organization_category", ["organizationId", "categoryId"])
+    .index("by_organization_plan_index", [
+      "organizationId",
+      "installmentPlanId",
+      "installmentIndex",
+    ])
+    .index("by_organization_external_order_item", [
+      "organizationId",
+      "externalOrderId",
+      "externalItemId",
+    ])
     .index("by_user_date", ["userId", "date"])
     .index("by_user_category", ["userId", "categoryId"])
     .index("by_user_plan_index", ["userId", "installmentPlanId", "installmentIndex"])
@@ -106,6 +200,8 @@ export default defineSchema({
 
   bills: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     title: v.string(),
     amount: v.number(),
     dueDate: v.string(),
@@ -116,10 +212,14 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_due_date", ["organizationId", "dueDate"])
     .index("by_user_due_date", ["userId", "dueDate"]),
 
   stockProducts: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     name: v.string(),
     sku: v.string(),
     mlItemId: v.optional(v.string()),
@@ -156,14 +256,34 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_sku", ["organizationId", "sku"])
+    .index("by_organization_ml_item", ["organizationId", "mlItemId"])
+    .index("by_organization_ml_item_source", ["organizationId", "mlItemId", "stockSource"])
+    .index("by_organization_manual_dedupe", ["organizationId", "manualDedupeKey"])
     .index("by_user_sku", ["userId", "sku"])
     .index("by_user_ml_item", ["userId", "mlItemId"])
     .index("by_user_ml_item_source", ["userId", "mlItemId", "stockSource"])
     .index("by_ml_item", ["mlItemId"])
     .index("by_user_manual_dedupe", ["userId", "manualDedupeKey"]),
 
+  stockIgnoredMlItems: defineTable({
+    organizationId: v.id("organizations"),
+    mlItemId: v.string(),
+    title: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    ignoredByUserId: v.string(),
+    ignoredAt: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_and_ml_item", ["organizationId", "mlItemId"]),
+
   stockMovements: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     productId: v.id("stockProducts"),
     type: v.union(v.literal("in"), v.literal("out"), v.literal("adjustment"), v.literal("sale")),
     quantity: v.number(),
@@ -176,11 +296,20 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_product", ["organizationId", "productId"])
+    .index("by_organization_external_order_item", [
+      "organizationId",
+      "externalOrderId",
+      "externalItemId",
+    ])
     .index("by_user_product", ["userId", "productId"])
     .index("by_user_external_order_item", ["userId", "externalOrderId", "externalItemId"]),
 
   stockKanbanCards: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     productId: v.id("stockProducts"),
     kanbanStatus: v.union(
       v.literal("purchased"),
@@ -200,12 +329,17 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_product", ["organizationId", "productId"])
+    .index("by_organization_product_status", ["organizationId", "productId", "kanbanStatus"])
     .index("by_user_product", ["userId", "productId"])
     .index("by_user_product_status", ["userId", "productId", "kanbanStatus"]),
 
   /** Log de mudanças de etapa no Kanban por produto */
   productKanbanEvents: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     productId: v.id("stockProducts"),
     fromStatus: v.string(),
     toStatus: v.string(),
@@ -213,17 +347,24 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_product", ["organizationId", "productId"])
     .index("by_user_product", ["userId", "productId"]),
 
   stockUserPreferences: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
     kanbanColumnOrder: v.optional(v.array(v.string())),
     updatedAt: v.number(),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"]),
 
   /** Metadados de ficheiros no Convex Storage, por lançamento */
   transactionAttachments: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    uploadedByUserId: v.optional(v.string()),
     transactionId: v.id("transactions"),
     storageId: v.string(),
     fileName: v.string(),
@@ -233,11 +374,13 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
     .index("by_transaction", ["transactionId"])
     .index("by_dedupe_key", ["dedupeKey"]),
 
   administrativeDocuments: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
     title: v.string(),
     description: v.optional(v.string()),
     category: v.string(),
@@ -253,12 +396,17 @@ export default defineSchema({
     status: v.optional(v.union(v.literal("active"), v.literal("archived"))),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_status", ["organizationId", "status"])
+    .index("by_organization_category", ["organizationId", "category"])
     .index("by_user_status", ["userId", "status"])
     .index("by_user_category", ["userId", "category"]),
 
   /** Devolução iniciada a partir de um lançamento (uma por lançamento origem) */
   transactionReturns: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     sourceTransactionId: v.id("transactions"),
     reason: v.union(
       v.literal("defect"),
@@ -273,11 +421,15 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_source_transaction", ["organizationId", "sourceTransactionId"])
     .index("by_source_transaction", ["userId", "sourceTransactionId"])
     .index("by_credit_transaction", ["creditTransactionId"]),
 
   mercadoLivreAccounts: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
+    connectedByUserId: v.optional(v.string()),
     mlUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -289,10 +441,14 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_ml_user", ["organizationId", "mlUserId"])
     .index("by_ml_user", ["mlUserId"]),
 
   mercadoPagoAccounts: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
+    connectedByUserId: v.optional(v.string()),
     mpUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -306,20 +462,26 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_mp_user", ["organizationId", "mpUserId"])
     .index("by_mp_user", ["mpUserId"]),
 
   mpBalanceAnchors: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
     balance: v.number(),
     currencyId: v.string(),
     anchoredAt: v.string(),
     note: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_app_user", ["appUserId"]),
+  })
+    .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"]),
 
   mpAccountMovements: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
     mpUserId: v.string(),
     movementKey: v.string(),
     sourceId: v.optional(v.string()),
@@ -335,11 +497,15 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_key", ["organizationId", "movementKey"])
+    .index("by_organization_date", ["organizationId", "date"])
     .index("by_app_user_key", ["appUserId", "movementKey"])
     .index("by_app_user_date", ["appUserId", "date"]),
 
   mpReportSyncRuns: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
     status: v.union(v.literal("success"), v.literal("pending"), v.literal("failed")),
     taskId: v.optional(v.string()),
     fileName: v.optional(v.string()),
@@ -347,10 +513,13 @@ export default defineSchema({
     skipped: v.number(),
     message: v.optional(v.string()),
     createdAt: v.number(),
-  }).index("by_app_user", ["appUserId"]),
+  })
+    .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"]),
 
   externalSyncStatus: defineTable({
     appUserId: v.string(),
+    organizationId: v.id("organizations"),
     provider: v.union(
       v.literal("all"),
       v.literal("mercado_livre"),
@@ -371,10 +540,14 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_app_user", ["appUserId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_provider", ["organizationId", "provider"])
     .index("by_app_user_provider", ["appUserId", "provider"]),
 
   productAnalysisSnapshots: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     receivedId: v.string(),
     itemId: v.string(),
     title: v.string(),
@@ -400,11 +573,16 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_created_at", ["organizationId", "createdAt"])
+    .index("by_organization_item", ["organizationId", "itemId"])
+    .index("by_organization_catalog", ["organizationId", "catalogProductId"])
     .index("by_user_created_at", ["userId", "createdAt"])
     .index("by_user_item", ["userId", "itemId"])
     .index("by_user_catalog", ["userId", "catalogProductId"]),
 
   storeProducts: defineTable({
+    organizationId: v.id("organizations"),
     stockProductId: v.id("stockProducts"),
     slug: v.string(),
     title: v.string(),
@@ -421,36 +599,50 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_status", ["organizationId", "status"])
+    .index("by_organization_slug", ["organizationId", "slug"])
+    .index("by_organization_stock_product", ["organizationId", "stockProductId"])
     .index("by_slug", ["slug"])
     .index("by_status", ["status"])
     .index("by_featured", ["featured"])
     .index("by_stock_product", ["stockProductId"]),
 
   storeProductImages: defineTable({
+    organizationId: v.id("organizations"),
     storeProductId: v.id("storeProducts"),
     url: v.string(),
     alt: v.string(),
     sortOrder: v.number(),
-  }).index("by_product", ["storeProductId"]),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_product", ["storeProductId"]),
 
   storeCategories: defineTable({
+    organizationId: v.id("organizations"),
     slug: v.string(),
     name: v.string(),
     description: v.optional(v.string()),
     status: storeProductStatusValidator,
     sortOrder: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_slug", ["organizationId", "slug"])
+    .index("by_organization_status", ["organizationId", "status"])
     .index("by_slug", ["slug"])
     .index("by_status", ["status"]),
 
   storeProductCategories: defineTable({
+    organizationId: v.id("organizations"),
     storeProductId: v.id("storeProducts"),
     categoryId: v.id("storeCategories"),
   })
+    .index("by_organization", ["organizationId"])
     .index("by_product", ["storeProductId"])
     .index("by_category", ["categoryId"]),
 
   storeCarts: defineTable({
+    organizationId: v.id("organizations"),
     cartTokenHash: v.string(),
     clerkUserId: v.optional(v.string()),
     customerEmail: v.optional(v.string()),
@@ -459,20 +651,25 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_token", ["organizationId", "cartTokenHash"])
     .index("by_token", ["cartTokenHash"])
     .index("by_user", ["clerkUserId"])
     .index("by_status_expires", ["status", "expiresAt"]),
 
   storeCartItems: defineTable({
+    organizationId: v.id("organizations"),
     cartId: v.id("storeCarts"),
     storeProductId: v.id("storeProducts"),
     quantity: v.number(),
     unitPriceSnapshot: v.number(),
   })
+    .index("by_organization", ["organizationId"])
     .index("by_cart", ["cartId"])
     .index("by_cart_product", ["cartId", "storeProductId"]),
 
   storeCustomers: defineTable({
+    organizationId: v.id("organizations"),
     clerkUserId: v.optional(v.string()),
     email: v.string(),
     name: v.string(),
@@ -480,10 +677,14 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_email", ["organizationId", "email"])
+    .index("by_organization_clerk_user", ["organizationId", "clerkUserId"])
     .index("by_email", ["email"])
     .index("by_clerk_user", ["clerkUserId"]),
 
   storeAddresses: defineTable({
+    organizationId: v.id("organizations"),
     customerId: v.optional(v.id("storeCustomers")),
     name: v.string(),
     phone: v.optional(v.string()),
@@ -494,9 +695,12 @@ export default defineSchema({
     district: v.string(),
     city: v.string(),
     state: v.string(),
-  }).index("by_customer", ["customerId"]),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_customer", ["customerId"]),
 
   storeOrders: defineTable({
+    organizationId: v.id("organizations"),
     orderNumber: v.string(),
     cartId: v.id("storeCarts"),
     customerId: v.optional(v.id("storeCustomers")),
@@ -515,6 +719,10 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_order_number", ["organizationId", "orderNumber"])
+    .index("by_organization_status", ["organizationId", "status"])
+    .index("by_organization_payment", ["organizationId", "mpPreferenceId"])
     .index("by_order_number", ["orderNumber"])
     .index("by_email", ["email"])
     .index("by_user", ["clerkUserId"])
@@ -523,6 +731,7 @@ export default defineSchema({
     .index("by_payment", ["mpPreferenceId"]),
 
   storeOrderItems: defineTable({
+    organizationId: v.id("organizations"),
     orderId: v.id("storeOrders"),
     storeProductId: v.id("storeProducts"),
     stockProductId: v.id("stockProducts"),
@@ -532,10 +741,12 @@ export default defineSchema({
     unitPrice: v.number(),
     total: v.number(),
   })
+    .index("by_organization", ["organizationId"])
     .index("by_order", ["orderId"])
     .index("by_stock_product", ["stockProductId"]),
 
   storeInventoryReservations: defineTable({
+    organizationId: v.id("organizations"),
     orderId: v.optional(v.id("storeOrders")),
     cartId: v.id("storeCarts"),
     stockProductId: v.id("stockProducts"),
@@ -544,12 +755,15 @@ export default defineSchema({
     expiresAt: v.number(),
     createdAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_stock_product_status", ["organizationId", "stockProductId", "status"])
     .index("by_cart", ["cartId"])
     .index("by_order", ["orderId"])
     .index("by_stock_product_status", ["stockProductId", "status"])
     .index("by_status_expires", ["status", "expiresAt"]),
 
   storeShippingRules: defineTable({
+    organizationId: v.id("organizations"),
     name: v.string(),
     state: v.optional(v.string()),
     minSubtotal: v.optional(v.number()),
@@ -559,10 +773,14 @@ export default defineSchema({
     estimatedDaysMax: v.number(),
     status: storeShippingRuleStatusValidator,
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_status", ["organizationId", "status"])
+    .index("by_organization_state_status", ["organizationId", "state", "status"])
     .index("by_status", ["status"])
     .index("by_state_status", ["state", "status"]),
 
   storePaymentAttempts: defineTable({
+    organizationId: v.id("organizations"),
     orderId: v.id("storeOrders"),
     provider: storePaymentProviderValidator,
     providerPreferenceId: v.optional(v.string()),
@@ -573,12 +791,16 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_provider_payment", ["organizationId", "provider", "providerPaymentId"])
     .index("by_order", ["orderId"])
     .index("by_provider_payment", ["provider", "providerPaymentId"])
     .index("by_status", ["status"]),
   /** BranchNotify (Eletro Club / VTEX) — doc branchcommerce-docs/03 */
   products: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
+    createdByUserId: v.optional(v.string()),
     sku: v.string(),
     nome: v.string(),
     quantidade: v.number(),
@@ -587,12 +809,16 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_sku", ["organizationId", "sku"])
+    .index("by_organization_ativo", ["organizationId", "ativo"])
     .index("by_sku", ["sku"])
     .index("by_user_sku", ["userId", "sku"])
     .index("by_user_ativo", ["userId", "ativo"]),
 
   productState: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
     sku: v.string(),
     disponivel: v.boolean(),
     preco: v.number(),
@@ -601,10 +827,13 @@ export default defineSchema({
     link: v.optional(v.string()),
     nomeProduto: v.optional(v.string()),
     ultimaChecagem: v.number(),
-  }).index("by_user_sku", ["userId", "sku"]),
+  })
+    .index("by_organization_sku", ["organizationId", "sku"])
+    .index("by_user_sku", ["userId", "sku"]),
 
   notifications: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
     productId: v.id("products"),
     sku: v.string(),
     nome: v.string(),
@@ -616,14 +845,19 @@ export default defineSchema({
     erro: v.optional(v.string()),
   })
     .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_enviado", ["organizationId", "enviadoEm"])
     .index("by_user_enviado", ["userId", "enviadoEm"]),
 
   notifySettings: defineTable({
     userId: v.string(),
+    organizationId: v.id("organizations"),
     telegramChatId: v.optional(v.string()),
     telegramEnabled: v.boolean(),
     pixChave: v.optional(v.string()),
     pixNome: v.optional(v.string()),
     pixCidade: v.optional(v.string()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_organization", ["organizationId"]),
 })

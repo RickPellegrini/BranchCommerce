@@ -1,15 +1,35 @@
 import { v } from "convex/values"
 
 import { mutation, query } from "./_generated/server"
+import type { Id } from "./_generated/dataModel"
+import type { MutationCtx, QueryCtx } from "./_generated/server"
+import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } from "./tenant"
+
+type IntegrationCtx = QueryCtx | MutationCtx
+type IntegrationScope = {
+  appUserId: string
+  organizationId: Id<"organizations">
+}
+
+async function resolveIntegrationScope(
+  ctx: IntegrationCtx,
+  permission?: OrganizationPermission,
+): Promise<IntegrationScope> {
+  const activeOrg = permission
+    ? await requireOrgPermission(ctx, permission)
+    : await requireActiveOrg(ctx)
+  return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+}
 
 export const getConnectionByAppUser = query({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx)
     return ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
   },
 })
@@ -35,7 +55,7 @@ export const getAnyConnection = query({
 
 export const upsertConnection = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     mlUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -45,10 +65,13 @@ export const upsertConnection = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const now = Date.now()
     const existing = await ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (existing) {
@@ -66,7 +89,9 @@ export const upsertConnection = mutation({
     }
 
     return ctx.db.insert("mercadoLivreAccounts", {
-      appUserId: args.appUserId,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
+      connectedByUserId: scope.appUserId,
       mlUserId: args.mlUserId,
       accessToken: args.accessToken,
       refreshToken: args.refreshToken,
@@ -82,7 +107,7 @@ export const upsertConnection = mutation({
 
 export const updateTokens = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     accessToken: v.string(),
     refreshToken: v.string(),
     tokenType: v.optional(v.string()),
@@ -91,9 +116,12 @@ export const updateTokens = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx)
     const existing = await ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (!existing) {
@@ -113,13 +141,14 @@ export const updateTokens = mutation({
 })
 
 export const disconnectConnection = mutation({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const existing = await ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (!existing) {

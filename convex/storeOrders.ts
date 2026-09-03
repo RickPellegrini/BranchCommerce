@@ -2,6 +2,8 @@ import { v } from "convex/values"
 
 import type { Id } from "./_generated/dataModel"
 import { query, type QueryCtx } from "./_generated/server"
+import { requireBranchOrganizationId } from "./branchOrganization"
+import { requireOrgPermission } from "./tenant"
 
 async function listOrderItems(ctx: QueryCtx, orderId: Id<"storeOrders">) {
   return await ctx.db
@@ -54,9 +56,12 @@ export const getPublicOrderStatus = query({
     email: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const branchOrganizationId = requireBranchOrganizationId()
     const order = await ctx.db
       .query("storeOrders")
-      .withIndex("by_order_number", (q) => q.eq("orderNumber", args.orderNumber))
+      .withIndex("by_organization_order_number", (q) =>
+        q.eq("organizationId", branchOrganizationId).eq("orderNumber", args.orderNumber),
+      )
       .first()
     if (!order) return null
 
@@ -76,16 +81,19 @@ export const listCustomerOrders = query({
   },
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(args.limit ?? 20, 1), 50)
+    const branchOrganizationId = requireBranchOrganizationId()
     const orders = await ctx.db
       .query("storeOrders")
-      .withIndex("by_user", (q) => q.eq("clerkUserId", args.clerkUserId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", branchOrganizationId))
       .order("desc")
-      .take(limit)
+      .take(limit * 3)
 
     const payload = []
     for (const order of orders) {
+      if (order.clerkUserId !== args.clerkUserId) continue
       const publicOrder = await toPublicOrder(ctx, order._id)
       if (publicOrder) payload.push(publicOrder)
+      if (payload.length >= limit) break
     }
     return payload
   },
@@ -100,24 +108,19 @@ export const listAdminOrders = query({
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 100)
     const statuses = ["pending", "confirmed", "cancelled", "payment_expired"] as const
     const rows = []
+    const branchOrganizationId = requireBranchOrganizationId()
+    await requireOrgPermission(ctx, "store:manage", branchOrganizationId)
 
     for (const status of statuses) {
       const orders = await ctx.db
         .query("storeOrders")
-        .withIndex("by_status", (q) => q.eq("status", status))
+        .withIndex("by_organization_status", (q) =>
+          q.eq("organizationId", branchOrganizationId).eq("status", status),
+        )
         .order("desc")
         .take(limit)
       for (const order of orders) {
         const items = await listOrderItems(ctx, order._id)
-        let belongsToUser = false
-        for (const item of items) {
-          const stock = await ctx.db.get(item.stockProductId)
-          if (stock?.userId === args.userId) {
-            belongsToUser = true
-            break
-          }
-        }
-        if (!belongsToUser) continue
         rows.push({
           order,
           items,

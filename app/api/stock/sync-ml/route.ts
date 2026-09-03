@@ -1,29 +1,9 @@
-import { ConvexHttpClient } from "convex/browser"
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { requireMlConnection } from "@/lib/mercadolivre/server"
-import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { fetchAllUserItemIds, fetchItemDetailsBatched } from "@/lib/mercadolivre/batch-fetch"
-
-type MlItem = {
-  id: string
-  title: string
-  price: number
-  available_quantity: number
-  status?: string
-  seller_id?: number
-  seller_custom_field?: string
-  catalog_product_id?: string
-  catalog_listing?: boolean
-  secure_thumbnail?: string
-  thumbnail?: string
-  shipping?: { logistic_type?: string }
-}
-
-/** Anuncio classico espelhado de um catalogo — nao vira produto novo no estoque. */
-function isClassicCatalogMirror(item: MlItem) {
-  return Boolean(item.catalog_product_id) && item.catalog_listing === false
-}
+import { mapMlItemToStockSyncListing, type MlStockSyncItem } from "@/lib/mercadolivre/stock-sync"
 
 export async function POST() {
   try {
@@ -32,11 +12,14 @@ export async function POST() {
 
     const allIds = await fetchAllUserItemIds(connection.accessToken, connection.mlUserId)
 
-    const rawDetails = await fetchItemDetailsBatched<MlItem>(allIds, connection.accessToken)
+    const rawDetails = await fetchItemDetailsBatched<MlStockSyncItem>(
+      allIds,
+      connection.accessToken,
+    )
     const sellerId = Number(connection.mlUserId)
     const items = rawDetails
       .map((r) => r.body)
-      .filter((b): b is MlItem => Boolean(b))
+      .filter((b): b is MlStockSyncItem => Boolean(b))
       .filter(
         (item) =>
           !Number.isFinite(sellerId) || item.seller_id == null || item.seller_id === sellerId,
@@ -46,21 +29,9 @@ export async function POST() {
       `[sync-ml] mlUserId=${connection.mlUserId} items=${items.length} ids=${allIds.length}`,
     )
 
-    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-    if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-    const client = new ConvexHttpClient(convexUrl)
+    const client = await getConvexHttpClient({ requireAuth: true })
 
-    const mappedItems = items.map((item) => ({
-      mlItemId: normalizeMercadoLibreItemId(item.id),
-      title: item.title,
-      sku: item.seller_custom_field ?? undefined,
-      imageUrl: item.secure_thumbnail ?? item.thumbnail ?? undefined,
-      availableQuantity: item.available_quantity,
-      price: item.price,
-      logisticType: item.shipping?.logistic_type ?? undefined,
-      status: item.status ?? "active",
-      skipAutoCreate: isClassicCatalogMirror(item),
-    }))
+    const mappedItems = items.map(mapMlItemToStockSyncListing)
 
     const reconcileResult = await client.mutation(api.stock.reconcileWithMlData, {
       userId,

@@ -1,8 +1,11 @@
 "use client"
 
+import { useAuth } from "@clerk/nextjs"
 import { ConvexReactClient } from "convex/react"
-import { ConvexProvider } from "convex/react"
+import { ConvexProviderWithClerk } from "convex/react-clerk"
 import { useMemo } from "react"
+
+import { TenantBootstrap } from "@/components/organizations/tenant-bootstrap"
 
 /** URL só para compilar/prerender no GitHub Actions (sem chamadas reais ao Convex). */
 const GITHUB_ACTIONS_BUILD_URL = "https://github-actions-build.convex.cloud"
@@ -29,5 +32,10 @@ export function ConvexClientProvider({ children }: Props) {
     return new ConvexReactClient(convexUrl)
   }, [convexUrl])
 
-  return <ConvexProvider client={client}>{children}</ConvexProvider>
+  return (
+    <ConvexProviderWithClerk client={client} useAuth={useAuth}>
+      <TenantBootstrap />
+      {children}
+    </ConvexProviderWithClerk>
+  )
 }

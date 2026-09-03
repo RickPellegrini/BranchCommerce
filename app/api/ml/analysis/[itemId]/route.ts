@@ -1,9 +1,8 @@
 export const dynamic = "force-dynamic"
 export const revalidate = 0
 
-import { ConvexHttpClient } from "convex/browser"
-
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireMlConnection } from "@/lib/mercadolivre/server"
 import { jsonOk, jsonError } from "@/lib/mercadolivre/http"
 import { getProductAnalysis } from "@/features/product-analysis/application/get-product-analysis"
@@ -11,14 +10,8 @@ import { extractMercadoLivreAnalysisId } from "@/features/product-analysis/utils
 import { MlUpstreamError } from "@/features/product-analysis/infra/ml-api"
 import type { FullAnalysis } from "@/features/product-analysis/domain/types"
 
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
-}
-
 async function saveAnalysisSnapshot(appUserId: string, analysis: FullAnalysis) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   const stockFoundCount = analysis.competitors.competitors.filter(
     (competitor) => competitor.referenceStock != null,
   ).length

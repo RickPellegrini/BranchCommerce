@@ -22,6 +22,7 @@ const isPublicRoute = createRouteMatcher([
 ])
 
 const DEFAULT_STORE_HOSTS = ["loja.branchcommercehub.com"]
+const STORE_HOST_PASSTHROUGH_PREFIXES = ["/sign-in", "/sign-up"]
 
 function getStoreHosts() {
   const envHosts = (process.env.STORE_HOSTS ?? "")
@@ -35,8 +36,11 @@ function getStoreHosts() {
 export default clerkMiddleware(async (auth, req: NextRequest) => {
   const host = req.headers.get("host")?.split(":")[0]?.toLowerCase()
   const isStoreHost = Boolean(host && getStoreHosts().has(host))
+  const shouldBypassStoreRewrite = STORE_HOST_PASSTHROUGH_PREFIXES.some(
+    (prefix) => req.nextUrl.pathname === prefix || req.nextUrl.pathname.startsWith(`${prefix}/`),
+  )
 
-  if (isStoreHost && !req.nextUrl.pathname.startsWith("/api/")) {
+  if (isStoreHost && !shouldBypassStoreRewrite && !req.nextUrl.pathname.startsWith("/api/")) {
     const url = req.nextUrl.clone()
     if (!url.pathname.startsWith("/loja")) {
       url.pathname = url.pathname === "/" ? "/loja" : `/loja${url.pathname}`
@@ -45,7 +49,14 @@ export default clerkMiddleware(async (auth, req: NextRequest) => {
   }
 
   if (!isPublicRoute(req)) {
-    await auth.protect()
+    if (req.nextUrl.pathname.startsWith("/api/")) {
+      await auth.protect()
+      return
+    }
+
+    const signInUrl = new URL("/sign-in", req.url)
+    signInUrl.searchParams.set("redirect_url", `${req.nextUrl.pathname}${req.nextUrl.search}`)
+    await auth.protect({ unauthenticatedUrl: signInUrl.toString() })
   }
 })
 

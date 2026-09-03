@@ -1,7 +1,9 @@
 import type { MutationCtx } from "./_generated/server"
+import type { Id } from "./_generated/dataModel"
 
 export type UpsertProductStateArgs = {
   userId: string
+  organizationId: Id<"organizations">
   sku: string
   disponivel: boolean
   preco: number
@@ -16,6 +18,7 @@ export async function upsertProductState(
   ctx: MutationCtx,
   {
     userId,
+    organizationId,
     sku,
     disponivel,
     preco,
@@ -28,10 +31,11 @@ export async function upsertProductState(
 ) {
   const existing = await ctx.db
     .query("productState")
-    .withIndex("by_user_sku", (q) => q.eq("userId", userId).eq("sku", sku))
+    .withIndex("by_organization_sku", (q) => q.eq("organizationId", organizationId).eq("sku", sku))
     .first()
   const row = {
     userId,
+    organizationId,
     sku,
     disponivel,
     preco,

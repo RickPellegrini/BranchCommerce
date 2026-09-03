@@ -1,19 +1,12 @@
-import { ConvexHttpClient } from "convex/browser"
-
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
-
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
-}
 
 export async function GET() {
   try {
     const appUserId = await requireAuthenticatedAppUserId()
-    const client = getConvexClient()
+    const client = await getConvexHttpClient({ requireAuth: true })
     const ledger = await client.query(api.mercadopago.getLedger, {
       appUserId,
       limit: 100,
@@ -52,7 +45,7 @@ export async function POST(request: Request) {
         ? body.anchoredAt
         : new Date().toISOString()
 
-    const client = getConvexClient()
+    const client = await getConvexHttpClient({ requireAuth: true })
     await client.mutation(api.mercadopago.setBalanceAnchor, {
       appUserId,
       balance,

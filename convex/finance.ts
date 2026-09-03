@@ -4,30 +4,58 @@ import { mutation, query } from "./_generated/server"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
 import type { Id } from "./_generated/dataModel"
-import type { MutationCtx } from "./_generated/server"
+import type { MutationCtx, QueryCtx } from "./_generated/server"
+import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } from "./tenant"
+
+type FinanceCtx = QueryCtx | MutationCtx
+type FinanceScope = {
+  userId: string
+  organizationId: Id<"organizations">
+}
+
+async function resolveFinanceScope(
+  ctx: FinanceCtx,
+  permission?: OrganizationPermission,
+): Promise<FinanceScope> {
+  const activeOrg = permission
+    ? await requireOrgPermission(ctx, permission)
+    : await requireActiveOrg(ctx)
+  return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+}
+
+function belongsToFinanceScope(doc: { organizationId: Id<"organizations"> }, scope: FinanceScope) {
+  return doc.organizationId === scope.organizationId
+}
 
 export const getDashboardData = query({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     startDate: v.optional(v.string()),
     endDate: v.optional(v.string()),
     categoryId: v.optional(v.id("categories")),
     kind: v.optional(v.union(v.literal("all"), v.literal("income"), v.literal("expense"))),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "reports:view")
     const categories = await ctx.db
       .query("categories")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const transactions = await ctx.db
       .query("transactions")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const bills = await ctx.db
       .query("bills")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const filteredTransactions = transactions.filter((transaction) => {
@@ -40,7 +68,9 @@ export const getDashboardData = query({
 
     const attachmentRows = await ctx.db
       .query("transactionAttachments")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const transactionAttachments = await Promise.all(
@@ -52,7 +82,9 @@ export const getDashboardData = query({
 
     const returns = await ctx.db
       .query("transactionReturns")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     return {
@@ -67,14 +99,17 @@ export const getDashboardData = query({
 
 export const addCategory = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     name: v.string(),
     kind: v.union(v.literal("income"), v.literal("expense")),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const timestamp = Date.now()
     return ctx.db.insert("categories", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       name: args.name,
       kind: args.kind,
       createdAt: timestamp,
@@ -85,13 +120,14 @@ export const addCategory = mutation({
 
 export const updateCategory = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     categoryId: v.id("categories"),
     name: v.string(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const category = await ctx.db.get(args.categoryId)
-    if (!category || category.userId !== args.userId) {
+    if (!category || !belongsToFinanceScope(category, scope)) {
       throw new Error("Categoria nao encontrada.")
     }
 
@@ -113,7 +149,7 @@ const payStatusValidator = v.union(v.literal("none"), v.literal("pending"), v.li
 
 export const addTransaction = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     kind: v.union(v.literal("income"), v.literal("expense")),
     amount: v.number(),
     date: v.string(),
@@ -139,6 +175,7 @@ export const addTransaction = mutation({
     linkedSourceTransactionId: v.optional(v.id("transactions")),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     if (!Number.isFinite(args.amount) || args.amount <= 0) {
       throw new Error("Valor deve ser maior que zero.")
     }
@@ -146,13 +183,15 @@ export const addTransaction = mutation({
       throw new Error("Descricao obrigatoria.")
     }
     const category = await ctx.db.get(args.categoryId)
-    if (!category || category.userId !== args.userId || category.kind !== args.kind) {
+    if (!category || !belongsToFinanceScope(category, scope) || category.kind !== args.kind) {
       throw new Error("Categoria invalida para esta operacao.")
     }
 
     const now = Date.now()
     return ctx.db.insert("transactions", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       kind: args.kind,
       amount: args.amount,
       date: args.date,
@@ -176,7 +215,7 @@ export const addTransaction = mutation({
 
 export const updateTransaction = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     transactionId: v.id("transactions"),
     kind: v.union(v.literal("income"), v.literal("expense")),
     amount: v.number(),
@@ -202,6 +241,7 @@ export const updateTransaction = mutation({
     payStatus: v.optional(payStatusValidator),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     if (!Number.isFinite(args.amount) || args.amount <= 0) {
       throw new Error("Valor deve ser maior que zero.")
     }
@@ -209,12 +249,12 @@ export const updateTransaction = mutation({
       throw new Error("Descricao obrigatoria.")
     }
     const transaction = await ctx.db.get(args.transactionId)
-    if (!transaction || transaction.userId !== args.userId) {
+    if (!transaction || !belongsToFinanceScope(transaction, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
 
     const category = await ctx.db.get(args.categoryId)
-    if (!category || category.userId !== args.userId || category.kind !== args.kind) {
+    if (!category || !belongsToFinanceScope(category, scope) || category.kind !== args.kind) {
       throw new Error("Categoria invalida para o lancamento.")
     }
 
@@ -252,11 +292,11 @@ async function deleteAttachmentsForTransaction(
 
 async function deleteOneTransaction(
   ctx: MutationCtx,
-  userId: string,
+  scope: FinanceScope,
   transactionId: Id<"transactions">,
 ) {
   const transaction = await ctx.db.get(transactionId)
-  if (!transaction || transaction.userId !== userId) {
+  if (!transaction || !belongsToFinanceScope(transaction, scope)) {
     throw new Error("Lancamento nao encontrado.")
   }
 
@@ -267,8 +307,8 @@ async function deleteOneTransaction(
 
   const asReturn = await ctx.db
     .query("transactionReturns")
-    .withIndex("by_source_transaction", (q) =>
-      q.eq("userId", userId).eq("sourceTransactionId", transactionId),
+    .withIndex("by_organization_source_transaction", (q) =>
+      q.eq("organizationId", scope.organizationId).eq("sourceTransactionId", transactionId),
     )
     .first()
 
@@ -283,7 +323,7 @@ async function deleteOneTransaction(
     .withIndex("by_credit_transaction", (q) => q.eq("creditTransactionId", transactionId))
     .first()
 
-  if (creditOfReturn && creditOfReturn.userId === userId) {
+  if (creditOfReturn && belongsToFinanceScope(creditOfReturn, scope)) {
     await ctx.db.delete(creditOfReturn._id)
   }
 
@@ -293,19 +333,20 @@ async function deleteOneTransaction(
 
 export const deleteTransaction = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     transactionId: v.id("transactions"),
     installmentScope: v.optional(v.union(v.literal("single"), v.literal("this_and_future"))),
   },
   handler: async (ctx, args) => {
+    const financeScope = await resolveFinanceScope(ctx, "finance:manage")
     const transaction = await ctx.db.get(args.transactionId)
-    if (!transaction || transaction.userId !== args.userId) {
+    if (!transaction || !belongsToFinanceScope(transaction, financeScope)) {
       throw new Error("Lancamento nao encontrado.")
     }
 
-    const scope = args.installmentScope ?? "single"
+    const installmentScope = args.installmentScope ?? "single"
 
-    if (scope === "this_and_future") {
+    if (installmentScope === "this_and_future") {
       const planId = transaction.installmentPlanId
       const index = transaction.installmentIndex
       if (!planId || index == null) {
@@ -314,7 +355,7 @@ export const deleteTransaction = mutation({
 
       const toDelete = await ctx.db
         .query("transactions")
-        .withIndex("by_user", (q) => q.eq("userId", args.userId))
+        .withIndex("by_organization", (q) => q.eq("organizationId", financeScope.organizationId))
         .filter((q) =>
           q.and(
             q.eq(q.field("installmentPlanId"), planId),
@@ -325,19 +366,19 @@ export const deleteTransaction = mutation({
 
       toDelete.sort((a, b) => (a.installmentIndex ?? 0) - (b.installmentIndex ?? 0))
       for (const row of toDelete) {
-        await deleteOneTransaction(ctx, args.userId, row._id)
+        await deleteOneTransaction(ctx, financeScope, row._id)
       }
       return { deletedCount: toDelete.length }
     }
 
-    await deleteOneTransaction(ctx, args.userId, args.transactionId)
+    await deleteOneTransaction(ctx, financeScope, args.transactionId)
     return { deletedCount: 1 }
   },
 })
 
 export const addBill = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     title: v.string(),
     amount: v.number(),
     dueDate: v.string(),
@@ -346,14 +387,17 @@ export const addBill = mutation({
     categoryId: v.id("categories"),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const category = await ctx.db.get(args.categoryId)
-    if (!category || category.userId !== args.userId) {
+    if (!category || !belongsToFinanceScope(category, scope)) {
       throw new Error("Categoria invalida para esta conta.")
     }
 
     const timestamp = Date.now()
     return ctx.db.insert("bills", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       title: args.title,
       amount: args.amount,
       dueDate: args.dueDate,
@@ -368,13 +412,14 @@ export const addBill = mutation({
 
 export const updateBillStatus = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     billId: v.id("bills"),
     status: v.union(v.literal("paid"), v.literal("pending"), v.literal("overdue")),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const bill = await ctx.db.get(args.billId)
-    if (!bill || bill.userId !== args.userId) {
+    if (!bill || !belongsToFinanceScope(bill, scope)) {
       throw new Error("Conta nao encontrada.")
     }
 
@@ -386,13 +431,14 @@ export const updateBillStatus = mutation({
 })
 
 export const ensureEcommerceSetup = mutation({
-  args: {
-    userId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { userId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const existingCategories = await ctx.db
       .query("categories")
-      .withIndex("by_user", (queryBuilder) => queryBuilder.eq("userId", args.userId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const byNameAndKind = new Set(
@@ -416,7 +462,9 @@ export const ensureEcommerceSetup = mutation({
       const key = `${category.kind}:${category.name.toLowerCase()}`
       if (byNameAndKind.has(key)) continue
       await ctx.db.insert("categories", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         name: category.name,
         kind: category.kind,
         createdAt: now,
@@ -428,17 +476,16 @@ export const ensureEcommerceSetup = mutation({
 
 /** URL curta para POST do ficheiro; o cliente recebe { storageId } no JSON de resposta. */
 export const generateAttachmentUploadUrl = mutation({
-  args: {
-    userId: v.string(),
-  },
+  args: { userId: v.optional(v.string()) },
   handler: async (ctx) => {
+    await resolveFinanceScope(ctx, "finance:manage")
     return await ctx.storage.generateUploadUrl()
   },
 })
 
 export const registerTransactionAttachment = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     transactionId: v.id("transactions"),
     storageId: v.string(),
     fileName: v.string(),
@@ -446,13 +493,14 @@ export const registerTransactionAttachment = mutation({
     mimeType: v.string(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const tx = await ctx.db.get(args.transactionId)
-    if (!tx || tx.userId !== args.userId) {
+    if (!tx || !belongsToFinanceScope(tx, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
 
     const dedupeKey = attachmentDedupeKey(
-      args.userId,
+      scope.userId,
       args.transactionId,
       args.fileName,
       args.byteSize,
@@ -468,7 +516,9 @@ export const registerTransactionAttachment = mutation({
 
     const now = Date.now()
     return await ctx.db.insert("transactionAttachments", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      uploadedByUserId: scope.userId,
       transactionId: args.transactionId,
       storageId: args.storageId,
       fileName: args.fileName.trim(),
@@ -482,12 +532,13 @@ export const registerTransactionAttachment = mutation({
 
 export const getAttachmentUrl = query({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     attachmentId: v.id("transactionAttachments"),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "reports:view")
     const row = await ctx.db.get(args.attachmentId)
-    if (!row || row.userId !== args.userId) {
+    if (!row || !belongsToFinanceScope(row, scope)) {
       return null
     }
     const url = await ctx.storage.getUrl(row.storageId as Id<"_storage">)
@@ -497,12 +548,13 @@ export const getAttachmentUrl = query({
 
 export const deleteTransactionAttachment = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     attachmentId: v.id("transactionAttachments"),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const row = await ctx.db.get(args.attachmentId)
-    if (!row || row.userId !== args.userId) {
+    if (!row || !belongsToFinanceScope(row, scope)) {
       throw new Error("Anexo nao encontrado.")
     }
     await ctx.storage.delete(row.storageId as Id<"_storage">)
@@ -513,7 +565,7 @@ export const deleteTransactionAttachment = mutation({
 /** Compra/despesa com Pix, Debito ou Credito (parcelas). Dedupe por plano+indice. */
 export const addExpenseWithPayment = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     amount: v.number(),
     date: v.string(),
     description: v.string(),
@@ -534,8 +586,9 @@ export const addExpenseWithPayment = mutation({
     firstChargeDate: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const category = await ctx.db.get(args.categoryId)
-    if (!category || category.userId !== args.userId || category.kind !== "expense") {
+    if (!category || !belongsToFinanceScope(category, scope) || category.kind !== "expense") {
       throw new Error("Categoria de despesa invalida.")
     }
     if (!Number.isFinite(args.amount) || args.amount <= 0) {
@@ -551,7 +604,7 @@ export const addExpenseWithPayment = mutation({
       const count = Math.min(24, Math.max(1, Math.floor(args.installmentCount ?? 1)))
       const first = firstDayOfIsoMonth(args.firstChargeDate ?? args.date)
       const desc = args.description.trim()
-      const planId = `credit_${args.userId}_${args.categoryId}_${args.amount}_${first}_${count}_${desc}`
+      const planId = `credit_${scope.organizationId}_${args.categoryId}_${args.amount}_${first}_${count}_${desc}`
       const totalCents = Math.round(args.amount * 100)
       const baseCents = Math.floor(totalCents / count)
       const remainderCents = totalCents % count
@@ -560,8 +613,11 @@ export const addExpenseWithPayment = mutation({
       for (let i = 1; i <= count; i += 1) {
         const existing = await ctx.db
           .query("transactions")
-          .withIndex("by_user_plan_index", (q) =>
-            q.eq("userId", args.userId).eq("installmentPlanId", planId).eq("installmentIndex", i),
+          .withIndex("by_organization_plan_index", (q) =>
+            q
+              .eq("organizationId", scope.organizationId)
+              .eq("installmentPlanId", planId)
+              .eq("installmentIndex", i),
           )
           .first()
         if (existing) {
@@ -571,7 +627,9 @@ export const addExpenseWithPayment = mutation({
 
         const due = addMonthsIsoDate(first, i - 1)
         const id = await ctx.db.insert("transactions", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           kind: "expense",
           amount: (baseCents + (i <= remainderCents ? 1 : 0)) / 100,
           date: due,
@@ -599,7 +657,9 @@ export const addExpenseWithPayment = mutation({
           : ("none" as const)
 
     const id = await ctx.db.insert("transactions", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       kind: "expense",
       amount: args.amount,
       date: args.date,
@@ -617,12 +677,13 @@ export const addExpenseWithPayment = mutation({
 
 export const markInstallmentPaid = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     transactionId: v.id("transactions"),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const tx = await ctx.db.get(args.transactionId)
-    if (!tx || tx.userId !== args.userId) {
+    if (!tx || !belongsToFinanceScope(tx, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
     await ctx.db.patch(args.transactionId, {
@@ -633,7 +694,7 @@ export const markInstallmentPaid = mutation({
 
 export const startReturnForTransaction = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     sourceTransactionId: v.id("transactions"),
     reason: v.union(
       v.literal("defect"),
@@ -647,15 +708,18 @@ export const startReturnForTransaction = mutation({
     creditAmount: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
     const source = await ctx.db.get(args.sourceTransactionId)
-    if (!source || source.userId !== args.userId) {
+    if (!source || !belongsToFinanceScope(source, scope)) {
       throw new Error("Lancamento origem nao encontrado.")
     }
 
     const dup = await ctx.db
       .query("transactionReturns")
-      .withIndex("by_source_transaction", (q) =>
-        q.eq("userId", args.userId).eq("sourceTransactionId", args.sourceTransactionId),
+      .withIndex("by_organization_source_transaction", (q) =>
+        q
+          .eq("organizationId", scope.organizationId)
+          .eq("sourceTransactionId", args.sourceTransactionId),
       )
       .first()
     if (dup) {
@@ -664,7 +728,7 @@ export const startReturnForTransaction = mutation({
 
     const categories = await ctx.db
       .query("categories")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .collect()
     let devCat = categories.find(
       (c) => c.kind === "income" && c.name.toLowerCase() === "devolucoes e creditos",
@@ -672,7 +736,9 @@ export const startReturnForTransaction = mutation({
     if (!devCat) {
       const now = Date.now()
       devCat = await ctx.db.insert("categories", {
-        userId: args.userId,
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
         name: "Devolucoes e creditos",
         kind: "income",
         createdAt: now,
@@ -682,7 +748,9 @@ export const startReturnForTransaction = mutation({
 
     const now = Date.now()
     const creditId = await ctx.db.insert("transactions", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       kind: "income",
       amount: args.creditAmount,
       date: new Date().toISOString().slice(0, 10),
@@ -693,7 +761,9 @@ export const startReturnForTransaction = mutation({
     })
 
     await ctx.db.insert("transactionReturns", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       sourceTransactionId: args.sourceTransactionId,
       reason: args.reason,
       note: args.note.trim(),
@@ -705,10 +775,12 @@ export const startReturnForTransaction = mutation({
 
     if (args.productId) {
       const product = await ctx.db.get(args.productId)
-      if (product && product.userId === args.userId) {
+      if (product && belongsToFinanceScope(product, scope)) {
         const prev = product.kanbanStatus ?? "purchased"
         await ctx.db.insert("productKanbanEvents", {
-          userId: args.userId,
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          createdByUserId: scope.userId,
           productId: args.productId,
           fromStatus: prev,
           toStatus: "returned",

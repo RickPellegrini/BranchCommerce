@@ -10,17 +10,21 @@
 
 import type * as administrativeDocuments from "../administrativeDocuments.js";
 import type * as branchNotifyDb from "../branchNotifyDb.js";
+import type * as branchOrganization from "../branchOrganization.js";
 import type * as crons from "../crons.js";
 import type * as dedupeHelpers from "../dedupeHelpers.js";
 import type * as finance from "../finance.js";
 import type * as mercadolivre from "../mercadolivre.js";
 import type * as mercadopago from "../mercadopago.js";
+import type * as migrations from "../migrations.js";
 import type * as monitor from "../monitor.js";
 import type * as monitorLogic from "../monitorLogic.js";
 import type * as monitorRun from "../monitorRun.js";
 import type * as mpCron from "../mpCron.js";
 import type * as notifications from "../notifications.js";
+import type * as organizations from "../organizations.js";
 import type * as pix from "../pix.js";
+import type * as platformOrganizations from "../platformOrganizations.js";
 import type * as productAnalysis from "../productAnalysis.js";
 import type * as products from "../products.js";
 import type * as settings from "../settings.js";
@@ -31,6 +35,8 @@ import type * as storeCheckout from "../storeCheckout.js";
 import type * as storeOrders from "../storeOrders.js";
 import type * as storeReservations from "../storeReservations.js";
 import type * as telegram from "../telegram.js";
+import type * as tenant from "../tenant.js";
+import type * as tenantMigrationChecks from "../tenantMigrationChecks.js";
 import type * as vtex from "../vtex.js";
 import type * as vtexActions from "../vtexActions.js";
 import type * as vtexFetch from "../vtexFetch.js";
@@ -44,17 +50,21 @@ import type {
 declare const fullApi: ApiFromModules<{
   administrativeDocuments: typeof administrativeDocuments;
   branchNotifyDb: typeof branchNotifyDb;
+  branchOrganization: typeof branchOrganization;
   crons: typeof crons;
   dedupeHelpers: typeof dedupeHelpers;
   finance: typeof finance;
   mercadolivre: typeof mercadolivre;
   mercadopago: typeof mercadopago;
+  migrations: typeof migrations;
   monitor: typeof monitor;
   monitorLogic: typeof monitorLogic;
   monitorRun: typeof monitorRun;
   mpCron: typeof mpCron;
   notifications: typeof notifications;
+  organizations: typeof organizations;
   pix: typeof pix;
+  platformOrganizations: typeof platformOrganizations;
   productAnalysis: typeof productAnalysis;
   products: typeof products;
   settings: typeof settings;
@@ -65,6 +75,8 @@ declare const fullApi: ApiFromModules<{
   storeOrders: typeof storeOrders;
   storeReservations: typeof storeReservations;
   telegram: typeof telegram;
+  tenant: typeof tenant;
+  tenantMigrationChecks: typeof tenantMigrationChecks;
   vtex: typeof vtex;
   vtexActions: typeof vtexActions;
   vtexFetch: typeof vtexFetch;
@@ -96,4 +108,6 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {};
+export declare const components: {
+  migrations: import("@convex-dev/migrations/_generated/component.js").ComponentApi<"migrations">;
+};

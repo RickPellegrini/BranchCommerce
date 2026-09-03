@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation"
 
-import { requireAdminAppUserOrRedirect } from "@/lib/auth/server"
+import { requireAuthenticatedAppUserIdOrRedirect } from "@/lib/auth/server"
 
 export default async function Home() {
-  await requireAdminAppUserOrRedirect()
+  await requireAuthenticatedAppUserIdOrRedirect()
   redirect("/dashboard")
 }

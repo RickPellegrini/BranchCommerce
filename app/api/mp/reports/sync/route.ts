@@ -1,6 +1,7 @@
 import { ConvexHttpClient } from "convex/browser"
 
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { getValidMpConnection } from "@/lib/mercadopago/storage"
 import { requireMpOAuthConnection } from "@/lib/mercadopago/server"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
@@ -24,12 +25,6 @@ type SyncConnection = {
 
 type SyncOptions = {
   allowCreateReport?: boolean
-}
-
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
 }
 
 function reportFileName(report: MpSettlementReportListItem) {
@@ -201,7 +196,7 @@ async function createPendingReport(client: ConvexHttpClient, mp: SyncConnection)
 }
 
 async function syncReports(mp: SyncConnection, options: SyncOptions = {}) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   const pendingRun = await client.query(api.mercadopago.getLatestPendingReportSyncRun, {
     appUserId: mp.appUserId,
   })

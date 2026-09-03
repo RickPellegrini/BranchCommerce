@@ -181,7 +181,7 @@ export function BranchNotifyPage({ userId }: BranchNotifyPageProps) {
     setTickMessage(null)
     setTickLoading(true)
     try {
-      const r = await runMonitorNow({ userId })
+      const r = await runMonitorNow({})
       setTickMessage(
         r.ok
           ? `Ciclo executado para ${r.produtos} activo(s) teus. ${r.checked} SKU(s) processado(s)${
@@ -194,7 +194,7 @@ export function BranchNotifyPage({ userId }: BranchNotifyPageProps) {
     } finally {
       setTickLoading(false)
     }
-  }, [runMonitorNow, userId])
+  }, [runMonitorNow])
 
   if (rows === undefined) {
     return (

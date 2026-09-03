@@ -2,6 +2,7 @@ import { v } from "convex/values"
 
 import type { Doc, Id } from "./_generated/dataModel"
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
+import { requireBranchOrganizationId } from "./branchOrganization"
 
 const CART_TTL_MS = 1000 * 60 * 60 * 24 * 14
 
@@ -10,9 +11,12 @@ async function getActiveCartByHash(
   cartTokenHash: string,
   now = Date.now(),
 ) {
+  const branchOrganizationId = requireBranchOrganizationId()
   const carts = await ctx.db
     .query("storeCarts")
-    .withIndex("by_token", (q) => q.eq("cartTokenHash", cartTokenHash))
+    .withIndex("by_organization_token", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("cartTokenHash", cartTokenHash),
+    )
     .take(10)
 
   return (
@@ -26,9 +30,11 @@ async function ensureActiveCart(
   args: { cartTokenHash: string; clerkUserId?: string; customerEmail?: string },
 ) {
   const now = Date.now()
+  const branchOrganizationId = requireBranchOrganizationId()
   const existing = await getActiveCartByHash(ctx, args.cartTokenHash, now)
   if (existing) {
     await ctx.db.patch(existing._id, {
+      organizationId: branchOrganizationId,
       clerkUserId: args.clerkUserId ?? existing.clerkUserId,
       customerEmail: args.customerEmail ?? existing.customerEmail,
       expiresAt: now + CART_TTL_MS,
@@ -38,6 +44,7 @@ async function ensureActiveCart(
   }
 
   return await ctx.db.insert("storeCarts", {
+    organizationId: branchOrganizationId,
     cartTokenHash: args.cartTokenHash,
     clerkUserId: args.clerkUserId,
     customerEmail: args.customerEmail,
@@ -73,6 +80,14 @@ async function getPublicProductForCart(
   const storeProduct = await ctx.db.get(storeProductId)
   if (!storeProduct || storeProduct.status !== "published") {
     throw new Error("Produto indisponivel para compra.")
+  }
+  const branchOrganizationId = requireBranchOrganizationId()
+  if (
+    branchOrganizationId &&
+    storeProduct.organizationId &&
+    storeProduct.organizationId !== branchOrganizationId
+  ) {
+    throw new Error("Produto indisponivel para esta loja.")
   }
   const stockProduct = await ctx.db.get(storeProduct.stockProductId)
   if (!stockProduct) throw new Error("Produto de estoque nao encontrado.")
@@ -213,6 +228,7 @@ export const addItem = mutation({
       })
     } else {
       await ctx.db.insert("storeCartItems", {
+        organizationId: product.storeProduct.organizationId,
         cartId,
         storeProductId: args.storeProductId,
         quantity,

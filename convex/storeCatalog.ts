@@ -2,6 +2,8 @@ import { v } from "convex/values"
 
 import type { Doc, Id } from "./_generated/dataModel"
 import { mutation, query, type QueryCtx } from "./_generated/server"
+import { requireBranchOrganizationId } from "./branchOrganization"
+import { requireOrgPermission } from "./tenant"
 
 const productStatusValidator = v.union(
   v.literal("draft"),
@@ -75,6 +77,120 @@ async function toPublicProduct(ctx: QueryCtx, product: Doc<"storeProducts">) {
   }
 }
 
+async function listPublishedStoreProducts(
+  ctx: QueryCtx,
+  limit: number,
+  branchOrganizationId: Id<"organizations"> | null,
+) {
+  if (branchOrganizationId) {
+    try {
+      return await ctx.db
+        .query("storeProducts")
+        .withIndex("by_organization_status", (q) =>
+          q.eq("organizationId", branchOrganizationId).eq("status", "published"),
+        )
+        .order("asc")
+        .take(limit)
+    } catch (error) {
+      console.error("[storeCatalog] fallback to legacy by_status index", {
+        branchOrganizationId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return await ctx.db
+    .query("storeProducts")
+    .withIndex("by_status", (q) => q.eq("status", "published"))
+    .order("asc")
+    .take(limit)
+}
+
+async function listPublishedStoreCategories(
+  ctx: QueryCtx,
+  limit: number,
+  branchOrganizationId: Id<"organizations"> | null,
+) {
+  if (branchOrganizationId) {
+    try {
+      return await ctx.db
+        .query("storeCategories")
+        .withIndex("by_organization_status", (q) =>
+          q.eq("organizationId", branchOrganizationId).eq("status", "published"),
+        )
+        .order("asc")
+        .take(limit)
+    } catch (error) {
+      console.error("[storeCatalog] fallback to legacy category by_status index", {
+        branchOrganizationId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return await ctx.db
+    .query("storeCategories")
+    .withIndex("by_status", (q) => q.eq("status", "published"))
+    .order("asc")
+    .take(limit)
+}
+
+async function getStoreProductBySlug(
+  ctx: QueryCtx,
+  slug: string,
+  branchOrganizationId: Id<"organizations"> | null,
+) {
+  if (branchOrganizationId) {
+    try {
+      return await ctx.db
+        .query("storeProducts")
+        .withIndex("by_organization_slug", (q) =>
+          q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+        )
+        .first()
+    } catch (error) {
+      console.error("[storeCatalog] fallback to legacy product by_slug index", {
+        branchOrganizationId,
+        slug,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return await ctx.db
+    .query("storeProducts")
+    .withIndex("by_slug", (q) => q.eq("slug", slug))
+    .first()
+}
+
+async function getStoreCategoryBySlug(
+  ctx: QueryCtx,
+  slug: string,
+  branchOrganizationId: Id<"organizations"> | null,
+) {
+  if (branchOrganizationId) {
+    try {
+      return await ctx.db
+        .query("storeCategories")
+        .withIndex("by_organization_slug", (q) =>
+          q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+        )
+        .first()
+    } catch (error) {
+      console.error("[storeCatalog] fallback to legacy category by_slug index", {
+        branchOrganizationId,
+        slug,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return await ctx.db
+    .query("storeCategories")
+    .withIndex("by_slug", (q) => q.eq("slug", slug))
+    .first()
+}
+
 export const listPublishedProducts = query({
   args: {
     limit: v.optional(v.number()),
@@ -83,11 +199,8 @@ export const listPublishedProducts = query({
   },
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(args.limit ?? 24, 1), 60)
-    const products = await ctx.db
-      .query("storeProducts")
-      .withIndex("by_status", (q) => q.eq("status", "published"))
-      .order("asc")
-      .take(limit)
+    const branchOrganizationId = requireBranchOrganizationId()
+    const products = await listPublishedStoreProducts(ctx, limit, branchOrganizationId)
 
     const publicProducts = []
     for (const product of products) {
@@ -107,11 +220,8 @@ export const listPublishedCategories = query({
   },
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(args.limit ?? 24, 1), 100)
-    return await ctx.db
-      .query("storeCategories")
-      .withIndex("by_status", (q) => q.eq("status", "published"))
-      .order("asc")
-      .take(limit)
+    const branchOrganizationId = requireBranchOrganizationId()
+    return await listPublishedStoreCategories(ctx, limit, branchOrganizationId)
   },
 })
 
@@ -120,10 +230,8 @@ export const getProductBySlug = query({
     slug: v.string(),
   },
   handler: async (ctx, args) => {
-    const product = await ctx.db
-      .query("storeProducts")
-      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
-      .first()
+    const branchOrganizationId = requireBranchOrganizationId()
+    const product = await getStoreProductBySlug(ctx, args.slug, branchOrganizationId)
 
     if (!product || product.status !== "published") return null
     return await toPublicProduct(ctx, product)
@@ -136,10 +244,8 @@ export const listProductsByCategory = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const category = await ctx.db
-      .query("storeCategories")
-      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
-      .first()
+    const branchOrganizationId = requireBranchOrganizationId()
+    const category = await getStoreCategoryBySlug(ctx, args.slug, branchOrganizationId)
 
     if (!category || category.status !== "published") {
       return { category: null, products: [] }
@@ -169,9 +275,11 @@ export const listAdminProducts = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const branchOrganizationId = requireBranchOrganizationId()
+    await requireOrgPermission(ctx, "store:manage", branchOrganizationId)
     const stockProducts = await ctx.db
       .query("stockProducts")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", branchOrganizationId))
       .take(Math.min(Math.max(args.limit ?? 100, 1), 200))
 
     const rows = []
@@ -218,8 +326,10 @@ export const upsertStoreProduct = mutation({
     sortOrder: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const branchOrganizationId = requireBranchOrganizationId()
+    await requireOrgPermission(ctx, "store:manage", branchOrganizationId)
     const stockProduct = await ctx.db.get(args.stockProductId)
-    if (!stockProduct || stockProduct.userId !== args.userId) {
+    if (!stockProduct || stockProduct.organizationId !== branchOrganizationId) {
       throw new Error("Produto de estoque nao encontrado.")
     }
     if (!args.title.trim()) throw new Error("Titulo obrigatorio.")
@@ -232,7 +342,9 @@ export const upsertStoreProduct = mutation({
 
     const bySlug = await ctx.db
       .query("storeProducts")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .withIndex("by_organization_slug", (q) =>
+        q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+      )
       .first()
     if (bySlug && bySlug._id !== args.storeProductId) {
       throw new Error("Slug ja usado por outro produto da loja.")
@@ -246,6 +358,7 @@ export const upsertStoreProduct = mutation({
     const storeProductId = args.storeProductId ?? byStock?._id
     const now = Date.now()
     const payload = {
+      organizationId: branchOrganizationId,
       stockProductId: args.stockProductId,
       slug,
       title: args.title.trim(),
@@ -290,10 +403,16 @@ export const replaceProductImages = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const branchOrganizationId = requireBranchOrganizationId()
+    await requireOrgPermission(ctx, "store:manage", branchOrganizationId)
     const product = await ctx.db.get(args.storeProductId)
     if (!product) throw new Error("Produto comercial nao encontrado.")
     const stockProduct = await ctx.db.get(product.stockProductId)
-    if (!stockProduct || stockProduct.userId !== args.userId) {
+    if (
+      !stockProduct ||
+      stockProduct.organizationId !== branchOrganizationId ||
+      product.organizationId !== branchOrganizationId
+    ) {
       throw new Error("Produto de estoque nao encontrado.")
     }
 
@@ -315,6 +434,7 @@ export const replaceProductImages = mutation({
 
     for (const [index, image] of cleanImages.entries()) {
       await ctx.db.insert("storeProductImages", {
+        organizationId: product.organizationId,
         storeProductId: args.storeProductId,
         url: image.url,
         alt: image.alt,
@@ -337,16 +457,20 @@ export const upsertCategory = mutation({
     sortOrder: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    if (!args.userId.trim()) throw new Error("Usuario obrigatorio.")
+    const branchOrganizationId = requireBranchOrganizationId()
+    await requireOrgPermission(ctx, "store:manage", branchOrganizationId)
     const slug = slugify(args.slug ?? args.name)
     if (!slug || !args.name.trim()) throw new Error("Categoria invalida.")
 
     const existing = await ctx.db
       .query("storeCategories")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .withIndex("by_organization_slug", (q) =>
+        q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+      )
       .first()
 
     const payload = {
+      organizationId: branchOrganizationId,
       slug,
       name: args.name.trim(),
       description: args.description?.trim() || undefined,

@@ -1,6 +1,7 @@
 import { ConvexHttpClient } from "convex/browser"
 
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 
@@ -8,12 +9,6 @@ type SyncProvider = "all" | "mercado_livre" | "mercado_pago" | "stock"
 
 const FRESHNESS_MS = 10 * 60 * 1000
 const MP_REPORT_FRESHNESS_MS = 30 * 60 * 1000
-
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
-}
 
 async function markSync(
   client: ConvexHttpClient,
@@ -68,10 +63,11 @@ function isProviderFresh(
 export async function POST(request: Request) {
   const startedAt = Date.now()
   let appUserId = ""
-  const client = getConvexClient()
+  let client: ConvexHttpClient | null = null
 
   try {
     appUserId = await requireAuthenticatedAppUserId()
+    client = await getConvexHttpClient({ requireAuth: true })
     const url = new URL(request.url)
     const force = url.searchParams.get("force") === "1"
     const statuses = await client.query(api.mercadopago.getSyncStatuses, { appUserId })
@@ -149,7 +145,7 @@ export async function POST(request: Request) {
 
     return jsonOk({ skipped: false, startedAt, finishedAt, results })
   } catch (error) {
-    if (appUserId) {
+    if (appUserId && client) {
       await markSync(client, appUserId, "all", "failed", {
         startedAt,
         finishedAt: Date.now(),

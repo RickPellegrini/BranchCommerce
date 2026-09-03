@@ -55,7 +55,9 @@ export const applyProductTick = internalMutation({
 
     const prev = await ctx.db
       .query("productState")
-      .withIndex("by_user_sku", (q) => q.eq("userId", product.userId).eq("sku", product.sku))
+      .withIndex("by_organization_sku", (q) =>
+        q.eq("organizationId", product.organizationId).eq("sku", product.sku),
+      )
       .first()
     const estavaDisponivel = prev?.disponivel ?? true
     const restock = isRestockMoment(estavaDisponivel, agora)
@@ -63,6 +65,7 @@ export const applyProductTick = internalMutation({
 
     await upsertProductState(ctx, {
       userId: product.userId,
+      organizationId: product.organizationId,
       sku: product.sku,
       disponivel: agora.disponivel,
       preco: agora.preco,
@@ -79,7 +82,7 @@ export const applyProductTick = internalMutation({
 
     const settings = await ctx.db
       .query("notifySettings")
-      .withIndex("by_user", (q) => q.eq("userId", product.userId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", product.organizationId))
       .first()
 
     const precoUnit = agora.preco
@@ -112,6 +115,7 @@ export const applyProductTick = internalMutation({
 
     await ctx.db.insert("notifications", {
       userId: product.userId,
+      organizationId: product.organizationId,
       productId: product._id,
       sku: product.sku,
       nome: product.nome,

@@ -5,21 +5,40 @@ import {
   internalQuery,
   mutation,
   query,
+  type MutationCtx,
   type QueryCtx,
 } from "./_generated/server"
 
+import type { Id } from "./_generated/dataModel"
 import { upsertProductState } from "./branchNotifyDb"
+import { requireActiveOrg, requireOrgPermission } from "./tenant"
 
-export async function listWithStateData(ctx: QueryCtx, userId: string) {
+type NotifyScope = {
+  userId: string
+  organizationId: Id<"organizations">
+}
+
+async function resolveNotifyScope(ctx: QueryCtx | MutationCtx) {
+  const activeOrg = await requireActiveOrg(ctx)
+  return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+}
+
+function belongsToNotifyScope(doc: { organizationId: Id<"organizations"> }, scope: NotifyScope) {
+  return doc.organizationId === scope.organizationId
+}
+
+export async function listWithStateData(ctx: QueryCtx, scope: NotifyScope) {
   const prods = await ctx.db
     .query("products")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
     .collect()
   const withState = await Promise.all(
     prods.map(async (p) => {
       const st = await ctx.db
         .query("productState")
-        .withIndex("by_user_sku", (q) => q.eq("userId", userId).eq("sku", p.sku))
+        .withIndex("by_organization_sku", (q) =>
+          q.eq("organizationId", scope.organizationId).eq("sku", p.sku),
+        )
         .first()
       return { product: p, state: st }
     }),
@@ -28,24 +47,27 @@ export async function listWithStateData(ctx: QueryCtx, userId: string) {
 }
 
 export const listWithState = query({
-  args: { userId: v.string() },
-  handler: async (ctx, { userId }) => listWithStateData(ctx, userId),
+  args: { userId: v.optional(v.string()) },
+  handler: async (ctx) => listWithStateData(ctx, await resolveNotifyScope(ctx)),
 })
 
 export const listWithStateInternal = internalQuery({
-  args: { userId: v.string() },
-  handler: async (ctx, { userId }) => listWithStateData(ctx, userId),
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) =>
+    listWithStateData(ctx, { userId: "system:monitor", organizationId }),
 })
 
 export const add = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     sku: v.string(),
     nome: v.string(),
     quantidade: v.number(),
     precoMaximo: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveNotifyScope(ctx)
+    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const sku = args.sku.trim()
     if (!/^\d{1,12}$/.test(sku)) {
       throw new Error("SKU: use apenas numeros (1 a 12 digitos).")
@@ -58,13 +80,17 @@ export const add = mutation({
     }
     const existing = await ctx.db
       .query("products")
-      .withIndex("by_user_sku", (q) => q.eq("userId", args.userId).eq("sku", sku))
+      .withIndex("by_organization_sku", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("sku", sku),
+      )
       .first()
     if (existing) {
       throw new Error("Voce ja monitora este SKU.")
     }
     return ctx.db.insert("products", {
-      userId: args.userId,
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
       sku,
       nome: args.nome.trim().slice(0, 200),
       quantidade: args.quantidade,
@@ -76,10 +102,12 @@ export const add = mutation({
 })
 
 export const setAtivo = mutation({
-  args: { userId: v.string(), productId: v.id("products"), ativo: v.boolean() },
-  handler: async (ctx, { userId, productId, ativo }) => {
+  args: { userId: v.optional(v.string()), productId: v.id("products"), ativo: v.boolean() },
+  handler: async (ctx, { productId, ativo }) => {
+    const scope = await resolveNotifyScope(ctx)
+    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const p = await ctx.db.get(productId)
-    if (!p || p.userId !== userId) {
+    if (!p || !belongsToNotifyScope(p, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     await ctx.db.patch(productId, { ativo })
@@ -87,15 +115,19 @@ export const setAtivo = mutation({
 })
 
 export const remove = mutation({
-  args: { userId: v.string(), productId: v.id("products") },
-  handler: async (ctx, { userId, productId }) => {
+  args: { userId: v.optional(v.string()), productId: v.id("products") },
+  handler: async (ctx, { productId }) => {
+    const scope = await resolveNotifyScope(ctx)
+    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const p = await ctx.db.get(productId)
-    if (!p || p.userId !== userId) {
+    if (!p || !belongsToNotifyScope(p, scope)) {
       throw new Error("Produto nao encontrado.")
     }
     const st = await ctx.db
       .query("productState")
-      .withIndex("by_user_sku", (q) => q.eq("userId", userId).eq("sku", p.sku))
+      .withIndex("by_organization_sku", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("sku", p.sku),
+      )
       .first()
     if (st) await ctx.db.delete(st._id)
     await ctx.db.delete(productId)
@@ -111,11 +143,13 @@ export const listarTodosAtivos = internalQuery({
 })
 
 export const getEstado = internalQuery({
-  args: { userId: v.string(), sku: v.string() },
-  handler: async (ctx, { userId, sku }) => {
+  args: { organizationId: v.id("organizations"), sku: v.string() },
+  handler: async (ctx, { organizationId, sku }) => {
     return ctx.db
       .query("productState")
-      .withIndex("by_user_sku", (q) => q.eq("userId", userId).eq("sku", sku))
+      .withIndex("by_organization_sku", (q) =>
+        q.eq("organizationId", organizationId).eq("sku", sku),
+      )
       .first()
   },
 })
@@ -123,6 +157,7 @@ export const getEstado = internalQuery({
 export const upsertEstado = internalMutation({
   args: {
     userId: v.string(),
+    organizationId: v.id("organizations"),
     sku: v.string(),
     disponivel: v.boolean(),
     preco: v.number(),
@@ -135,6 +170,7 @@ export const upsertEstado = internalMutation({
   handler: async (ctx, args) => {
     await upsertProductState(ctx, {
       userId: args.userId,
+      organizationId: args.organizationId,
       sku: args.sku,
       disponivel: args.disponivel,
       preco: args.preco,

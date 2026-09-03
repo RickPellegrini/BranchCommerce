@@ -1,17 +1,10 @@
-import { ConvexHttpClient } from "convex/browser"
-
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { encryptToken, decryptToken, isEncrypted } from "@/lib/crypto/token-cipher"
 import { refreshMpAccessToken } from "@/lib/mercadopago/oauth"
 import type { MpTokenResponse } from "@/lib/mercadopago/types"
 
 type MpConnection = Awaited<ReturnType<typeof getMpConnectionByAppUser>>
-
-function getConvexClient() {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-  if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-  return new ConvexHttpClient(convexUrl)
-}
 
 function safeDecrypt(value: string): string {
   if (!value) return value
@@ -24,7 +17,7 @@ function safeEncrypt(value: string): string {
 }
 
 export async function getMpConnectionByAppUser(appUserId: string) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   return client.query(api.mercadopago.getConnectionByAppUser, { appUserId })
 }
 
@@ -40,7 +33,7 @@ export async function upsertMpConnection(params: {
   expiresIn: number
   expiresAt: number
 }) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadopago.upsertConnection, {
     ...params,
     accessToken: safeEncrypt(params.accessToken),
@@ -57,7 +50,7 @@ export async function updateMpTokens(params: {
   expiresIn: number
   expiresAt: number
 }) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadopago.updateTokens, {
     ...params,
     accessToken: safeEncrypt(params.accessToken),
@@ -66,7 +59,7 @@ export async function updateMpTokens(params: {
 }
 
 export async function disconnectMpConnection(appUserId: string) {
-  const client = getConvexClient()
+  const client = await getConvexHttpClient({ requireAuth: true })
   return client.mutation(api.mercadopago.disconnectConnection, { appUserId })
 }
 

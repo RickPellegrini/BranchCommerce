@@ -1,20 +1,9 @@
-import { ConvexHttpClient } from "convex/browser"
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { requireMlConnection } from "@/lib/mercadolivre/server"
-import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { fetchAllUserItemIds, fetchItemDetailsBatched } from "@/lib/mercadolivre/batch-fetch"
-
-type MlItem = {
-  id: string
-  title: string
-  price: number
-  available_quantity: number
-  seller_custom_field?: string
-  secure_thumbnail?: string
-  thumbnail?: string
-  shipping?: { logistic_type?: string }
-}
+import { mapMlItemToStockSyncListing, type MlStockSyncItem } from "@/lib/mercadolivre/stock-sync"
 
 const KNOWN_COSTS: Array<{ mlItemId: string; unitCost: number }> = [
   { mlItemId: "MLB15792371", unitCost: 131.0 },
@@ -31,10 +20,7 @@ const KNOWN_COSTS: Array<{ mlItemId: string; unitCost: number }> = [
 export async function POST() {
   try {
     const userId = await requireAuthenticatedAppUserId()
-    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-    if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-
-    const client = new ConvexHttpClient(convexUrl)
+    const client = await getConvexHttpClient({ requireAuth: true })
 
     const resetResult = await client.mutation(api.stock.resetStockToReality, {
       userId,
@@ -47,20 +33,15 @@ export async function POST() {
       const { connection } = await requireMlConnection()
       const allIds = await fetchAllUserItemIds(connection.accessToken, connection.mlUserId)
 
-      const rawDetails = await fetchItemDetailsBatched<MlItem>(allIds, connection.accessToken)
-      const items = rawDetails.map((r) => r.body).filter((b): b is MlItem => Boolean(b))
+      const rawDetails = await fetchItemDetailsBatched<MlStockSyncItem>(
+        allIds,
+        connection.accessToken,
+      )
+      const items = rawDetails.map((r) => r.body).filter((b): b is MlStockSyncItem => Boolean(b))
 
       console.log(`[reset] ML sync: ${items.length} items encontrados`)
 
-      const mappedItems = items.map((item) => ({
-        mlItemId: normalizeMercadoLibreItemId(item.id),
-        title: item.title,
-        sku: item.seller_custom_field ?? undefined,
-        imageUrl: item.secure_thumbnail ?? item.thumbnail ?? undefined,
-        availableQuantity: item.available_quantity,
-        price: item.price,
-        logisticType: item.shipping?.logistic_type ?? undefined,
-      }))
+      const mappedItems = items.map(mapMlItemToStockSyncListing)
 
       syncResult = await client.mutation(api.stock.reconcileWithMlData, {
         userId,

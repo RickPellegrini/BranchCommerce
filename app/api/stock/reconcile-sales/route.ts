@@ -1,6 +1,5 @@
-import { ConvexHttpClient } from "convex/browser"
-
 import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { fetchMlApi } from "@/lib/mercadolivre/storage"
@@ -70,10 +69,7 @@ export async function POST(request: Request) {
         }) ?? [],
     }))
 
-    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL
-    if (!convexUrl) throw new Error("NEXT_PUBLIC_CONVEX_URL nao definido.")
-
-    const client = new ConvexHttpClient(convexUrl)
+    const client = await getConvexHttpClient({ requireAuth: true })
     const result = await client.mutation(api.stock.reconcileSalesFromMercadoLivre, {
       userId,
       orders,

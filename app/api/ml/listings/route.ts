@@ -3,6 +3,7 @@ import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { requireMlConnection } from "@/lib/mercadolivre/server"
 import { searchUserItemsIncludingPaused } from "@/lib/mercadolivre/user-items-search"
 import { fetchItemDetailsBatched } from "@/lib/mercadolivre/batch-fetch"
+import { getMlStockSku } from "@/lib/mercadolivre/stock-sync"
 
 type MlListingDetail = {
   id: string
@@ -19,6 +20,8 @@ type MlListingDetail = {
   thumbnail?: string
   secure_thumbnail?: string
   shipping?: { logistic_type?: string }
+  attributes?: Array<{ id?: string | null; value_name?: string | null }>
+  variations?: Array<{ seller_custom_field?: string | null }>
 }
 
 export async function GET(request: Request) {
@@ -50,7 +53,7 @@ export async function GET(request: Request) {
         ...item,
         id: normalizeMercadoLibreItemId(item.id),
         thumbnail: item.secure_thumbnail ?? item.thumbnail,
-        sku: item.seller_custom_field ?? undefined,
+        sku: getMlStockSku(item),
         catalogProductId: item.catalog_product_id ?? null,
         catalogListing: item.catalog_listing === undefined ? null : Boolean(item.catalog_listing),
         logisticType: item.shipping?.logistic_type ?? null,

@@ -1,15 +1,35 @@
 import { v } from "convex/values"
 
 import { mutation, query } from "./_generated/server"
+import type { Id } from "./_generated/dataModel"
+import type { MutationCtx, QueryCtx } from "./_generated/server"
+import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } from "./tenant"
+
+type IntegrationCtx = QueryCtx | MutationCtx
+type IntegrationScope = {
+  appUserId: string
+  organizationId: Id<"organizations">
+}
+
+async function resolveIntegrationScope(
+  ctx: IntegrationCtx,
+  permission?: OrganizationPermission,
+): Promise<IntegrationScope> {
+  const activeOrg = permission
+    ? await requireOrgPermission(ctx, permission)
+    : await requireActiveOrg(ctx)
+  return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+}
 
 export const getConnectionByAppUser = query({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx)
     return ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
   },
 })
@@ -28,7 +48,7 @@ export const getConnectionByMpUser = query({
 
 export const upsertConnection = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     mpUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -40,10 +60,13 @@ export const upsertConnection = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const now = Date.now()
     const existing = await ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (existing) {
@@ -63,7 +86,9 @@ export const upsertConnection = mutation({
     }
 
     return ctx.db.insert("mercadoPagoAccounts", {
-      appUserId: args.appUserId,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
+      connectedByUserId: scope.appUserId,
       mpUserId: args.mpUserId,
       accessToken: args.accessToken,
       refreshToken: args.refreshToken,
@@ -81,7 +106,7 @@ export const upsertConnection = mutation({
 
 export const updateTokens = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     accessToken: v.string(),
     refreshToken: v.string(),
     tokenType: v.optional(v.string()),
@@ -90,9 +115,12 @@ export const updateTokens = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx)
     const existing = await ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (!existing) {
@@ -112,13 +140,14 @@ export const updateTokens = mutation({
 })
 
 export const disconnectConnection = mutation({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const existing = await ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (!existing) {
@@ -156,18 +185,23 @@ function affectsAvailableBalance(movement: { description: string; rawJson: strin
 
 export const getLedger = query({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "reports:view")
     const anchor = await ctx.db
       .query("mpBalanceAnchors")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     const movements = await ctx.db
       .query("mpAccountMovements")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     const anchorTime = dateToTime(anchor?.anchoredAt)
@@ -187,7 +221,9 @@ export const getLedger = query({
 
     const lastSync = await ctx.db
       .query("mpReportSyncRuns")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     return {
@@ -208,17 +244,20 @@ export const getLedger = query({
 
 export const setBalanceAnchor = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     balance: v.number(),
     currencyId: v.string(),
     anchoredAt: v.string(),
     note: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "finance:manage")
     const now = Date.now()
     const existing = await ctx.db
       .query("mpBalanceAnchors")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .first()
 
     if (existing) {
@@ -233,7 +272,8 @@ export const setBalanceAnchor = mutation({
     }
 
     return ctx.db.insert("mpBalanceAnchors", {
-      appUserId: args.appUserId,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
       balance: args.balance,
       currencyId: args.currencyId,
       anchoredAt: args.anchoredAt,
@@ -246,7 +286,7 @@ export const setBalanceAnchor = mutation({
 
 export const upsertReportMovements = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     mpUserId: v.string(),
     fileName: v.string(),
     movements: v.array(
@@ -264,6 +304,7 @@ export const upsertReportMovements = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const now = Date.now()
     let imported = 0
     let skipped = 0
@@ -271,8 +312,10 @@ export const upsertReportMovements = mutation({
     for (const movement of args.movements) {
       const existing = await ctx.db
         .query("mpAccountMovements")
-        .withIndex("by_app_user_key", (queryBuilder) =>
-          queryBuilder.eq("appUserId", args.appUserId).eq("movementKey", movement.movementKey),
+        .withIndex("by_organization_key", (queryBuilder) =>
+          queryBuilder
+            .eq("organizationId", scope.organizationId)
+            .eq("movementKey", movement.movementKey),
         )
         .first()
 
@@ -296,7 +339,8 @@ export const upsertReportMovements = mutation({
 
       imported += 1
       await ctx.db.insert("mpAccountMovements", {
-        appUserId: args.appUserId,
+        appUserId: scope.appUserId,
+        organizationId: scope.organizationId,
         mpUserId: args.mpUserId,
         movementKey: movement.movementKey,
         sourceId: movement.sourceId,
@@ -314,7 +358,8 @@ export const upsertReportMovements = mutation({
     }
 
     await ctx.db.insert("mpReportSyncRuns", {
-      appUserId: args.appUserId,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
       status: "success",
       fileName: args.fileName,
       imported,
@@ -328,7 +373,7 @@ export const upsertReportMovements = mutation({
 
 export const addReportSyncRun = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     status: v.union(v.literal("success"), v.literal("pending"), v.literal("failed")),
     taskId: v.optional(v.string()),
     fileName: v.optional(v.string()),
@@ -337,21 +382,25 @@ export const addReportSyncRun = mutation({
     message: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     return ctx.db.insert("mpReportSyncRuns", {
       ...args,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
       createdAt: Date.now(),
     })
   },
 })
 
 export const getLatestPendingReportSyncRun = query({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx)
     const runs = await ctx.db
       .query("mpReportSyncRuns")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     return (
@@ -363,13 +412,16 @@ export const getLatestPendingReportSyncRun = query({
 
 export const getSuccessfulReportSyncRunByFile = query({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     fileName: v.string(),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx)
     const runs = await ctx.db
       .query("mpReportSyncRuns")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
 
     return (
@@ -382,7 +434,7 @@ export const getSuccessfulReportSyncRunByFile = query({
 
 export const updateReportSyncRunByTask = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     taskId: v.string(),
     status: v.union(v.literal("success"), v.literal("pending"), v.literal("failed")),
     fileName: v.optional(v.string()),
@@ -391,9 +443,12 @@ export const updateReportSyncRunByTask = mutation({
     message: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const runs = await ctx.db
       .query("mpReportSyncRuns")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
     const run = runs
       .filter((item) => item.taskId === args.taskId)
@@ -428,20 +483,21 @@ const syncStatusValidator = v.union(
 )
 
 export const getSyncStatuses = query({
-  args: {
-    appUserId: v.string(),
-  },
-  handler: async (ctx, args) => {
+  args: { appUserId: v.optional(v.string()) },
+  handler: async (ctx) => {
+    const scope = await resolveIntegrationScope(ctx)
     return ctx.db
       .query("externalSyncStatus")
-      .withIndex("by_app_user", (queryBuilder) => queryBuilder.eq("appUserId", args.appUserId))
+      .withIndex("by_organization", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId),
+      )
       .collect()
   },
 })
 
 export const upsertSyncStatus = mutation({
   args: {
-    appUserId: v.string(),
+    appUserId: v.optional(v.string()),
     provider: syncProviderValidator,
     status: syncStatusValidator,
     lastStartedAt: v.optional(v.number()),
@@ -451,11 +507,12 @@ export const upsertSyncStatus = mutation({
     statsJson: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const scope = await resolveIntegrationScope(ctx)
     const now = Date.now()
     const existing = await ctx.db
       .query("externalSyncStatus")
-      .withIndex("by_app_user_provider", (queryBuilder) =>
-        queryBuilder.eq("appUserId", args.appUserId).eq("provider", args.provider),
+      .withIndex("by_organization_provider", (queryBuilder) =>
+        queryBuilder.eq("organizationId", scope.organizationId).eq("provider", args.provider),
       )
       .first()
 
@@ -475,7 +532,8 @@ export const upsertSyncStatus = mutation({
     }
 
     return ctx.db.insert("externalSyncStatus", {
-      appUserId: args.appUserId,
+      appUserId: scope.appUserId,
+      organizationId: scope.organizationId,
       provider: args.provider,
       ...patch,
     })

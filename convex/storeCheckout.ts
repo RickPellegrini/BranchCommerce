@@ -2,6 +2,7 @@ import { v } from "convex/values"
 
 import type { Doc, Id } from "./_generated/dataModel"
 import { mutation, type MutationCtx } from "./_generated/server"
+import { requireBranchOrganizationId } from "./branchOrganization"
 
 const RESERVATION_TTL_MS = 1000 * 60 * 20
 
@@ -31,9 +32,12 @@ function requireStoreServerKey(serverKey: string) {
 }
 
 async function findCartByHash(ctx: MutationCtx, cartTokenHash: string) {
+  const branchOrganizationId = requireBranchOrganizationId()
   const carts = await ctx.db
     .query("storeCarts")
-    .withIndex("by_token", (q) => q.eq("cartTokenHash", cartTokenHash))
+    .withIndex("by_organization_token", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("cartTokenHash", cartTokenHash),
+    )
     .take(10)
 
   const now = Date.now()
@@ -120,26 +124,37 @@ async function calculateShipping(ctx: MutationCtx, args: { state: string; subtot
 
 async function upsertCustomer(
   ctx: MutationCtx,
-  args: { clerkUserId?: string; email: string; name: string; phone?: string },
+  args: {
+    organizationId: Id<"organizations">
+    clerkUserId?: string
+    email: string
+    name: string
+    phone?: string
+  },
 ) {
   const email = args.email.trim().toLowerCase()
   const now = Date.now()
   const byClerk = args.clerkUserId
     ? await ctx.db
         .query("storeCustomers")
-        .withIndex("by_clerk_user", (q) => q.eq("clerkUserId", args.clerkUserId))
+        .withIndex("by_organization_clerk_user", (q) =>
+          q.eq("organizationId", args.organizationId).eq("clerkUserId", args.clerkUserId),
+        )
         .first()
     : null
   const existing =
     byClerk ??
     (await ctx.db
       .query("storeCustomers")
-      .withIndex("by_email", (q) => q.eq("email", email))
+      .withIndex("by_organization_email", (q) =>
+        q.eq("organizationId", args.organizationId).eq("email", email),
+      )
       .first())
 
   if (existing) {
     await ctx.db.patch(existing._id, {
       clerkUserId: args.clerkUserId ?? existing.clerkUserId,
+      organizationId: args.organizationId,
       email,
       name: args.name.trim(),
       phone: args.phone?.trim() || existing.phone,
@@ -149,6 +164,7 @@ async function upsertCustomer(
   }
 
   return await ctx.db.insert("storeCustomers", {
+    organizationId: args.organizationId,
     clerkUserId: args.clerkUserId,
     email,
     name: args.name.trim(),
@@ -158,10 +174,14 @@ async function upsertCustomer(
   })
 }
 
-async function ensureIncomeCategory(ctx: MutationCtx, userId: string) {
+async function ensureIncomeCategoryForOrganization(
+  ctx: MutationCtx,
+  organizationId: Id<"organizations">,
+  fallbackUserId: string,
+) {
   const categories = await ctx.db
     .query("categories")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
     .take(100)
   const existing = categories.find(
     (category) =>
@@ -171,7 +191,9 @@ async function ensureIncomeCategory(ctx: MutationCtx, userId: string) {
 
   const now = Date.now()
   return await ctx.db.insert("categories", {
-    userId,
+    userId: fallbackUserId,
+    organizationId,
+    createdByUserId: fallbackUserId,
     name: "Vendas loja propria",
     kind: "income",
     createdAt: now,
@@ -221,6 +243,7 @@ export const createPendingOrder = mutation({
     }),
   },
   handler: async (ctx, args) => {
+    const branchOrganizationId = requireBranchOrganizationId()
     if (!args.customer.email.includes("@")) throw new Error("Email invalido.")
     if (!args.customer.name.trim()) throw new Error("Nome obrigatorio.")
 
@@ -256,12 +279,14 @@ export const createPendingOrder = mutation({
     const discountTotal = 0
     const grandTotal = subtotal + shipping.price - discountTotal
     const customerId = await upsertCustomer(ctx, {
+      organizationId: branchOrganizationId,
       clerkUserId: args.clerkUserId,
       email: args.customer.email,
       name: args.customer.name,
       phone: args.customer.phone,
     })
     const shippingAddressId = await ctx.db.insert("storeAddresses", {
+      organizationId: branchOrganizationId,
       customerId,
       name: args.shippingAddress.name.trim() || args.customer.name.trim(),
       phone: args.shippingAddress.phone?.trim() || args.customer.phone?.trim() || undefined,
@@ -276,6 +301,7 @@ export const createPendingOrder = mutation({
 
     const orderNumber = `BC-${now.toString(36).toUpperCase()}-${String(cart._id).slice(-6).toUpperCase()}`
     const orderId = await ctx.db.insert("storeOrders", {
+      organizationId: branchOrganizationId,
       orderNumber,
       cartId: cart._id,
       customerId,
@@ -298,6 +324,7 @@ export const createPendingOrder = mutation({
     for (const row of items) {
       const total = row.item.quantity * row.product.price
       const orderItemId = await ctx.db.insert("storeOrderItems", {
+        organizationId: branchOrganizationId,
         orderId,
         storeProductId: row.product._id,
         stockProductId: row.stock._id,
@@ -308,6 +335,7 @@ export const createPendingOrder = mutation({
         total,
       })
       await ctx.db.insert("storeInventoryReservations", {
+        organizationId: branchOrganizationId,
         orderId,
         cartId: cart._id,
         stockProductId: row.stock._id,
@@ -389,6 +417,7 @@ export const applyMercadoPagoPayment = mutation({
     const now = Date.now()
     if (existingAttempt) {
       await ctx.db.patch(existingAttempt._id, {
+        organizationId: order.organizationId,
         status: args.status,
         amount: args.amount,
         rawStatus: args.rawStatus,
@@ -396,6 +425,7 @@ export const applyMercadoPagoPayment = mutation({
       })
     } else {
       await ctx.db.insert("storePaymentAttempts", {
+        organizationId: order.organizationId,
         orderId: order._id,
         provider: "mercado_pago",
         providerPreferenceId: args.mpPreferenceId ?? order.mpPreferenceId,
@@ -453,6 +483,7 @@ export const applyMercadoPagoPayment = mutation({
     }
 
     const userIds = new Set<string>()
+    const orderOrganizationId = order.organizationId
     for (const item of orderItems) {
       const stock = await ctx.db.get(item.stockProductId)
       if (!stock) continue
@@ -463,6 +494,8 @@ export const applyMercadoPagoPayment = mutation({
       })
       await ctx.db.insert("stockMovements", {
         userId: stock.userId,
+        organizationId: orderOrganizationId,
+        createdByUserId: stock.userId,
         productId: stock._id,
         type: "sale",
         quantity: item.quantity,
@@ -478,12 +511,16 @@ export const applyMercadoPagoPayment = mutation({
 
     const firstUserId = [...userIds][0]
     if (firstUserId) {
-      const categoryId = await ensureIncomeCategory(ctx, firstUserId)
+      const categoryId = await ensureIncomeCategoryForOrganization(
+        ctx,
+        orderOrganizationId,
+        firstUserId,
+      )
       const existingTransaction = await ctx.db
         .query("transactions")
-        .withIndex("by_user_external_order_item", (q) =>
+        .withIndex("by_organization_external_order_item", (q) =>
           q
-            .eq("userId", firstUserId)
+            .eq("organizationId", orderOrganizationId)
             .eq("externalOrderId", order.orderNumber)
             .eq("externalItemId", "order"),
         )
@@ -491,6 +528,8 @@ export const applyMercadoPagoPayment = mutation({
       if (!existingTransaction) {
         await ctx.db.insert("transactions", {
           userId: firstUserId,
+          organizationId: orderOrganizationId,
+          createdByUserId: firstUserId,
           kind: "income",
           amount: order.grandTotal,
           date: new Date(now).toISOString().slice(0, 10),

@@ -9,6 +9,7 @@ import {
   BarChart3,
   Bell,
   Briefcase,
+  Building2,
   CalendarDays,
   CheckCircle2,
   ClipboardList,
@@ -50,6 +51,7 @@ import {
   ShieldCheck,
   Trophy,
   TrendingDown,
+  Users,
   Wallet,
   Wifi as WifiIcon,
   Wrench,
@@ -170,6 +172,7 @@ type FinanceSourceFilter = "all" | "mercado_livre" | "mercado_pago" | "manual"
 type FinanceTypeFilter = "all" | "income" | "expense"
 type FinanceInsightKey = "profit" | "revenue" | "costs" | "sales" | "margin" | "ticket"
 type HistorySummaryFilter = "entries" | "fixed" | "operational" | "recurring"
+type CommitmentStatusFilter = "due" | "paid" | "overdue" | "all"
 type HistorySortKey =
   | "date"
   | "description"
@@ -1809,6 +1812,8 @@ export function FinancialDashboard({
   )
   const [financeSourceFilter, setFinanceSourceFilter] = useState<FinanceSourceFilter>("all")
   const [financeTypeFilter, setFinanceTypeFilter] = useState<FinanceTypeFilter>("all")
+  const [commitmentStatusFilter, setCommitmentStatusFilter] =
+    useState<CommitmentStatusFilter>("due")
   const [expandedReportMonth, setExpandedReportMonth] = useState<string | null>(null)
   const [financeAbcMetric, setFinanceAbcMetric] = useState<"revenue" | "quantity" | "profit">(
     "revenue",
@@ -2144,10 +2149,29 @@ export function FinancialDashboard({
                       updated?: number
                       linkedManual?: number
                       totalMlItems?: number
+                      audit?: {
+                        unmatchedListings?: number
+                        fullDivergences?: number
+                        listingsWithoutSku?: number
+                        duplicateSkuGroups?: number
+                      }
                     }
                   | undefined
                 if (stockResult?.totalMlItems != null) {
-                  return `Estoque ML: ${stockResult.created ?? 0} novo(s), ${stockResult.updated ?? 0} atualizado(s), ${stockResult.linkedManual ?? 0} vinculado(s) de ${stockResult.totalMlItems} anuncio(s).`
+                  const audit = stockResult.audit
+                  const alerts =
+                    audit &&
+                    [
+                      audit.unmatchedListings ? `${audit.unmatchedListings} sem vinculo` : null,
+                      audit.fullDivergences ? `${audit.fullDivergences} Full divergente(s)` : null,
+                      audit.listingsWithoutSku ? `${audit.listingsWithoutSku} sem SKU` : null,
+                      audit.duplicateSkuGroups
+                        ? `${audit.duplicateSkuGroups} SKU(s) duplicado(s)`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")
+                  return `Estoque ML: ${stockResult.created ?? 0} novo(s), ${stockResult.updated ?? 0} atualizado(s), ${stockResult.linkedManual ?? 0} vinculado(s) de ${stockResult.totalMlItems} anuncio(s).${alerts ? ` Auditoria: ${alerts}.` : " Auditoria sem alertas."}`
                 }
                 return "Sincronizacao geral concluida."
               })(),
@@ -2288,9 +2312,18 @@ export function FinancialDashboard({
 
   const mpFutureFees = useMemo(() => mpFutureGross - mpFutureNet, [mpFutureGross, mpFutureNet])
 
-  const financeData = useQuery(api.finance.getDashboardData, userId ? { userId } : "skip")
+  const activeOrganization = useQuery(api.organizations.getCurrent, userId ? {} : "skip")
+  const canLoadTenantData = Boolean(userId && activeOrganization)
 
-  const stockData = useQuery(api.stock.getDashboardData, userId ? { userId } : "skip")
+  const financeData = useQuery(
+    api.finance.getDashboardData,
+    canLoadTenantData ? { userId: userId! } : "skip",
+  )
+
+  const stockData = useQuery(
+    api.stock.getDashboardData,
+    canLoadTenantData ? { userId: userId! } : "skip",
+  )
 
   const ensureEcommerceSetup = useMutation(api.finance.ensureEcommerceSetup)
   const addCategory = useMutation(api.finance.addCategory)
@@ -3556,10 +3589,11 @@ export function FinancialDashboard({
       dueDate: string
       source: string
       overdue: boolean
+      paid: boolean
     }> = []
 
     for (const bill of bills) {
-      if (bill.kind !== "payable" || bill.status === "paid") continue
+      if (bill.kind !== "payable") continue
       if (bill.dueDate > limitIso) continue
       rows.push({
         id: `bill-${bill.id}`,
@@ -3568,6 +3602,7 @@ export function FinancialDashboard({
         dueDate: bill.dueDate,
         source: "Conta",
         overdue: bill.dueDate < today || bill.status === "overdue",
+        paid: bill.status === "paid",
       })
     }
 
@@ -3596,20 +3631,29 @@ export function FinancialDashboard({
               ? transaction.paymentMethod.toUpperCase()
               : "Pendente",
         overdue: dueDate < today,
+        paid: false,
       })
     }
 
-    const items = rows.sort((a, b) => {
+    const sortedRows = rows.sort((a, b) => {
       if (a.overdue !== b.overdue) return a.overdue ? -1 : 1
       return a.dueDate.localeCompare(b.dueDate)
+    })
+    const items = sortedRows.filter((item) => {
+      if (commitmentStatusFilter === "all") return true
+      if (commitmentStatusFilter === "paid") return item.paid
+      if (commitmentStatusFilter === "overdue") return !item.paid && item.overdue
+      return !item.paid && !item.overdue
     })
 
     return {
       items,
       total: items.reduce((sum, item) => sum + item.amount, 0),
-      overdueCount: items.filter((item) => item.overdue).length,
+      overdueCount: sortedRows.filter((item) => !item.paid && item.overdue).length,
+      paidCount: sortedRows.filter((item) => item.paid).length,
+      dueCount: sortedRows.filter((item) => !item.paid && !item.overdue).length,
     }
-  }, [bills, transactions])
+  }, [bills, commitmentStatusFilter, transactions])
   const partnerDistributionPreview = useMemo(() => {
     const distributableBase = Math.max(0, homeNetProfit)
     const reinvestment = distributableBase * 0.7
@@ -5926,6 +5970,56 @@ export function FinancialDashboard({
     )
   }
 
+  if (userId && activeOrganization === undefined) {
+    return (
+      <main className="mx-auto flex min-h-screen w-full max-w-7xl items-center justify-center p-6">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle>Carregando organizacao</CardTitle>
+            <CardDescription>
+              Validando seu acesso antes de carregar financeiro e estoque.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </main>
+    )
+  }
+
+  if (userId && activeOrganization === null) {
+    return (
+      <main className="mx-auto flex min-h-screen w-full max-w-7xl items-center justify-center p-6">
+        <Card className="w-full max-w-lg">
+          <CardHeader className="space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex size-12 items-center justify-center rounded-full bg-amber-500/15 text-amber-700">
+                <Building2 className="size-6" />
+              </div>
+              <UserButton />
+            </div>
+            <div>
+              <CardTitle>Acesso a organizacao pendente</CardTitle>
+              <CardDescription>
+                Sua conta entrou corretamente, mas ainda nao encontramos uma organizacao ativa para
+                este usuario. Use o menu do Clerk acima para sair ou troque para o e-mail correto.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <Button asChild>
+              <Link href="/sign-in?switch_account=1">Trocar conta</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link href="/organizacoes">Ir para organizacoes</Link>
+            </Button>
+            <Button variant="outline" onClick={() => window.location.reload()}>
+              Tentar novamente
+            </Button>
+          </CardContent>
+        </Card>
+      </main>
+    )
+  }
+
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-[1500px] gap-4 p-2 sm:p-4 md:p-6">
       <aside className="hidden w-72 shrink-0 flex-col gap-2 rounded-none border bg-card p-4 lg:flex">
@@ -6035,6 +6129,18 @@ export function FinancialDashboard({
           <Link href="/conta">
             <ShieldCheck className="size-4" />
             Conta e privacidade
+          </Link>
+        </Button>
+        <Button asChild variant="ghost" size="sm" className="justify-start">
+          <Link href="/organizacoes">
+            <Users className="size-4" />
+            Organizações
+          </Link>
+        </Button>
+        <Button asChild variant="ghost" size="sm" className="justify-start">
+          <Link href="/admin/organizacoes">
+            <Building2 className="size-4" />
+            Admin Branch
           </Link>
         </Button>
         {activeModule === "finance" && (
@@ -6200,6 +6306,11 @@ export function FinancialDashboard({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              <Button asChild variant="ghost" size="icon-sm">
+                <Link href="/organizacoes" aria-label="Organizações">
+                  <Users className="size-4" />
+                </Link>
+              </Button>
               <Button asChild variant="ghost" size="icon-sm">
                 <Link href="/conta" aria-label="Conta e privacidade">
                   <ShieldCheck className="size-4" />
@@ -6501,9 +6612,28 @@ export function FinancialDashboard({
                   </Button>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ["due", `A vencer (${upcomingCommitments.dueCount})`],
+                      ["overdue", `Vencidos (${upcomingCommitments.overdueCount})`],
+                      ["paid", `Pagos (${upcomingCommitments.paidCount})`],
+                      ["all", "Todos"],
+                    ].map(([value, label]) => (
+                      <Button
+                        key={value}
+                        type="button"
+                        size="sm"
+                        variant={commitmentStatusFilter === value ? "secondary" : "outline"}
+                        className="h-7 rounded-none px-2.5 text-[11px]"
+                        onClick={() => setCommitmentStatusFilter(value as CommitmentStatusFilter)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
                   {upcomingCommitments.items.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
-                      Nenhum compromisso pendente nos proximos 30 dias.
+                      Nenhum compromisso encontrado para este filtro nos proximos 30 dias.
                     </p>
                   ) : (
                     upcomingCommitments.items.slice(0, 5).map((item) => (
@@ -6512,6 +6642,7 @@ export function FinancialDashboard({
                           <p className="truncate font-medium">{item.title}</p>
                           <p className="text-xs text-muted-foreground">
                             {formatDate(item.dueDate)} · {item.source}
+                            {item.paid ? " · pago" : ""}
                             {item.overdue ? " · atrasado" : ""}
                           </p>
                         </div>

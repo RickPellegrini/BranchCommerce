@@ -1,6 +1,7 @@
 import { v } from "convex/values"
 
 import { mutation, query } from "./_generated/server"
+import { requireActiveOrg, requireOrgPermission } from "./tenant"
 
 const resolvedInputTypeValidator = v.union(v.literal("catalog_product"), v.literal("item"))
 const primaryItemSourceValidator = v.union(
@@ -16,7 +17,7 @@ const analysisStatusValidator = v.union(
 
 export const addSnapshot = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     receivedId: v.string(),
     itemId: v.string(),
     title: v.string(),
@@ -36,12 +37,15 @@ export const addSnapshot = mutation({
     dataSourcesJson: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    if (!args.userId.trim()) throw new Error("Usuario nao autenticado.")
+    const activeOrg = await requireOrgPermission(ctx, "reports:view")
     if (!args.receivedId.trim()) throw new Error("ID analisado invalido.")
     if (!args.itemId.trim()) throw new Error("Item analisado invalido.")
 
     return await ctx.db.insert("productAnalysisSnapshots", {
       ...args,
+      userId: activeOrg.authUserId,
+      organizationId: activeOrg.organizationId,
+      createdByUserId: activeOrg.authUserId,
       catalogProductId: args.catalogProductId?.trim() || undefined,
       buyBoxWinnerItemId: args.buyBoxWinnerItemId?.trim() || undefined,
       dataSourcesJson: args.dataSourcesJson?.trim() || undefined,
@@ -52,15 +56,17 @@ export const addSnapshot = mutation({
 
 export const listRecentSnapshots = query({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    if (!args.userId.trim()) return []
+    const activeOrg = await requireActiveOrg(ctx)
     const limit = Math.min(Math.max(args.limit ?? 20, 1), 100)
     const rows = await ctx.db
       .query("productAnalysisSnapshots")
-      .withIndex("by_user_created_at", (q) => q.eq("userId", args.userId))
+      .withIndex("by_organization_created_at", (q) =>
+        q.eq("organizationId", activeOrg.organizationId),
+      )
       .order("desc")
       .take(limit)
     return rows

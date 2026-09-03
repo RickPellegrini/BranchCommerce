@@ -1,6 +1,6 @@
 import { FinancialDashboard, type ModuleKey } from "@/components/finance/financial-dashboard"
 import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
-import { requireAdminAppUserOrRedirect } from "@/lib/auth/server"
+import { requireAuthenticatedAppUserIdOrRedirect } from "@/lib/auth/server"
 
 export async function AuthenticatedModulePage({
   module,
@@ -9,7 +9,7 @@ export async function AuthenticatedModulePage({
   module: ModuleKey
   administrativeCategory?: AdminDocumentCategory
 }) {
-  await requireAdminAppUserOrRedirect()
+  await requireAuthenticatedAppUserIdOrRedirect()
   return (
     <FinancialDashboard initialModule={module} administrativeCategory={administrativeCategory} />
   )

@@ -18,6 +18,7 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "coverage/**",
+    "coverage-jest/**",
     "mobile/android/**",
     "mobile/ios/**",
     "mobile/node_modules/**",

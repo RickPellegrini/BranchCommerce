@@ -1,5 +1,3 @@
-import { v } from "convex/values"
-
 import { internal } from "./_generated/api"
 import { action, internalAction } from "./_generated/server"
 import type { ActionCtx } from "./_generated/server"
@@ -77,19 +75,22 @@ export const runTick = internalAction({
 })
 
 /**
- * Teste: mesmo trabalho do cron, em pedido. Exige `userId` e pelo menos um produto activo.
+ * Teste: mesmo trabalho do cron, em pedido. Exige sessão autenticada e uma organização ativa.
  */
 export const runMonitorNow = action({
-  args: { userId: v.string() },
+  args: {},
   handler: async (
     ctx,
-    { userId },
   ): Promise<{ ok: true; produtos: number; checked: number; failed: number }> => {
-    if (!userId.trim()) {
-      throw new Error("Sessao invalida.")
-    }
+    const identity = await ctx.auth.getUserIdentity()
+    if (!identity) throw new Error("Sessao invalida.")
+    const activeOrg = await ctx.runQuery(internal.organizations.getActiveOrganizationForAuthUser, {
+      authUserId: identity.tokenIdentifier,
+    })
+    if (!activeOrg) throw new Error("Usuario sem acesso a organizacao.")
+
     const rows: ListWithStateRow[] = await ctx.runQuery(internal.products.listWithStateInternal, {
-      userId,
+      organizationId: activeOrg.organization._id,
     })
     if (rows.length === 0) {
       throw new Error("Adicione ao menos um SKU activo no BranchNotify antes de testar.")
