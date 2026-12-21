@@ -1,12 +1,14 @@
 "use client"
 import { useUser } from "@clerk/nextjs"
 import { useConvex, useMutation, useQuery } from "convex/react"
-import { FileText, Upload } from "lucide-react"
+import Link from "next/link"
+import { FileText, Upload, Folder, ChevronRight, ArrowLeft } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import {
   ADMIN_DOCUMENT_CATEGORIES,
+  adminDocumentCategoryToSlug,
   ADMIN_DOCUMENT_ACCEPT_ATTR,
   MAX_ADMIN_DOCUMENT_BYTES,
   isAcceptedAdminDocument,
@@ -34,7 +36,7 @@ export function WorkspaceDocuments({
     register = useMutation(api.administrativeDocuments.registerDocument),
     update = useMutation(api.administrativeDocuments.updateDocumentMetadata),
     archive = useMutation(api.administrativeDocuments.archiveDocument)
-  const [filter, setFilter] = useState(initialCategory ?? "all"),
+  const [filter, setFilter] = useState<AdminDocumentCategory | "all">(initialCategory ?? "all"),
     [search, setSearch] = useState(""),
     [editing, setEditing] = useState<AdministrativeDocument | null>(null),
     [show, setShow] = useState(false),
@@ -65,7 +67,7 @@ export function WorkspaceDocuments({
     setEditing(d ?? null)
     setTitle(d?.title ?? "")
     setDescription(d?.description ?? "")
-    setCategory(d?.category ?? "Contratos")
+    setCategory(d?.category ?? (filter === "all" ? "Contratos" : filter))
     setTags(d?.tags?.join(", ") ?? "")
   }
   async function save(e: FormEvent) {
@@ -144,14 +146,58 @@ export function WorkspaceDocuments({
   return (
     <div className="bc-stack">
       <PageHeader
-        title="Administrativo"
-        description="Documentos privados da sua empresa."
+        title={initialCategory ?? "Administrativo"}
+        description={
+          initialCategory
+            ? "Documentos desta pasta."
+            : "Organize os documentos privados da empresa por pasta."
+        }
         action={
           <Button onClick={() => open()}>
             <Upload size={16} /> Enviar documento
           </Button>
         }
       />
+      {initialCategory ? (
+        <Link href="/administrativo" className="bc-button bc-button-outline self-start">
+          <ArrowLeft size={16} /> Todas as pastas
+        </Link>
+      ) : (
+        <Section
+          title="Pastas de documentos"
+          description={
+            docs
+              ? `${docs.length} arquivos · ${formatDocumentFileSize(docs.reduce((sum, d) => sum + d.fileSize, 0))}`
+              : "Consultando arquivos…"
+          }
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {ADMIN_DOCUMENT_CATEGORIES.map((name) => {
+              const files = docs?.filter((d) => d.category === name)
+              return (
+                <Link
+                  key={name}
+                  href={`/administrativo/${adminDocumentCategoryToSlug(name)}`}
+                  className="group flex items-center gap-3 rounded-xl border bg-background p-4 transition-colors hover:border-primary hover:bg-muted/50"
+                >
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                    <Folder size={25} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <strong className="block truncate text-sm">{name}</strong>
+                    <span className="bc-subtle">
+                      {files
+                        ? `${files.length} ${files.length === 1 ? "arquivo" : "arquivos"}`
+                        : "Carregando…"}
+                    </span>
+                  </div>
+                  <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
+                </Link>
+              )
+            })}
+          </div>
+        </Section>
+      )}
       {show && (
         <Section title={editing ? "Editar documento" : "Novo documento"}>
           <form className="bc-stack" onSubmit={save}>
@@ -204,7 +250,7 @@ export function WorkspaceDocuments({
           </form>
         </Section>
       )}
-      <Section title="Arquivos">
+      <Section title={initialCategory ? `Arquivos · ${initialCategory}` : "Todos os arquivos"}>
         <div className="bc-row mb-4">
           <Input
             placeholder="Buscar documentos"
@@ -212,12 +258,18 @@ export function WorkspaceDocuments({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <select aria-label="Categoria" value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="all">Todas as categorias</option>
-            {ADMIN_DOCUMENT_CATEGORIES.map((c) => (
-              <option key={c}>{c}</option>
-            ))}
-          </select>
+          {!initialCategory && (
+            <select
+              aria-label="Categoria"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as AdminDocumentCategory | "all")}
+            >
+              <option value="all">Todas as categorias</option>
+              {ADMIN_DOCUMENT_CATEGORIES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          )}
         </div>
         {!docs ? (
           <p>Carregando documentos…</p>

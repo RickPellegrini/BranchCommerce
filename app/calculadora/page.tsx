@@ -1,5 +1,5 @@
-import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
+import { redirect } from "next/navigation"
 
 export default function CalculadoraPage() {
-  return <AuthenticatedModulePage module="calculator" />
+  redirect("/dashboard")
 }

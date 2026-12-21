@@ -24,7 +24,7 @@ export function WorkspaceSales({
   managers: boolean
 }) {
   const [data, setData] = useState<Sales | null>(null),
-    [error, setError] = useState(false)
+    [error, setError] = useState("")
   useEffect(() => {
     const controller = new AbortController()
     fetch(
@@ -34,12 +34,13 @@ export function WorkspaceSales({
       .then(async (r) => {
         const j = await r.json()
         if (!r.ok || !j.ok || j.data.organizationId !== organizationId)
-          throw Error("Não conectado.")
+          throw Error(j.error ?? "Não foi possível consultar os pedidos.")
         return j.data as Sales
       })
       .then(setData)
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true)
+      .catch((err) => {
+        if (!controller.signal.aborted)
+          setError(err instanceof Error ? err.message : "Não foi possível consultar os pedidos.")
       })
     return () => controller.abort()
   }, [organizationId])
@@ -52,6 +53,7 @@ export function WorkspaceSales({
         <div className="bc-empty">
           <ShoppingBag size={29} />
           <strong>Não foi possível consultar os pedidos.</strong>
+          <p role="alert">{error}</p>
           <p>
             {managers
               ? "Verifique a conta vinculada nas configurações."
@@ -76,6 +78,9 @@ export function WorkspaceSales({
               Abrir pedidos <ArrowUpRight size={16} />
             </Link>
           </div>
+          {data.results.length === 0 && (
+            <p className="bc-subtle">Nenhum pedido retornado pela API da conta conectada.</p>
+          )}
           {data.results.length > 0 && (
             <div className="bc-table-wrap">
               <table className="bc-table">

@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest"
+import { monthRange, summarizeSales } from "./workspace-sales-summary"
+const sale = {
+  id: 1,
+  status: "paid",
+  date_created: "2026-12-01T03:00:00Z",
+  total_amount: 99.99,
+  currency_id: "BRL",
+  order_items: [{ quantity: 2, item: { title: "Produto" } }],
+}
+describe("workspace sales summary", () => {
+  it("uses São Paulo month boundaries, integer cents and the real item quantity", () => {
+    const summary = summarizeSales(
+      "2026-12",
+      [
+        sale,
+        { ...sale, id: 2, total_amount: 29.01 },
+        { ...sale, id: 3, date_created: "2027-01-01T03:00:00Z" },
+      ],
+      true,
+    )
+    expect(summary.gross).toBe(129)
+    expect(summary.paid).toBe(2)
+    expect(summary.units).toBe(4)
+    expect(summary.days[0].amount).toBe(129)
+    expect(summary.average).toBe(64.5)
+    expect(monthRange("2026-12")?.to).toBe("2027-01-01T00:00:00.000-03:00")
+  })
+  it("does not invent totals when pagination is incomplete or duplicate", () => {
+    expect(summarizeSales("2026-12", [sale], false).gross).toBeNull()
+    expect(summarizeSales("2026-12", [sale, sale], true).paid).toBeNull()
+  })
+  it("does not count other currencies or missing amounts as zero", () => {
+    expect(summarizeSales("2026-12", [{ ...sale, currency_id: "USD" }], true).gross).toBeNull()
+    expect(summarizeSales("2026-12", [{ ...sale, total_amount: null }], true).gross).toBeNull()
+  })
+  it("returns zero only when the API returned a complete empty page", () => {
+    expect(summarizeSales("2026-12", [], true).gross).toBe(0)
+    expect(summarizeSales("2026-12", [], false).gross).toBeNull()
+  })
+})

@@ -1,17 +1,7 @@
 "use client"
 import { UserButton } from "@clerk/nextjs"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
-import {
-  Building2,
-  Calculator,
-  Download,
-  Home,
-  Wallet,
-  Briefcase,
-  Store,
-  Settings,
-  Lock,
-} from "lucide-react"
+import { Building2, Download, Home, Wallet, Briefcase, Store, Settings, Lock } from "lucide-react"
 import Link from "next/link"
 import { useState, type ReactNode } from "react"
 import { api } from "@/convex/_generated/api"
@@ -24,7 +14,6 @@ import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { WorkspaceSales } from "./workspace-sales"
 import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
-import { WorkspaceCalculator } from "./workspace-calculator"
 import { Button } from "./primitives"
 import { useTheme } from "next-themes"
 import { SunMoon } from "lucide-react"
@@ -35,7 +24,6 @@ const nav = [
   { key: "administrative", name: "Administrativo", href: "/administrativo", icon: Briefcase },
   { key: "finance", name: "Financeiro", href: "/financeiro", icon: Wallet },
   { key: "mercadolivre", name: "Mercado Livre", href: "/mercado-livre", icon: Store },
-  { key: "calculator", name: "Calculadora", href: "/calculadora", icon: Calculator },
 ] as const
 
 export function Workspace({ module, administrativeCategory }: Props) {
@@ -98,7 +86,7 @@ export function Workspace({ module, administrativeCategory }: Props) {
   else if (module === "administrative")
     content = (
       <WorkspaceDocuments
-        key={organizationId}
+        key={`${organizationId}:${administrativeCategory ?? "all"}`}
         organizationId={organizationId}
         initialCategory={administrativeCategory}
       />
@@ -111,8 +99,6 @@ export function Workspace({ module, administrativeCategory }: Props) {
         managers={managers}
       />
     )
-  else if (module === "calculator")
-    content = <WorkspaceCalculator key={organizationId} organizationId={organizationId} />
   else
     content = (
       <div className="space-y-3">

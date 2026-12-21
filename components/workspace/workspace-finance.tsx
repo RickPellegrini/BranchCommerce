@@ -6,6 +6,7 @@ import type { Id } from "@/convex/_generated/dataModel"
 import { Button } from "./primitives"
 import { Input } from "./primitives"
 import Link from "next/link"
+import { WorkspaceRevenue } from "./workspace-revenue"
 
 export function money(value: number | null | undefined) {
   return value == null
@@ -82,13 +83,14 @@ export function WorkspaceFinance({
             {home ? "Visão geral" : "Financeiro"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Movimentações registradas no período selecionado.
+            Vendas pelo Mercado Livre e movimentações financeiras registradas no período.
           </p>
         </div>
         <label className="grid gap-1 text-xs text-muted-foreground">
           Período
           <Input
             type="month"
+            max={today().slice(0, 7)}
             value={month}
             onChange={(e) => {
               if (e.target.value) setMonth(e.target.value)
@@ -96,14 +98,27 @@ export function WorkspaceFinance({
           />
         </label>
       </div>
+      <WorkspaceRevenue
+        key={`${organizationId}:${month}`}
+        organizationId={organizationId}
+        month={month}
+        home={home}
+      />
+      <div>
+        <h2 className="text-lg font-semibold">Controle de caixa</h2>
+        <p className="text-sm text-muted-foreground">
+          Entradas e despesas registradas no sistema. Não somadas ao faturamento do Mercado Livre
+          para evitar duplicidade.
+        </p>
+      </div>
       {!data ? (
         <p>Carregando movimentações…</p>
       ) : (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
             {[
-              ["Receitas", data.income],
-              ["Despesas", data.expense],
+              ["Entradas registradas", data.income],
+              ["Despesas registradas", data.expense],
               ["Resultado registrado", data.result],
             ].map(([name, value]) => (
               <section key={String(name)} className="rounded-2xl border bg-card p-5">
@@ -127,7 +142,7 @@ export function WorkspaceFinance({
             <div className="mt-5 space-y-4">
               {data.complete &&
                 [
-                  ["Receitas", data.income, "bg-emerald-600"],
+                  ["Entradas", data.income, "bg-emerald-600"],
                   ["Despesas", data.expense, "bg-slate-500"],
                 ].map(([label, value, color]) => {
                   const max = Math.max(data.income ?? 0, data.expense ?? 0)
@@ -149,7 +164,8 @@ export function WorkspaceFinance({
             </div>
             <p className="mt-4 text-xs text-muted-foreground">
               Este resumo utiliza os lançamentos registrados, não representa saldo bancário ou DRE
-              contábil completa.
+              contábil completa. O valor líquido recebido e as tarifas do Mercado Pago não estão
+              incluídos automaticamente.
             </p>
           </div>
           {!home && (
