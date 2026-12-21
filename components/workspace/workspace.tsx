@@ -21,6 +21,7 @@ import type { Id } from "@/convex/_generated/dataModel"
 import type { ModuleKey } from "@/components/layout/authenticated-module-page"
 import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
 import { AdministrativePage } from "@/components/administrativo/administrative-page"
+import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
 import { WorkspaceCalculator } from "./workspace-calculator"
@@ -43,12 +44,7 @@ export function Workspace({ module, administrativeCategory }: Props) {
   const setActive = useMutation(api.organizations.setActive)
   const [error, setError] = useState("")
   const [switching, setSwitching] = useState(false)
-  if (current === undefined || organizations === undefined)
-    return (
-      <main className="grid min-h-screen place-items-center text-muted-foreground">
-        Carregando seu espaço de trabalho…
-      </main>
-    )
+  if (current === undefined || organizations === undefined) return <ConnectionStatus />
   if (!current)
     return (
       <main className="grid min-h-screen place-items-center p-6">

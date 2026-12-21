@@ -8,6 +8,7 @@ import { FormEvent, useState } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Badge } from "@/components/ui/badge"
+import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -163,18 +164,7 @@ export function OrganizationUsersPage() {
     }
   }
 
-  if (current === undefined || organizations === undefined) {
-    return (
-      <main className="mx-auto min-h-screen w-full max-w-6xl space-y-4 px-4 py-6 sm:px-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Carregando organização</CardTitle>
-            <CardDescription>Conferindo seu tenant ativo.</CardDescription>
-          </CardHeader>
-        </Card>
-      </main>
-    )
-  }
+  if (current === undefined || organizations === undefined) return <ConnectionStatus />
 
   if (!current) {
     return (
