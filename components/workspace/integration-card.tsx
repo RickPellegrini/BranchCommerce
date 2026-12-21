@@ -105,7 +105,9 @@ export function IntegrationCard({
         </div>
         <span className={`bc-tag ${data?.verified ? "good" : "warn"}`}>
           {!data
-            ? "Verificando"
+            ? error
+              ? "Falha na verificação"
+              : "Verificando"
             : data.verified
               ? "Conectado"
               : data.connected

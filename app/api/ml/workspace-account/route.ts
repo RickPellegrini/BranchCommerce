@@ -6,12 +6,18 @@ import {
   getValidMlConnection,
   fetchMlApi,
 } from "@/lib/mercadolivre/storage"
+import {
+  classifyIntegrationError,
+  type IntegrationStage,
+} from "@/lib/mercadolivre/integration-diagnostic"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 
 export async function GET(request: Request) {
+  let stage: IntegrationStage = "session"
   try {
     const appUserId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
+    stage = "tenant"
     const current = await client.query(api.organizations.getCurrent, {})
     const organizationId = new URL(request.url).searchParams.get("organizationId")
     if (!current || current.organization._id !== organizationId)
@@ -20,6 +26,7 @@ export async function GET(request: Request) {
     const configured = Boolean(
       process.env.MERCADO_LIVRE_CLIENT_ID && process.env.MERCADO_LIVRE_CLIENT_SECRET && redirectUri,
     )
+    stage = "connection"
     const raw = await getMlConnectionByAppUser(appUserId, current.organization._id)
     if (!raw) return jsonOk({ organizationId, configured, connected: false })
     if (!configured) return jsonOk({ organizationId, configured, connected: true, verified: false })
@@ -42,7 +49,9 @@ export async function GET(request: Request) {
     } catch {
       return jsonOk({ organizationId, configured, connected: true, verified: false })
     }
-  } catch {
-    return jsonError("Não foi possível verificar a integração.", 502)
+  } catch (error) {
+    const diagnostic = classifyIntegrationError(stage, error)
+    console.warn("[ml-workspace-account]", diagnostic.code)
+    return jsonError(diagnostic.message, diagnostic.status, { code: diagnostic.code })
   }
 }

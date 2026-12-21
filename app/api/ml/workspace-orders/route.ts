@@ -2,6 +2,10 @@ import { z } from "zod"
 import type { Id } from "@/convex/_generated/dataModel"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
+import {
+  classifyIntegrationError,
+  type IntegrationStage,
+} from "@/lib/mercadolivre/integration-diagnostic"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 
 const order = z.object({
@@ -22,6 +26,7 @@ const response = z.object({
 })
 
 export async function GET(request: Request) {
+  let stage: IntegrationStage = "session"
   try {
     const userId = await requireAuthenticatedAppUserId()
     const query = new URL(request.url).searchParams
@@ -29,6 +34,7 @@ export async function GET(request: Request) {
     const offset = Number(query.get("offset") ?? "0")
     if (!organizationId || !Number.isSafeInteger(offset) || offset < 0)
       return jsonError("Consulta invalida.", 400)
+    stage = "connection"
     const connection = await getValidMlConnection(userId, organizationId)
     const params = new URLSearchParams({
       seller: connection.mlUserId,
@@ -36,15 +42,15 @@ export async function GET(request: Request) {
       limit: "20",
       sort: "date_desc",
     })
+    stage = "provider"
     const data = response.parse(
       await fetchMlApi<unknown>(`/orders/search?${params}`, connection.accessToken),
     )
     // Only request and expose the fields required for the seller's own order list.
     return jsonOk({ ...data, organizationId, fetchedAt: new Date().toISOString() })
-  } catch {
-    return jsonError(
-      "Não foi possível consultar os pedidos. Verifique o acesso e a conexão Mercado Livre.",
-      502,
-    )
+  } catch (error) {
+    const diagnostic = classifyIntegrationError(stage, error)
+    console.warn("[ml-workspace-orders]", diagnostic.code)
+    return jsonError(diagnostic.message, diagnostic.status, { code: diagnostic.code })
   }
 }
