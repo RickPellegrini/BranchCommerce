@@ -72,8 +72,10 @@ export async function GET(request: Request) {
       }
       if (!data.results.length || offset > total) break
     }
+    const summary = summarizeSales(month, rows, complete)
     return jsonOk({
-      ...summarizeSales(month, rows, complete),
+      ...summary,
+      recent: params.get("detail") === "true" ? summary.recent : summary.recent.slice(0, 5),
       organizationId: current.organization._id,
       month,
       fetchedAt: new Date().toISOString(),

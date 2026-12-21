@@ -34,6 +34,19 @@ describe("workspace sales summary", () => {
     expect(summarizeSales("2026-12", [{ ...sale, currency_id: "USD" }], true).gross).toBeNull()
     expect(summarizeSales("2026-12", [{ ...sale, total_amount: null }], true).gross).toBeNull()
   })
+  it("ranks products by official item ID and quantity, not title", () => {
+    const line = { quantity: 2, item: { id: "MLB123", title: "Produto" } }
+    const result = summarizeSales(
+      "2026-12",
+      [
+        { ...sale, order_items: [line] },
+        { ...sale, id: 2, order_items: [{ ...line, quantity: 3 }] },
+      ],
+      true,
+    )
+    expect(result.ranking).toEqual([{ id: "MLB123", title: "Produto", units: 5 }])
+    expect(summarizeSales("2026-12", [sale], true).ranking).toEqual([])
+  })
   it("returns zero only when the API returned a complete empty page", () => {
     expect(summarizeSales("2026-12", [], true).gross).toBe(0)
     expect(summarizeSales("2026-12", [], false).gross).toBeNull()

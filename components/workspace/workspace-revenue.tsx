@@ -4,7 +4,7 @@ import Link from "next/link"
 import { RefreshCw, TrendingUp, ShoppingBag, Package, Receipt } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
-import { Button, Section } from "./primitives"
+import { Button, Input, Section } from "./primitives"
 import { money } from "./workspace-finance"
 
 export function WorkspaceRevenue({
@@ -19,10 +19,12 @@ export function WorkspaceRevenue({
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
+  const [filter, setFilter] = useState("")
+  const [page, setPage] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     fetch(
-      `/api/ml/workspace-sales-summary?organizationId=${encodeURIComponent(organizationId)}&month=${encodeURIComponent(month)}`,
+      `/api/ml/workspace-sales-summary?organizationId=${encodeURIComponent(organizationId)}&month=${encodeURIComponent(month)}&detail=${!home}`,
       { cache: "no-store", signal: controller.signal },
     )
       .then(async (response) => {
@@ -41,8 +43,12 @@ export function WorkspaceRevenue({
           setError(err instanceof Error ? err.message : "Não foi possível consultar as vendas.")
       })
     return () => controller.abort()
-  }, [organizationId, month, attempt])
+  }, [organizationId, month, attempt, home])
   const summary = data?.month === month ? data : null
+  const sales =
+    summary?.recent.filter((r) =>
+      `${r.id} ${r.title}`.toLowerCase().includes(filter.toLowerCase()),
+    ) ?? []
   const max = Math.max(0, ...(summary?.days.map((d) => d.amount) ?? []))
   const stats = [
     { title: "Faturamento bruto", value: money(summary?.gross), icon: TrendingUp },
@@ -117,7 +123,7 @@ export function WorkspaceRevenue({
               conectada.
             </p>
           )}
-          {!home && summary.days.length > 0 && (
+          {summary.days.length > 0 && (
             <div className="rounded-xl border bg-background p-4">
               <h3 className="font-semibold">Faturamento por dia</h3>
               <div
@@ -158,9 +164,39 @@ export function WorkspaceRevenue({
               </details>
             </div>
           )}
+          {summary.ranking.length > 0 && (
+            <div className="rounded-xl border bg-background p-4">
+              <h3 className="font-semibold">
+                {home ? "Produto destaque" : "Ranking de produtos mais vendidos"}
+              </h3>
+              <div className="mt-3 space-y-3">
+                {summary.ranking.slice(0, home ? 1 : 10).map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-center justify-between gap-4 border-b pb-2 text-sm"
+                  >
+                    <span>{r.title}</span>
+                    <strong className="shrink-0">{r.units} un.</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {!home && summary.recent.length > 0 && (
             <div className="bc-table-wrap">
-              <h3 className="mb-3 font-semibold">Últimas vendas pagas do período</h3>
+              <h3 className="mb-3 font-semibold">Vendas pagas do período</h3>
+              <div className="bc-row mb-3">
+                <Input
+                  value={filter}
+                  onChange={(e) => {
+                    setFilter(e.target.value)
+                    setPage(0)
+                  }}
+                  placeholder="Buscar produto ou pedido"
+                  aria-label="Buscar vendas"
+                />
+                <span className="bc-subtle">{sales.length} pedidos encontrados</span>
+              </div>
               <table className="bc-table">
                 <thead>
                   <tr>
@@ -170,7 +206,7 @@ export function WorkspaceRevenue({
                   </tr>
                 </thead>
                 <tbody>
-                  {summary.recent.map((r) => (
+                  {sales.slice(page * 20, page * 20 + 20).map((r) => (
                     <tr key={r.id}>
                       <td>
                         <strong>{r.title}</strong>
@@ -192,6 +228,22 @@ export function WorkspaceRevenue({
                   ))}
                 </tbody>
               </table>
+              <div className="bc-row bc-between mt-4">
+                <Button
+                  variant="outline"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => p - 1)}
+                >
+                  Anterior
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={(page + 1) * 20 >= sales.length}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Próxima
+                </Button>
+              </div>
             </div>
           )}
           <Link href="/mercado-livre" className="bc-button bc-button-outline">

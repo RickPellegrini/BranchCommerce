@@ -10,7 +10,7 @@ const order = z.object({
     .array(
       z.object({
         quantity: z.number().int().nonnegative().nullish(),
-        item: z.object({ title: z.string().nullish() }).nullish(),
+        item: z.object({ id: z.string().nullish(), title: z.string().nullish() }).nullish(),
       }),
     )
     .nullish(),
@@ -62,6 +62,8 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     amount: number | null
     currency: string | null
   }[] = []
+  const products = new Map<string, { id: string; title: string; units: number }>()
+  let rankingComplete = true
   for (const row of unique.values()) {
     if (
       row.status !== "paid" ||
@@ -85,6 +87,19 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     if (!row.order_items?.length || row.order_items.some((x) => x.quantity == null))
       unitsComplete = false
     else units += row.order_items.reduce((sum, x) => sum + (x.quantity ?? 0), 0)
+    if (!row.order_items?.length) rankingComplete = false
+    for (const line of row.order_items ?? []) {
+      if (!line.item?.id || line.quantity == null) {
+        rankingComplete = false
+        continue
+      }
+      const prev = products.get(line.item.id)
+      products.set(line.item.id, {
+        id: line.item.id,
+        title: line.item.title ?? line.item.id,
+        units: (prev?.units ?? 0) + line.quantity,
+      })
+    }
     recent.push({
       id: String(row.id),
       date: row.date_created,
@@ -105,7 +120,11 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     gross: complete && monetaryComplete ? cents / 100 : null,
     average: complete && monetaryComplete && paid ? cents / 100 / paid : null,
     days: complete && monetaryComplete ? days.map((d) => ({ ...d, amount: d.amount / 100 })) : [],
-    recent: recent.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, 10),
+    ranking:
+      complete && rankingComplete
+        ? [...products.values()].sort((a, b) => b.units - a.units).slice(0, 10)
+        : [],
+    recent: recent.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)),
   }
 }
 

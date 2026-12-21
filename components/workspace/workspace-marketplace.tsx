@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button } from "./primitives"
+import { WorkspaceListings } from "./workspace-listings"
 
 type Order = {
   id: string | number
@@ -24,6 +25,7 @@ export function WorkspaceMarketplace({
   organizationId: Id<"organizations">
   managers: boolean
 }) {
+  const [tab, setTab] = useState<"orders" | "listings" | "catalog">("orders")
   const [offset, setOffset] = useState(0)
   const [data, setData] = useState<Orders | null>(null)
   const [loading, setLoading] = useState(true)
@@ -79,87 +81,109 @@ export function WorkspaceMarketplace({
           Gerenciar integração no Mercado Livre
         </a>
       )}
-      <section className="rounded-2xl border bg-card overflow-hidden">
-        <div className="border-b px-5 py-4">
-          <h2 className="font-semibold">Pedidos</h2>
-          {data && (
-            <p className="text-xs text-muted-foreground">
-              Fonte: API Mercado Livre · {new Date(data.fetchedAt).toLocaleString("pt-BR")}
+      <div className="bc-row" aria-label="Seções Mercado Livre">
+        {(
+          [
+            ["orders", "Pedidos"],
+            ["listings", "Anúncios"],
+            ["catalog", "Catálogos"],
+          ] as const
+        ).map(([id, label]) => (
+          <Button
+            key={id}
+            variant={tab === id ? "default" : "outline"}
+            aria-pressed={tab === id}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      {tab !== "orders" ? (
+        <WorkspaceListings key={tab} organizationId={organizationId} catalog={tab === "catalog"} />
+      ) : (
+        <section className="rounded-2xl border bg-card overflow-hidden">
+          <div className="border-b px-5 py-4">
+            <h2 className="font-semibold">Pedidos</h2>
+            {data && (
+              <p className="text-xs text-muted-foreground">
+                Fonte: API Mercado Livre · {new Date(data.fetchedAt).toLocaleString("pt-BR")}
+              </p>
+            )}
+          </div>
+          {loading ? (
+            <p className="p-6 text-muted-foreground">Consultando API…</p>
+          ) : error ? (
+            <p role="alert" className="p-6 text-destructive">
+              {error}
             </p>
-          )}
-        </div>
-        {loading ? (
-          <p className="p-6 text-muted-foreground">Consultando API…</p>
-        ) : error ? (
-          <p role="alert" className="p-6 text-destructive">
-            {error}
-          </p>
-        ) : data?.results.length === 0 ? (
-          <p className="p-6 text-muted-foreground">Nenhum pedido retornado pela API.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="text-muted-foreground">
-                  <th className="p-4">Pedido</th>
-                  <th>Produto</th>
-                  <th>Status</th>
-                  <th>Data</th>
-                  <th className="pr-4 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data?.results.map((order) => (
-                  <tr key={String(order.id)} className="border-t">
-                    <td className="p-4 whitespace-nowrap">{order.id}</td>
-                    <td className="min-w-36">
-                      {order.order_items
-                        ?.map((x) => x.item.title)
-                        .filter(Boolean)
-                        .join(", ") || "Não informado"}
-                    </td>
-                    <td>{order.status ?? "Não informado"}</td>
-                    <td className="whitespace-nowrap">
-                      {order.date_created
-                        ? new Date(order.date_created).toLocaleDateString("pt-BR")
-                        : "—"}
-                    </td>
-                    <td className="pr-4 text-right whitespace-nowrap">
-                      {order.total_amount != null && order.currency_id
-                        ? order.total_amount.toLocaleString("pt-BR", {
-                            style: "currency",
-                            currency: order.currency_id,
-                          })
-                        : "—"}
-                    </td>
+          ) : data?.results.length === 0 ? (
+            <p className="p-6 text-muted-foreground">Nenhum pedido retornado pela API.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="text-muted-foreground">
+                    <th className="p-4">Pedido</th>
+                    <th>Produto</th>
+                    <th>Status</th>
+                    <th>Data</th>
+                    <th className="pr-4 text-right">Total</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {data && (
-          <div className="flex items-center justify-between gap-2 border-t p-4 text-sm">
-            <span>{data.paging.total} pedidos informados pela API</span>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                disabled={offset === 0}
-                onClick={() => go(Math.max(0, offset - 20))}
-              >
-                Anterior
-              </Button>
-              <Button
-                variant="outline"
-                disabled={offset + data.paging.limit >= data.paging.total}
-                onClick={() => go(offset + data.paging.limit)}
-              >
-                Próxima
-              </Button>
+                </thead>
+                <tbody>
+                  {data?.results.map((order) => (
+                    <tr key={String(order.id)} className="border-t">
+                      <td className="p-4 whitespace-nowrap">{order.id}</td>
+                      <td className="min-w-36">
+                        {order.order_items
+                          ?.map((x) => x.item.title)
+                          .filter(Boolean)
+                          .join(", ") || "Não informado"}
+                      </td>
+                      <td>{order.status ?? "Não informado"}</td>
+                      <td className="whitespace-nowrap">
+                        {order.date_created
+                          ? new Date(order.date_created).toLocaleDateString("pt-BR")
+                          : "—"}
+                      </td>
+                      <td className="pr-4 text-right whitespace-nowrap">
+                        {order.total_amount != null && order.currency_id
+                          ? order.total_amount.toLocaleString("pt-BR", {
+                              style: "currency",
+                              currency: order.currency_id,
+                            })
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-        )}
-      </section>
+          )}
+          {data && (
+            <div className="flex items-center justify-between gap-2 border-t p-4 text-sm">
+              <span>{data.paging.total} pedidos informados pela API</span>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  disabled={offset === 0}
+                  onClick={() => go(Math.max(0, offset - 20))}
+                >
+                  Anterior
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={offset + data.paging.limit >= data.paging.total}
+                  onClick={() => go(offset + data.paging.limit)}
+                >
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }
