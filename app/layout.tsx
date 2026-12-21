@@ -4,8 +4,8 @@ import { Geist, Geist_Mono, Inter, Sora } from "next/font/google"
 import { ConvexClientProvider } from "@/components/providers/convex-client-provider"
 import { ThemeProvider } from "@/components/providers/theme-provider"
 import "./globals.css"
+import "@/components/workspace/workspace.css"
 import { cn } from "@/lib/utils"
-import { MobileRuntime } from "@/components/mobile/mobile-runtime"
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" })
 const sora = Sora({ subsets: ["latin"], variable: "--font-mobile-display" })
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
     default: "Branch Commerce",
     template: "%s | Branch Commerce",
   },
-  description: "Gestão financeira, estoque e operação de e-commerce.",
+  description: "Gestão administrativa e financeira para empresas de marketplace.",
   applicationName: "Branch Commerce",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
@@ -80,10 +80,7 @@ export default function RootLayout({
             enableSystem
             disableTransitionOnChange
           >
-            <ConvexClientProvider>
-              <MobileRuntime />
-              {children}
-            </ConvexClientProvider>
+            <ConvexClientProvider>{children}</ConvexClientProvider>
           </ThemeProvider>
         </body>
       </html>

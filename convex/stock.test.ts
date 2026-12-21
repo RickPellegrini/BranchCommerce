@@ -7,7 +7,16 @@ import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
 
-async function setupProduct(t: ReturnType<typeof convexTest>) {
+async function setup() {
+  const t = convexTest(schema, modules)
+  const user1 = t.withIdentity({ subject: "user1", issuer: "https://test.example" })
+  const user2 = t.withIdentity({ subject: "user2", issuer: "https://test.example" })
+  await user1.mutation(api.organizations.createOwned, { name: "First business" })
+  await user2.mutation(api.organizations.createOwned, { name: "Second business" })
+  return { user1, user2 }
+}
+
+async function setupProduct(t: Awaited<ReturnType<typeof setup>>["user1"]) {
   return t.mutation(api.stock.addProduct, {
     userId: "user1",
     name: "Widget A",
@@ -25,8 +34,8 @@ describe("stock", () => {
 
   describe("addProduct", () => {
     it("creates a product with mlItemId as sku", async () => {
-      const t = convexTest(schema, modules)
-      const id = await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      const id = await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Widget",
         mlItemId: "MLB100001",
@@ -36,14 +45,14 @@ describe("stock", () => {
         unitCost: 10,
       })
       expect(id).toBeTruthy()
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].mlItemId).toBe("MLB100001")
       expect(data.products[0].sku).toBe("MLB100001")
     })
 
     it("creates initial movement when quantity > 0", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Widget",
         mlItemId: "MLB100002",
@@ -52,15 +61,15 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 1,
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.movements).toHaveLength(1)
       expect(data.movements[0].type).toBe("in")
       expect(data.movements[0].quantity).toBe(5)
     })
 
     it("does not create movement when quantity is 0", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Empty",
         mlItemId: "MLB100003",
@@ -69,14 +78,14 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 0,
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.movements).toHaveLength(0)
       expect(data.products[0].kanbanStatus).toBe("purchased")
     })
 
     it("rejects duplicate MLB ID", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "A",
         mlItemId: "MLB100004",
@@ -86,7 +95,7 @@ describe("stock", () => {
         unitCost: 0,
       })
       await expect(
-        t.mutation(api.stock.addProduct, {
+        user1.mutation(api.stock.addProduct, {
           userId: "user1",
           name: "B",
           mlItemId: "MLB100004",
@@ -99,9 +108,9 @@ describe("stock", () => {
     })
 
     it("rejects empty name/mlItemId/category", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
       await expect(
-        t.mutation(api.stock.addProduct, {
+        user1.mutation(api.stock.addProduct, {
           userId: "user1",
           name: "",
           mlItemId: "MLB100005",
@@ -114,9 +123,9 @@ describe("stock", () => {
     })
 
     it("rejects negative values", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
       await expect(
-        t.mutation(api.stock.addProduct, {
+        user1.mutation(api.stock.addProduct, {
           userId: "user1",
           name: "Bad",
           mlItemId: "MLB100006",
@@ -133,9 +142,9 @@ describe("stock", () => {
 
   describe("updateProduct", () => {
     it("updates product fields", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.updateProduct, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.updateProduct, {
         userId: "user1",
         productId: id,
         name: "Widget B",
@@ -145,15 +154,15 @@ describe("stock", () => {
         unitCost: 25,
         sellingPrice: 80,
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].name).toBe("Widget B")
     })
 
     it("allows keeping the same name", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
       await expect(
-        t.mutation(api.stock.updateProduct, {
+        user1.mutation(api.stock.updateProduct, {
           userId: "user1",
           productId: id,
           name: "Widget A",
@@ -166,9 +175,9 @@ describe("stock", () => {
     })
 
     it("moves product to missing column when edit zeroes stock", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.updateProduct, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.updateProduct, {
         userId: "user1",
         productId: id,
         name: "Widget A",
@@ -179,7 +188,7 @@ describe("stock", () => {
         kanbanStatus: "fulfillment",
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(0)
       expect(data.products[0].kanbanStatus).toBe("in_stock")
       expect(data.kanbanEvents.at(-1)).toMatchObject({
@@ -189,10 +198,10 @@ describe("stock", () => {
     })
 
     it("throws for wrong user", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
+      const { user1, user2 } = await setup()
+      const id = await setupProduct(user1)
       await expect(
-        t.mutation(api.stock.updateProduct, {
+        user2.mutation(api.stock.updateProduct, {
           userId: "user2",
           productId: id,
           name: "Hack",
@@ -209,14 +218,14 @@ describe("stock", () => {
 
   describe("applyKanbanMove", () => {
     it("move to em_falta zeros stock and records out movement", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.applyKanbanMove, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.applyKanbanMove, {
         userId: "user1",
         productId: id,
         target: "em_falta",
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(0)
       expect(data.products[0].kanbanStatus).toBe("in_stock")
       const outs = data.movements.filter((m) => m.type === "out")
@@ -225,8 +234,8 @@ describe("stock", () => {
     })
 
     it("rejects in_stock target when quantity is zero", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Empty",
         mlItemId: "MLB200001",
@@ -235,10 +244,10 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 0,
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       const id = data.products[0]._id
       await expect(
-        t.mutation(api.stock.applyKanbanMove, {
+        user1.mutation(api.stock.applyKanbanMove, {
           userId: "user1",
           productId: id,
           target: "in_stock",
@@ -247,36 +256,36 @@ describe("stock", () => {
     })
 
     it("pipeline move only updates kanban when qty unchanged", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.applyKanbanMove, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.applyKanbanMove, {
         userId: "user1",
         productId: id,
         target: "purchased",
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(10)
       expect(data.products[0].kanbanStatus).toBe("purchased")
     })
 
     it("moves an extra kanban card without changing base product quantity", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await setupProduct(t)
-      const cardId = await t.mutation(api.stock.addKanbanCard, {
+      const { user1 } = await setup()
+      const productId = await setupProduct(user1)
+      const cardId = await user1.mutation(api.stock.addKanbanCard, {
         userId: "user1",
         productId,
         kanbanStatus: "fulfillment",
         quantity: 3,
       })
 
-      await t.mutation(api.stock.applyKanbanMove, {
+      await user1.mutation(api.stock.applyKanbanMove, {
         userId: "user1",
         productId,
         kanbanCardId: cardId,
         target: "in_transit",
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(10)
       expect(data.kanbanCards).toHaveLength(1)
       expect(data.kanbanCards[0].kanbanStatus).toBe("in_transit")
@@ -288,9 +297,9 @@ describe("stock", () => {
 
   describe("stockKanbanCards", () => {
     it("creates, updates and deletes extra cards for the same product", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await setupProduct(t)
-      const cardId = await t.mutation(api.stock.addKanbanCard, {
+      const { user1 } = await setup()
+      const productId = await setupProduct(user1)
+      const cardId = await user1.mutation(api.stock.addKanbanCard, {
         userId: "user1",
         productId,
         kanbanStatus: "fulfillment",
@@ -298,38 +307,38 @@ describe("stock", () => {
         note: "Full",
       })
 
-      let data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      let data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(10)
       expect(data.kanbanCards).toMatchObject([
         { productId, kanbanStatus: "fulfillment", quantity: 3 },
       ])
 
-      await t.mutation(api.stock.updateKanbanCard, {
+      await user1.mutation(api.stock.updateKanbanCard, {
         userId: "user1",
         kanbanCardId: cardId,
         quantity: 4,
         kanbanStatus: "in_transit",
       })
-      data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.kanbanCards[0].quantity).toBe(4)
       expect(data.kanbanCards[0].kanbanStatus).toBe("in_transit")
 
-      await t.mutation(api.stock.deleteKanbanCard, { userId: "user1", kanbanCardId: cardId })
-      data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      await user1.mutation(api.stock.deleteKanbanCard, { userId: "user1", kanbanCardId: cardId })
+      data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.kanbanCards).toHaveLength(0)
     })
 
     it("deletes extra cards when deleting the product", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await setupProduct(t)
-      await t.mutation(api.stock.addKanbanCard, {
+      const { user1 } = await setup()
+      const productId = await setupProduct(user1)
+      await user1.mutation(api.stock.addKanbanCard, {
         userId: "user1",
         productId,
         kanbanStatus: "fulfillment",
         quantity: 3,
       })
-      await t.mutation(api.stock.deleteProduct, { userId: "user1", productId })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      await user1.mutation(api.stock.deleteProduct, { userId: "user1", productId })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(0)
       expect(data.kanbanCards).toHaveLength(0)
     })
@@ -339,22 +348,22 @@ describe("stock", () => {
 
   describe("deleteProduct", () => {
     it("deletes product and its movements", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.deleteProduct, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.deleteProduct, {
         userId: "user1",
         productId: id,
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(0)
       expect(data.movements).toHaveLength(0)
     })
 
     it("throws for wrong user", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
+      const { user1, user2 } = await setup()
+      const id = await setupProduct(user1)
       await expect(
-        t.mutation(api.stock.deleteProduct, {
+        user2.mutation(api.stock.deleteProduct, {
           userId: "user2",
           productId: id,
         }),
@@ -366,30 +375,30 @@ describe("stock", () => {
 
   describe("stockUserPreferences", () => {
     it("saves kanban column order per user", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
 
-      await t.mutation(api.stock.saveKanbanColumnOrder, {
+      await user1.mutation(api.stock.saveKanbanColumnOrder, {
         userId: "user1",
         columnOrder: ["in_stock", "em_falta", "completed"],
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.preferences?.kanbanColumnOrder).toEqual(["in_stock", "em_falta", "completed"])
     })
 
     it("updates existing kanban column order instead of creating duplicates", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
 
-      await t.mutation(api.stock.saveKanbanColumnOrder, {
+      await user1.mutation(api.stock.saveKanbanColumnOrder, {
         userId: "user1",
         columnOrder: ["in_stock", "em_falta"],
       })
-      await t.mutation(api.stock.saveKanbanColumnOrder, {
+      await user1.mutation(api.stock.saveKanbanColumnOrder, {
         userId: "user1",
         columnOrder: ["em_falta", "in_stock", "in_stock"],
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.preferences?.kanbanColumnOrder).toEqual(["em_falta", "in_stock"])
     })
   })
@@ -398,37 +407,37 @@ describe("stock", () => {
 
   describe("addMovement", () => {
     it("adds stock with 'in' movement", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: id,
         type: "in",
         quantity: 5,
         date: "2025-06-15",
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(15)
     })
 
     it("removes stock with 'out' movement", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: id,
         type: "out",
         quantity: 3,
         date: "2025-06-15",
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(7)
     })
 
     it("moves product to missing column when out movement zeroes stock", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.updateProduct, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.updateProduct, {
         userId: "user1",
         productId: id,
         name: "Widget A",
@@ -441,7 +450,7 @@ describe("stock", () => {
         kanbanStatus: "fulfillment",
       })
 
-      await t.mutation(api.stock.addMovement, {
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: id,
         type: "out",
@@ -449,30 +458,30 @@ describe("stock", () => {
         date: "2025-06-15",
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(0)
       expect(data.products[0].kanbanStatus).toBe("in_stock")
     })
 
     it("sets absolute quantity with 'adjustment'", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: id,
         type: "adjustment",
         quantity: 99,
         date: "2025-06-15",
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(99)
     })
 
     it("prevents negative stock", async () => {
-      const t = convexTest(schema, modules)
-      const id = await setupProduct(t)
+      const { user1 } = await setup()
+      const id = await setupProduct(user1)
       await expect(
-        t.mutation(api.stock.addMovement, {
+        user1.mutation(api.stock.addMovement, {
           userId: "user1",
           productId: id,
           type: "out",
@@ -483,9 +492,9 @@ describe("stock", () => {
     })
 
     it("sale movement creates income transaction", async () => {
-      const t = convexTest(schema, modules)
-      const prodId = await setupProduct(t)
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const prodId = await setupProduct(user1)
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: prodId,
         type: "sale",
@@ -493,8 +502,8 @@ describe("stock", () => {
         date: "2025-06-15",
         unitPrice: 50,
       })
-      const finData = await t.query(api.finance.getDashboardData, { userId: "user1" })
-      const stockData = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const finData = await user1.query(api.finance.getDashboardData, { userId: "user1" })
+      const stockData = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       const saleTx = finData.transactions.find((tx) => tx.origin === "Venda online")
       expect(stockData.products[0].quantity).toBe(8)
       expect(saleTx).toBeTruthy()
@@ -503,12 +512,12 @@ describe("stock", () => {
     })
 
     it("rejects zero or negative movement quantities", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await setupProduct(t)
+      const { user1 } = await setup()
+      const productId = await setupProduct(user1)
 
       for (const quantity of [0, -1]) {
         await expect(
-          t.mutation(api.stock.addMovement, {
+          user1.mutation(api.stock.addMovement, {
             userId: "user1",
             productId,
             type: "out",
@@ -520,8 +529,8 @@ describe("stock", () => {
     })
 
     it("requires a valid price when a sale has no product selling price", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      const productId = await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Sem preço",
         mlItemId: "MLB555000",
@@ -532,7 +541,7 @@ describe("stock", () => {
       })
 
       await expect(
-        t.mutation(api.stock.addMovement, {
+        user1.mutation(api.stock.addMovement, {
           userId: "user1",
           productId,
           type: "sale",
@@ -543,31 +552,31 @@ describe("stock", () => {
     })
 
     it("sale creates 'Vendas de produtos' category if not exists", async () => {
-      const t = convexTest(schema, modules)
-      const prodId = await setupProduct(t)
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const prodId = await setupProduct(user1)
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: prodId,
         type: "sale",
         quantity: 1,
         date: "2025-06-15",
       })
-      const finData = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const finData = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const salesCat = finData.categories.find((c) => c.name === "Vendas de produtos")
       expect(salesCat).toBeTruthy()
     })
 
     it("sale uses sellingPrice as fallback when no unitPrice", async () => {
-      const t = convexTest(schema, modules)
-      const prodId = await setupProduct(t) // sellingPrice = 50
-      await t.mutation(api.stock.addMovement, {
+      const { user1 } = await setup()
+      const prodId = await setupProduct(user1) // sellingPrice = 50
+      await user1.mutation(api.stock.addMovement, {
         userId: "user1",
         productId: prodId,
         type: "sale",
         quantity: 3,
         date: "2025-06-15",
       })
-      const finData = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const finData = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const saleTx = finData.transactions.find((tx) => tx.origin === "Venda online")
       expect(saleTx!.amount).toBe(150) // 3 * 50
     })
@@ -577,8 +586,8 @@ describe("stock", () => {
 
   describe("addManualStockEntry", () => {
     it("stores normalized MLB ID as sku when provided", async () => {
-      const t = convexTest(schema, modules)
-      const id = await t.mutation(api.stock.addManualStockEntry, {
+      const { user1 } = await setup()
+      const id = await user1.mutation(api.stock.addManualStockEntry, {
         userId: "user1",
         name: "Item manual",
         mlItemId: "MLB300001",
@@ -589,14 +598,14 @@ describe("stock", () => {
         location: "in_stock_physical",
       })
       expect(id).toBeTruthy()
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].mlItemId).toBe("MLB300001")
       expect(data.products[0].sku).toBe("MLB300001")
     })
 
     it("allows manual entry before the ML listing exists", async () => {
-      const t = convexTest(schema, modules)
-      const id = await t.mutation(api.stock.addManualStockEntry, {
+      const { user1 } = await setup()
+      const id = await user1.mutation(api.stock.addManualStockEntry, {
         userId: "user1",
         name: "Item manual sem anuncio",
         mlItemId: "",
@@ -607,14 +616,14 @@ describe("stock", () => {
         location: "in_stock_physical",
       })
       expect(id).toBeTruthy()
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].mlItemId).toBeUndefined()
       expect(data.products[0].sku).toContain("manual:")
     })
 
     it("rejects duplicate MLB ID", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "A",
         mlItemId: "MLB300002",
@@ -624,7 +633,7 @@ describe("stock", () => {
         unitCost: 1,
       })
       await expect(
-        t.mutation(api.stock.addManualStockEntry, {
+        user1.mutation(api.stock.addManualStockEntry, {
           userId: "user1",
           name: "B",
           mlItemId: "MLB300002",
@@ -642,8 +651,8 @@ describe("stock", () => {
 
   describe("upsertCostFromBranchHunter", () => {
     it("updates products matched by mlItemId", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "ML Product",
         mlItemId: "MLB400001",
@@ -652,7 +661,7 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 10,
       })
-      const result = await t.mutation(api.stock.upsertCostFromBranchHunter, {
+      const result = await user1.mutation(api.stock.upsertCostFromBranchHunter, {
         mlItemId: "MLB400001",
         unitCost: 25,
       })
@@ -660,8 +669,8 @@ describe("stock", () => {
     })
 
     it("skips products with manual cost source", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Manual Cost",
         mlItemId: "MLBMANUAL01",
@@ -670,7 +679,7 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 50,
       })
-      const result = await t.mutation(api.stock.upsertCostFromBranchHunter, {
+      const result = await user1.mutation(api.stock.upsertCostFromBranchHunter, {
         mlItemId: "MLBMANUAL01",
         unitCost: 99,
       })
@@ -678,9 +687,9 @@ describe("stock", () => {
     })
 
     it("rejects invalid mlItemId", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
       await expect(
-        t.mutation(api.stock.upsertCostFromBranchHunter, {
+        user1.mutation(api.stock.upsertCostFromBranchHunter, {
           mlItemId: "  ",
           unitCost: 10,
         }),
@@ -688,9 +697,9 @@ describe("stock", () => {
     })
 
     it("rejects negative unitCost", async () => {
-      const t = convexTest(schema, modules)
+      const { user1 } = await setup()
       await expect(
-        t.mutation(api.stock.upsertCostFromBranchHunter, {
+        user1.mutation(api.stock.upsertCostFromBranchHunter, {
           mlItemId: "MLB123",
           unitCost: -1,
         }),
@@ -702,8 +711,8 @@ describe("stock", () => {
 
   describe("reconcileSalesFromMercadoLivre", () => {
     it("creates stock sale movement and finance transaction for ML orders", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Multiprocessador",
         mlItemId: "MLB123",
@@ -713,7 +722,7 @@ describe("stock", () => {
         unitCost: 100,
       })
 
-      const result = await t.mutation(api.stock.reconcileSalesFromMercadoLivre, {
+      const result = await user1.mutation(api.stock.reconcileSalesFromMercadoLivre, {
         userId: "user1",
         orders: [
           {
@@ -736,11 +745,11 @@ describe("stock", () => {
 
       expect(result.movementsCreated).toBe(1)
       expect(result.transactionsCreated).toBe(1)
-      const stockData = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const stockData = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(stockData.products[0].quantity).toBe(0)
       expect(stockData.products[0].kanbanStatus).toBe("in_stock")
       expect(stockData.movements.some((movement) => movement.type === "sale")).toBe(true)
-      const financeData = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const financeData = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(financeData.transactions).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -754,8 +763,8 @@ describe("stock", () => {
     })
 
     it("is idempotent by ML order and item", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Ferro",
         mlItemId: "MLB999",
@@ -786,18 +795,18 @@ describe("stock", () => {
         ],
       }
 
-      await t.mutation(api.stock.reconcileSalesFromMercadoLivre, args)
-      const second = await t.mutation(api.stock.reconcileSalesFromMercadoLivre, args)
+      await user1.mutation(api.stock.reconcileSalesFromMercadoLivre, args)
+      const second = await user1.mutation(api.stock.reconcileSalesFromMercadoLivre, args)
 
       expect(second.skippedAlreadyProcessed).toBe(1)
-      const stockData = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const stockData = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(stockData.products[0].quantity).toBe(2)
       expect(stockData.movements.filter((movement) => movement.type === "sale")).toHaveLength(1)
     })
 
     it("moves fulfillment product to missing column when ML sale zeroes stock", async () => {
-      const t = convexTest(schema, modules)
-      const productId = await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      const productId = await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Ferro",
         mlItemId: "MLB777",
@@ -806,7 +815,7 @@ describe("stock", () => {
         minStock: 0,
         unitCost: 80,
       })
-      await t.mutation(api.stock.updateProduct, {
+      await user1.mutation(api.stock.updateProduct, {
         userId: "user1",
         productId,
         name: "Ferro",
@@ -818,7 +827,7 @@ describe("stock", () => {
         kanbanStatus: "fulfillment",
       })
 
-      await t.mutation(api.stock.reconcileSalesFromMercadoLivre, {
+      await user1.mutation(api.stock.reconcileSalesFromMercadoLivre, {
         userId: "user1",
         orders: [
           {
@@ -839,7 +848,7 @@ describe("stock", () => {
         ],
       })
 
-      const stockData = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const stockData = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(stockData.products[0].quantity).toBe(0)
       expect(stockData.products[0].kanbanStatus).toBe("in_stock")
     })
@@ -849,8 +858,8 @@ describe("stock", () => {
 
   describe("syncFromMercadoLivre", () => {
     it("creates new products from fulfillment listings", async () => {
-      const t = convexTest(schema, modules)
-      const result = await t.mutation(api.stock.syncFromMercadoLivre, {
+      const { user1 } = await setup()
+      const result = await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -870,13 +879,13 @@ describe("stock", () => {
         ],
       })
       expect(result.created).toBe(2)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(2)
     })
 
     it("updates existing products matched by mlItemId", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.syncFromMercadoLivre, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -888,7 +897,7 @@ describe("stock", () => {
           },
         ],
       })
-      const result = await t.mutation(api.stock.syncFromMercadoLivre, {
+      const result = await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -905,8 +914,8 @@ describe("stock", () => {
     })
 
     it("links official ML listing back to manual product without MLB", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addManualStockEntry, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addManualStockEntry, {
         userId: "user1",
         name: "Multiprocessador Philco",
         mlItemId: "",
@@ -917,7 +926,7 @@ describe("stock", () => {
         location: "in_stock_physical",
       })
 
-      const result = await t.mutation(api.stock.syncFromMercadoLivre, {
+      const result = await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -934,7 +943,7 @@ describe("stock", () => {
       expect(result.created).toBe(0)
       expect(result.updated).toBe(1)
       expect(result.linkedManual).toBe(1)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(1)
       expect(data.products[0].mlItemId).toBe("MLB999")
       expect(data.products[0].imageUrl).toBe("https://example.com/foto.jpg")
@@ -944,8 +953,8 @@ describe("stock", () => {
     })
 
     it("creates new products from non-fulfillment listings", async () => {
-      const t = convexTest(schema, modules)
-      const result = await t.mutation(api.stock.syncFromMercadoLivre, {
+      const { user1 } = await setup()
+      const result = await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -959,7 +968,7 @@ describe("stock", () => {
         ],
       })
       expect(result.created).toBe(1)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(1)
       expect(data.products[0].mlItemId).toBe("MLB555")
       expect(data.products[0].stockSource).toBe("manual")
@@ -968,8 +977,8 @@ describe("stock", () => {
     })
 
     it("skips creating products from paused non-fulfillment listings", async () => {
-      const t = convexTest(schema, modules)
-      const result = await t.mutation(api.stock.syncFromMercadoLivre, {
+      const { user1 } = await setup()
+      const result = await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -983,13 +992,13 @@ describe("stock", () => {
         ],
       })
       expect(result.created).toBe(0)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(0)
     })
 
     it("creates adjustment movement when quantity changes", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.syncFromMercadoLivre, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -1001,7 +1010,7 @@ describe("stock", () => {
           },
         ],
       })
-      await t.mutation(api.stock.syncFromMercadoLivre, {
+      await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -1013,14 +1022,14 @@ describe("stock", () => {
           },
         ],
       })
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       const adjustments = data.movements.filter((m) => m.type === "adjustment")
       expect(adjustments.length).toBeGreaterThanOrEqual(1)
     })
 
     it("creates a Full card for an existing physical product instead of overwriting it", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.stock.addProduct, {
+      const { user1 } = await setup()
+      await user1.mutation(api.stock.addProduct, {
         userId: "user1",
         name: "Ferro",
         mlItemId: "MLBFERRO1",
@@ -1030,7 +1039,7 @@ describe("stock", () => {
         unitCost: 131,
       })
 
-      await t.mutation(api.stock.syncFromMercadoLivre, {
+      await user1.mutation(api.stock.syncFromMercadoLivre, {
         userId: "user1",
         listings: [
           {
@@ -1043,7 +1052,7 @@ describe("stock", () => {
         ],
       })
 
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products[0].quantity).toBe(5)
       expect(data.products[0].kanbanStatus).toBe("in_stock")
       expect(data.kanbanCards).toMatchObject([
@@ -1056,17 +1065,17 @@ describe("stock", () => {
 
   describe("getDashboardData", () => {
     it("returns products and movements for user", async () => {
-      const t = convexTest(schema, modules)
-      await setupProduct(t)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user1" })
+      const { user1 } = await setup()
+      await setupProduct(user1)
+      const data = await user1.query(api.stock.getDashboardData, { userId: "user1" })
       expect(data.products).toHaveLength(1)
       expect(data.movements.length).toBeGreaterThanOrEqual(1)
     })
 
     it("isolates data by userId", async () => {
-      const t = convexTest(schema, modules)
-      await setupProduct(t)
-      const data = await t.query(api.stock.getDashboardData, { userId: "user2" })
+      const { user1, user2 } = await setup()
+      await setupProduct(user1)
+      const data = await user2.query(api.stock.getDashboardData, { userId: "user2" })
       expect(data.products).toHaveLength(0)
       expect(data.movements).toHaveLength(0)
     })

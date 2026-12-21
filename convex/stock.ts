@@ -1239,6 +1239,7 @@ export const upsertCostFromBranchHunter = mutation({
     unitCost: v.number(),
   },
   handler: async (ctx, args) => {
+    const scope = await requireStockManageScope(ctx)
     const normalizedItemId = args.mlItemId.trim()
     if (!normalizedItemId) {
       throw new Error("mlItemId invalido.")
@@ -1249,7 +1250,9 @@ export const upsertCostFromBranchHunter = mutation({
 
     const products = await ctx.db
       .query("stockProducts")
-      .withIndex("by_ml_item", (queryBuilder) => queryBuilder.eq("mlItemId", normalizedItemId))
+      .withIndex("by_organization_ml_item", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("mlItemId", normalizedItemId),
+      )
       .collect()
 
     let updated = 0

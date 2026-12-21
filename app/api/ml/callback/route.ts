@@ -1,3 +1,4 @@
+import type { Id } from "@/convex/_generated/dataModel"
 import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 
@@ -15,11 +16,11 @@ export async function GET(request: Request) {
   const oauthError = url.searchParams.get("error")
 
   if (oauthError) {
-    return NextResponse.redirect(new URL(`/dashboard?ml_error=${oauthError}`, request.url))
+    return NextResponse.redirect(new URL(`/organizacoes?ml_error=${oauthError}`, request.url))
   }
 
   if (!code) {
-    return NextResponse.redirect(new URL("/dashboard?ml_error=callback_sem_code", request.url))
+    return NextResponse.redirect(new URL("/organizacoes?ml_error=callback_sem_code", request.url))
   }
 
   try {
@@ -27,22 +28,30 @@ export async function GET(request: Request) {
     const cookieStore = await cookies()
     const expectedState = cookieStore.get(STATE_COOKIE)?.value
     if (!expectedState || !state || state !== expectedState) {
-      return NextResponse.redirect(new URL("/dashboard?ml_error=state_invalido", request.url))
+      return NextResponse.redirect(new URL("/organizacoes?ml_error=state_invalido", request.url))
     }
 
+    const context = JSON.parse(cookieStore.get("ml_oauth_company")?.value ?? "null") as {
+      userId: string
+      organizationId: Id<"organizations">
+    } | null
+    if (!context || context.userId !== appUserId || !context.organizationId) {
+      return NextResponse.redirect(new URL("/organizacoes?ml_error=state_invalido", request.url))
+    }
     const codeVerifier = cookieStore.get(PKCE_COOKIE)?.value
     const token = await exchangeCodeForTokens(code, codeVerifier)
     const connection = parseTokenToConnection({ appUserId, token })
-    await upsertMlConnection(connection)
+    await upsertMlConnection({ ...connection, organizationId: context.organizationId })
 
-    const response = NextResponse.redirect(new URL("/dashboard?ml_connected=1", request.url))
+    const response = NextResponse.redirect(new URL("/organizacoes?ml_connected=1", request.url))
     response.cookies.delete(STATE_COOKIE)
     response.cookies.delete(PKCE_COOKIE)
+    response.cookies.delete("ml_oauth_company")
     return response
   } catch (error) {
     if (error instanceof Error && error.message.includes("nao autenticado")) {
       return NextResponse.redirect(new URL("/sign-in", request.url))
     }
-    return NextResponse.redirect(new URL("/dashboard?ml_error=falha_callback", request.url))
+    return NextResponse.redirect(new URL("/organizacoes?ml_error=falha_callback", request.url))
   }
 }

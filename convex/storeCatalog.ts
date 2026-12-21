@@ -80,114 +80,51 @@ async function toPublicProduct(ctx: QueryCtx, product: Doc<"storeProducts">) {
 async function listPublishedStoreProducts(
   ctx: QueryCtx,
   limit: number,
-  branchOrganizationId: Id<"organizations"> | null,
+  branchOrganizationId: Id<"organizations">,
 ) {
-  if (branchOrganizationId) {
-    try {
-      return await ctx.db
-        .query("storeProducts")
-        .withIndex("by_organization_status", (q) =>
-          q.eq("organizationId", branchOrganizationId).eq("status", "published"),
-        )
-        .order("asc")
-        .take(limit)
-    } catch (error) {
-      console.error("[storeCatalog] fallback to legacy by_status index", {
-        branchOrganizationId,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  return await ctx.db
+  return ctx.db
     .query("storeProducts")
-    .withIndex("by_status", (q) => q.eq("status", "published"))
+    .withIndex("by_organization_status", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("status", "published"),
+    )
     .order("asc")
     .take(limit)
 }
-
 async function listPublishedStoreCategories(
   ctx: QueryCtx,
   limit: number,
-  branchOrganizationId: Id<"organizations"> | null,
+  branchOrganizationId: Id<"organizations">,
 ) {
-  if (branchOrganizationId) {
-    try {
-      return await ctx.db
-        .query("storeCategories")
-        .withIndex("by_organization_status", (q) =>
-          q.eq("organizationId", branchOrganizationId).eq("status", "published"),
-        )
-        .order("asc")
-        .take(limit)
-    } catch (error) {
-      console.error("[storeCatalog] fallback to legacy category by_status index", {
-        branchOrganizationId,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  return await ctx.db
+  return ctx.db
     .query("storeCategories")
-    .withIndex("by_status", (q) => q.eq("status", "published"))
+    .withIndex("by_organization_status", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("status", "published"),
+    )
     .order("asc")
     .take(limit)
 }
-
 async function getStoreProductBySlug(
   ctx: QueryCtx,
   slug: string,
-  branchOrganizationId: Id<"organizations"> | null,
+  branchOrganizationId: Id<"organizations">,
 ) {
-  if (branchOrganizationId) {
-    try {
-      return await ctx.db
-        .query("storeProducts")
-        .withIndex("by_organization_slug", (q) =>
-          q.eq("organizationId", branchOrganizationId).eq("slug", slug),
-        )
-        .first()
-    } catch (error) {
-      console.error("[storeCatalog] fallback to legacy product by_slug index", {
-        branchOrganizationId,
-        slug,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  return await ctx.db
+  return ctx.db
     .query("storeProducts")
-    .withIndex("by_slug", (q) => q.eq("slug", slug))
+    .withIndex("by_organization_slug", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+    )
     .first()
 }
-
 async function getStoreCategoryBySlug(
   ctx: QueryCtx,
   slug: string,
-  branchOrganizationId: Id<"organizations"> | null,
+  branchOrganizationId: Id<"organizations">,
 ) {
-  if (branchOrganizationId) {
-    try {
-      return await ctx.db
-        .query("storeCategories")
-        .withIndex("by_organization_slug", (q) =>
-          q.eq("organizationId", branchOrganizationId).eq("slug", slug),
-        )
-        .first()
-    } catch (error) {
-      console.error("[storeCatalog] fallback to legacy category by_slug index", {
-        branchOrganizationId,
-        slug,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  return await ctx.db
+  return ctx.db
     .query("storeCategories")
-    .withIndex("by_slug", (q) => q.eq("slug", slug))
+    .withIndex("by_organization_slug", (q) =>
+      q.eq("organizationId", branchOrganizationId).eq("slug", slug),
+    )
     .first()
 }
 

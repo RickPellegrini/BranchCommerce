@@ -1,5 +1,4 @@
-import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
-
-export default async function TiPage() {
-  return <AuthenticatedModulePage module="connections" />
+import { redirect } from "next/navigation"
+export default function Page() {
+  redirect("/mercado-livre")
 }

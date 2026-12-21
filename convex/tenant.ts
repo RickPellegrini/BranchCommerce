@@ -1,4 +1,4 @@
-import type { Id } from "./_generated/dataModel"
+import type { Doc, Id } from "./_generated/dataModel"
 import type { MutationCtx, QueryCtx } from "./_generated/server"
 
 export const organizationRoles = [
@@ -13,6 +13,8 @@ export type OrganizationRole = (typeof organizationRoles)[number]
 
 export type OrganizationPermission =
   | "finance:manage"
+  | "marketplace:view"
+  | "documents:view"
   | "stock:manage"
   | "integrations:manage"
   | "documents:manage"
@@ -26,16 +28,15 @@ type AuthenticatedUser = {
   authUserId: string
   clerkUserId: string
   email: string | undefined
+  emailVerified: boolean
   name: string | undefined
-}
-
-function normalizeEmail(value?: string) {
-  return value?.trim().toLowerCase()
 }
 
 const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermission>> = {
   owner: new Set([
     "finance:manage",
+    "marketplace:view",
+    "documents:view",
     "stock:manage",
     "integrations:manage",
     "documents:manage",
@@ -45,6 +46,8 @@ const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermissi
   ]),
   admin: new Set([
     "finance:manage",
+    "marketplace:view",
+    "documents:view",
     "stock:manage",
     "integrations:manage",
     "documents:manage",
@@ -52,10 +55,16 @@ const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermissi
     "store:manage",
     "members:manage",
   ]),
-  finance: new Set(["finance:manage", "reports:view"]),
-  stock: new Set(["stock:manage", "reports:view"]),
-  operator: new Set(["stock:manage"]),
-  viewer: new Set(["reports:view"]),
+  finance: new Set([
+    "finance:manage",
+    "reports:view",
+    "marketplace:view",
+    "documents:view",
+    "documents:manage",
+  ]),
+  stock: new Set(["stock:manage", "marketplace:view"]),
+  operator: new Set(["marketplace:view"]),
+  viewer: new Set(["marketplace:view"]),
 }
 
 export type ActiveOrg = {
@@ -75,6 +84,7 @@ export async function requireAuthenticatedUser(ctx: Pick<TenantCtx, "auth">) {
     authUserId: identity.tokenIdentifier,
     clerkUserId: identity.subject,
     email: identity.email,
+    emailVerified: identity.emailVerified === true,
     name: identity.name,
   }
 }
@@ -88,13 +98,15 @@ function csvSet(value?: string) {
   )
 }
 
-export function isPlatformAdminUser(user: Pick<AuthenticatedUser, "authUserId" | "email">) {
+export function isPlatformAdminUser(
+  user: Pick<AuthenticatedUser, "authUserId" | "email" | "emailVerified">,
+) {
   const authUserIds = csvSet(process.env.PLATFORM_ADMIN_AUTH_USER_IDS)
   const emails = csvSet(process.env.PLATFORM_ADMIN_EMAILS ?? process.env.ADMIN_EMAILS)
 
   return (
     authUserIds.has(user.authUserId.toLowerCase()) ||
-    (user.email ? emails.has(user.email.toLowerCase()) : false)
+    (user.emailVerified && user.email ? emails.has(user.email.toLowerCase()) : false)
   )
 }
 
@@ -107,88 +119,59 @@ export async function requirePlatformAdmin(ctx: Pick<TenantCtx, "auth">) {
   throw new Error("Usuario sem acesso de plataforma.")
 }
 
+/** Never infer membership from an email address or an unscoped Clerk subject. */
+export async function findActiveMembership(
+  ctx: TenantCtx,
+  authUserId: string,
+  organizationId?: Id<"organizations">,
+): Promise<{ organization: Doc<"organizations">; membership: Doc<"organizationMembers"> } | null> {
+  const preference = organizationId
+    ? null
+    : await ctx.db
+        .query("userOrganizationPreferences")
+        .withIndex("by_auth_user", (q) => q.eq("authUserId", authUserId))
+        .unique()
+  const selectedId = organizationId ?? preference?.activeOrganizationId
+  if (selectedId) {
+    const membership = await ctx.db
+      .query("organizationMembers")
+      .withIndex("by_organization_and_auth_user", (q) =>
+        q.eq("organizationId", selectedId).eq("authUserId", authUserId),
+      )
+      .unique()
+    if (!membership || membership.status !== "active") return null
+    const organization = await ctx.db.get(selectedId)
+    return organization?.status === "active" ? { organization, membership } : null
+  }
+
+  // Users without a selection must explicitly select when they have multiple memberships.
+  const memberships = await ctx.db
+    .query("organizationMembers")
+    .withIndex("by_auth_user_status", (q) => q.eq("authUserId", authUserId).eq("status", "active"))
+    .take(2)
+  if (memberships.length !== 1) return null
+  const membership = memberships[0]
+  const organization = await ctx.db.get(membership.organizationId)
+  return organization?.status === "active" ? { organization, membership } : null
+}
+
 export async function requireActiveOrg(
   ctx: TenantCtx,
   organizationId?: Id<"organizations">,
 ): Promise<ActiveOrg> {
   const user = await requireAuthenticatedUser(ctx)
-  let membership = null
-  const normalizedEmail = normalizeEmail(user.email)
-
-  if (organizationId) {
-    membership = await ctx.db
-      .query("organizationMembers")
-      .withIndex("by_organization_and_auth_user", (q) =>
-        q.eq("organizationId", organizationId).eq("authUserId", user.authUserId),
-      )
-      .unique()
-
-    if (!membership && normalizedEmail) {
-      membership = await ctx.db
-        .query("organizationMembers")
-        .withIndex("by_organization_and_normalized_email", (q) =>
-          q.eq("organizationId", organizationId).eq("normalizedEmail", normalizedEmail),
-        )
-        .first()
-    }
-  } else {
-    const preference = await ctx.db
-      .query("userOrganizationPreferences")
-      .withIndex("by_auth_user", (q) => q.eq("authUserId", user.authUserId))
-      .first()
-
-    if (preference) {
-      membership = await ctx.db
-        .query("organizationMembers")
-        .withIndex("by_organization_and_auth_user", (q) =>
-          q.eq("organizationId", preference.activeOrganizationId).eq("authUserId", user.authUserId),
-        )
-        .unique()
-    }
-
-    if (!membership || membership.status !== "active") {
-      membership = await ctx.db
-        .query("organizationMembers")
-        .withIndex("by_auth_user_status", (q) =>
-          q.eq("authUserId", user.authUserId).eq("status", "active"),
-        )
-        .first()
-    }
-
-    if ((!membership || membership.status !== "active") && user.clerkUserId) {
-      membership = await ctx.db
-        .query("organizationMembers")
-        .withIndex("by_clerk_user_status", (q) =>
-          q.eq("clerkUserId", user.clerkUserId).eq("status", "active"),
-        )
-        .first()
-    }
-
-    if ((!membership || membership.status !== "active") && normalizedEmail) {
-      membership = await ctx.db
-        .query("organizationMembers")
-        .withIndex("by_normalized_email_status", (q) =>
-          q.eq("normalizedEmail", normalizedEmail).eq("status", "active"),
-        )
-        .first()
-    }
-  }
-
-  if (!membership || membership.status !== "active") {
-    throw new Error("Usuario sem acesso a organizacao.")
-  }
-
-  const organization = await ctx.db.get(membership.organizationId)
-  if (!organization || organization.status !== "active") {
-    throw new Error("Organizacao indisponivel.")
-  }
-
+  const current = await findActiveMembership(ctx, user.authUserId, organizationId)
+  if (!current) throw new Error("Usuario sem acesso a organizacao.")
   return {
-    organizationId: membership.organizationId,
+    organizationId: current.organization._id,
     authUserId: user.authUserId,
     clerkUserId: user.clerkUserId,
-    role: membership.role,
+    role: current.membership.role,
   }
+}
+
+export function hasOrgPermission(role: OrganizationRole, permission: OrganizationPermission) {
+  return rolePermissions[role].has(permission)
 }
 
 export async function requireOrgPermission(
@@ -197,7 +180,7 @@ export async function requireOrgPermission(
   organizationId?: Id<"organizations">,
 ) {
   const activeOrg = await requireActiveOrg(ctx, organizationId)
-  if (!rolePermissions[activeOrg.role].has(permission)) {
+  if (!hasOrgPermission(activeOrg.role, permission)) {
     throw new Error("Usuario sem permissao para esta operacao.")
   }
   return activeOrg

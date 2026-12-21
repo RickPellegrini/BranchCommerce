@@ -1,3 +1,6 @@
+import "server-only"
+import type { Id } from "@/convex/_generated/dataModel"
+import { getStoreServerKey } from "@/lib/store/server-key"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { encryptToken, decryptToken, isEncrypted } from "@/lib/crypto/token-cipher"
@@ -16,13 +19,21 @@ function safeEncrypt(value: string): string {
   return isEncrypted(value) ? value : encryptToken(value)
 }
 
-export async function getMpConnectionByAppUser(appUserId: string) {
+export async function getMpConnectionByAppUser(
+  appUserId: string,
+  organizationId?: Id<"organizations">,
+) {
   const client = await getConvexHttpClient({ requireAuth: true })
-  return client.query(api.mercadopago.getConnectionByAppUser, { appUserId })
+  return client.query(api.mercadopago.getConnectionByAppUser, {
+    appUserId,
+    organizationId,
+    serverKey: getStoreServerKey(),
+  })
 }
 
 export async function upsertMpConnection(params: {
   appUserId: string
+  organizationId?: Id<"organizations">
   mpUserId: string
   accessToken: string
   refreshToken: string
@@ -36,6 +47,7 @@ export async function upsertMpConnection(params: {
   const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadopago.upsertConnection, {
     ...params,
+    serverKey: getStoreServerKey(),
     accessToken: safeEncrypt(params.accessToken),
     refreshToken: safeEncrypt(params.refreshToken),
   })
@@ -43,6 +55,8 @@ export async function upsertMpConnection(params: {
 
 export async function updateMpTokens(params: {
   appUserId: string
+  organizationId: Id<"organizations">
+  accountId: Id<"mercadoPagoAccounts">
   accessToken: string
   refreshToken: string
   tokenType?: string
@@ -53,6 +67,7 @@ export async function updateMpTokens(params: {
   const client = await getConvexHttpClient({ requireAuth: true })
   await client.mutation(api.mercadopago.updateTokens, {
     ...params,
+    serverKey: getStoreServerKey(),
     accessToken: safeEncrypt(params.accessToken),
     refreshToken: safeEncrypt(params.refreshToken),
   })
@@ -79,6 +94,8 @@ async function refreshConnection(connection: Exclude<MpConnection, null>) {
 
   await updateMpTokens({
     appUserId: connection.appUserId,
+    organizationId: connection.organizationId,
+    accountId: connection._id,
     accessToken: refreshed.access_token,
     refreshToken: refreshed.refresh_token,
     tokenType: refreshed.token_type,
@@ -98,8 +115,11 @@ async function refreshConnection(connection: Exclude<MpConnection, null>) {
   }
 }
 
-export async function getValidMpConnection(appUserId: string) {
-  const raw = await getMpConnectionByAppUser(appUserId)
+export async function getValidMpConnection(
+  appUserId: string,
+  organizationId?: Id<"organizations">,
+) {
+  const raw = await getMpConnectionByAppUser(appUserId, organizationId)
   if (!raw) return null
 
   const connection = decryptConnection(raw)

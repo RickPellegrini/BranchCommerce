@@ -4,7 +4,10 @@ import path from "path"
 import { NextResponse } from "next/server"
 import { zipSync } from "fflate"
 
-import { requireAdminAppUser } from "@/lib/auth/server"
+import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
+import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
+import { bindExtensionOrigin, extensionOrigin } from "@/lib/branch-hunter/package-origin"
 
 async function collectFiles(
   rootDir: string,
@@ -27,13 +30,27 @@ async function collectFiles(
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    await requireAdminAppUser()
+    await requireAuthenticatedAppUserId()
+    const client = await getConvexHttpClient({ requireAuth: true })
+    if (!(await client.query(api.organizations.getCurrent, {})))
+      return NextResponse.json({ ok: false, error: "Empresa nao selecionada." }, { status: 403 })
 
     const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
     const zipFiles: Record<string, Uint8Array> = {}
     await collectFiles(extensionRoot, extensionRoot, zipFiles)
+    bindExtensionOrigin(
+      zipFiles,
+      extensionOrigin(
+        {
+          VERCEL_ENV: process.env.VERCEL_ENV,
+          VERCEL_URL: process.env.VERCEL_URL,
+          VERCEL_BRANCH_URL: process.env.VERCEL_BRANCH_URL,
+        },
+        request.url,
+      ),
+    )
     const zipContent = zipSync(zipFiles, { level: 6 })
 
     return new NextResponse(Buffer.from(zipContent), {

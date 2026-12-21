@@ -1,14 +1,15 @@
+import { AuthShell } from "@/components/workspace/auth-shell"
 import { SignUp } from "@clerk/nextjs"
 
 export default function SignUpPage() {
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
+    <AuthShell>
       <SignUp
         routing="path"
         path="/sign-up"
         signInUrl="/sign-in"
         fallbackRedirectUrl="/dashboard"
       />
-    </main>
+    </AuthShell>
   )
 }

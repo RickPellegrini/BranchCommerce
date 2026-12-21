@@ -3,12 +3,13 @@ import { v } from "convex/values"
 import type { Doc, Id } from "./_generated/dataModel"
 import {
   internalQuery,
+  internalMutation,
   mutation,
   query,
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server"
-import { requireAuthenticatedUser, requireOrgPermission } from "./tenant"
+import { findActiveMembership, requireAuthenticatedUser, requireOrgPermission } from "./tenant"
 
 const roleValidator = v.union(
   v.literal("owner"),
@@ -67,68 +68,14 @@ async function upsertActiveOrganizationPreference(
   })
 }
 
-type MembershipLookupUser = {
-  authUserId: string
-  clerkUserId?: string
-  email?: string
+async function getCurrentMembership(ctx: TenantCtx, user: { authUserId: string }) {
+  return findActiveMembership(ctx, user.authUserId)
 }
 
-async function getCurrentMembership(ctx: TenantCtx, user: MembershipLookupUser) {
-  const preference = await ctx.db
-    .query("userOrganizationPreferences")
-    .withIndex("by_auth_user", (q) => q.eq("authUserId", user.authUserId))
-    .first()
-
-  if (preference) {
-    const preferredMembership = await ctx.db
-      .query("organizationMembers")
-      .withIndex("by_organization_and_auth_user", (q) =>
-        q.eq("organizationId", preference.activeOrganizationId).eq("authUserId", user.authUserId),
-      )
-      .unique()
-
-    if (preferredMembership?.status === "active") {
-      const organization = await ctx.db.get(preferredMembership.organizationId)
-      if (organization?.status === "active") {
-        return { organization, membership: preferredMembership }
-      }
-    }
+function assertManageableRole(actorRole: OrganizationRole, targetRole: OrganizationRole) {
+  if (actorRole !== "owner" && (targetRole === "owner" || targetRole === "admin")) {
+    throw new Error("Somente o proprietario pode gerenciar proprietarios e administradores.")
   }
-
-  const fallbackMembership = await ctx.db
-    .query("organizationMembers")
-    .withIndex("by_auth_user_status", (q) =>
-      q.eq("authUserId", user.authUserId).eq("status", "active"),
-    )
-    .first()
-
-  const clerkMembership =
-    fallbackMembership ??
-    (user.clerkUserId
-      ? await ctx.db
-          .query("organizationMembers")
-          .withIndex("by_clerk_user_status", (q) =>
-            q.eq("clerkUserId", user.clerkUserId).eq("status", "active"),
-          )
-          .first()
-      : null)
-
-  const normalizedEmail = user.email ? normalizeEmail(user.email) : undefined
-  const emailMembership =
-    clerkMembership ??
-    (normalizedEmail
-      ? await ctx.db
-          .query("organizationMembers")
-          .withIndex("by_normalized_email_status", (q) =>
-            q.eq("normalizedEmail", normalizedEmail).eq("status", "active"),
-          )
-          .first()
-      : null)
-
-  if (!emailMembership) return null
-  const organization = await ctx.db.get(emailMembership.organizationId)
-  if (!organization || organization.status !== "active") return null
-  return { organization, membership: emailMembership }
 }
 
 async function ensureNotLastOwner(
@@ -136,12 +83,12 @@ async function ensureNotLastOwner(
   membership: Doc<"organizationMembers">,
   nextRole?: OrganizationRole,
 ) {
-  if (membership.role !== "owner" || nextRole === "owner") return
+  if (membership.role !== "owner" || membership.status !== "active" || nextRole === "owner") return
 
   const activeOwners = await ctx.db
     .query("organizationMembers")
-    .withIndex("by_organization_and_role", (q) =>
-      q.eq("organizationId", membership.organizationId).eq("role", "owner"),
+    .withIndex("by_organization_and_role_and_status", (q) =>
+      q.eq("organizationId", membership.organizationId).eq("role", "owner").eq("status", "active"),
     )
     .take(2)
   const activeOwnerCount = activeOwners.filter((owner) => owner.status === "active").length
@@ -195,7 +142,7 @@ export const acceptPendingInvitations = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await requireAuthenticatedUser(ctx)
-    if (!user.email) return { accepted: 0, organizations: [] }
+    if (!user.email || !user.emailVerified) return { accepted: 0, organizations: [] }
 
     const normalizedEmail = assertValidEmail(user.email)
     const invitations = await ctx.db
@@ -218,6 +165,36 @@ export const acceptPendingInvitations = mutation({
           q.eq("organizationId", invitation.organizationId).eq("authUserId", user.authUserId),
         )
         .unique()
+
+      if (
+        existingMembership?.status === "active" ||
+        (existingMembership?.status === "disabled" &&
+          invitation.updatedAt <= existingMembership.updatedAt)
+      ) {
+        await ctx.db.patch(invitation._id, { status: "cancelled", updatedAt: now })
+        continue
+      }
+      const inviter = await findActiveMembership(
+        ctx,
+        invitation.invitedByUserId,
+        invitation.organizationId,
+      )
+      const platformProvisioning =
+        !inviter &&
+        organization.isPlatform === false &&
+        organization.createdByUserId === invitation.invitedByUserId &&
+        invitation.role === "owner" &&
+        !(await ctx.db
+          .query("organizationMembers")
+          .withIndex("by_organization_and_role_and_status", (q) =>
+            q.eq("organizationId", organization._id).eq("role", "owner").eq("status", "active"),
+          )
+          .first())
+      if (!platformProvisioning) {
+        if (!inviter || !["owner", "admin"].includes(inviter.membership.role)) continue
+        if (inviter.membership.role !== "owner" && ["owner", "admin"].includes(invitation.role))
+          continue
+      }
 
       if (existingMembership) {
         await ctx.db.patch(existingMembership._id, {
@@ -251,7 +228,7 @@ export const acceptPendingInvitations = mutation({
       acceptedOrganizations.push(invitation.organizationId)
     }
 
-    if (acceptedOrganizations.length > 0) {
+    if (acceptedOrganizations.length > 0 && !(await getCurrentMembership(ctx, user))) {
       await upsertActiveOrganizationPreference(ctx, user.authUserId, acceptedOrganizations[0])
     }
 
@@ -328,7 +305,7 @@ export const createOwned = mutation({
   },
 })
 
-export const addMember = mutation({
+export const addMember = internalMutation({
   args: {
     organizationId: v.id("organizations"),
     authUserId: v.string(),
@@ -337,7 +314,8 @@ export const addMember = mutation({
     role: roleValidator,
   },
   handler: async (ctx, args) => {
-    await requireOrgPermission(ctx, "members:manage", args.organizationId)
+    const actor = await requireOrgPermission(ctx, "members:manage", args.organizationId)
+    assertManageableRole(actor.role, args.role)
     const now = Date.now()
     const normalizedEmail = args.email ? assertValidEmail(args.email) : undefined
     const existing = await ctx.db
@@ -348,6 +326,7 @@ export const addMember = mutation({
       .first()
 
     if (existing) {
+      assertManageableRole(actor.role, existing.role)
       await ensureNotLastOwner(ctx, existing, args.role)
       await ctx.db.patch(existing._id, {
         email: args.email ?? existing.email,
@@ -381,6 +360,7 @@ export const inviteMember = mutation({
   },
   handler: async (ctx, args) => {
     const activeOrg = await requireOrgPermission(ctx, "members:manage", args.organizationId)
+    assertManageableRole(activeOrg.role, args.role)
     const normalizedEmail = assertValidEmail(args.email)
     const now = Date.now()
 
@@ -456,7 +436,8 @@ export const cancelInvitation = mutation({
   handler: async (ctx, args) => {
     const invitation = await ctx.db.get(args.invitationId)
     if (!invitation) throw new Error("Convite nao encontrado.")
-    await requireOrgPermission(ctx, "members:manage", invitation.organizationId)
+    const actor = await requireOrgPermission(ctx, "members:manage", invitation.organizationId)
+    assertManageableRole(actor.role, invitation.role)
 
     if (invitation.status !== "pending") return invitation._id
     await ctx.db.patch(invitation._id, { status: "cancelled", updatedAt: Date.now() })
@@ -472,7 +453,9 @@ export const updateMemberRole = mutation({
   handler: async (ctx, args) => {
     const membership = await ctx.db.get(args.memberId)
     if (!membership) throw new Error("Membro nao encontrado.")
-    await requireOrgPermission(ctx, "members:manage", membership.organizationId)
+    const actor = await requireOrgPermission(ctx, "members:manage", membership.organizationId)
+    assertManageableRole(actor.role, membership.role)
+    assertManageableRole(actor.role, args.role)
     await ensureNotLastOwner(ctx, membership, args.role)
     await ctx.db.patch(membership._id, { role: args.role, updatedAt: Date.now() })
     return membership._id
@@ -485,7 +468,8 @@ export const disableMember = mutation({
     const user = await requireAuthenticatedUser(ctx)
     const membership = await ctx.db.get(args.memberId)
     if (!membership) throw new Error("Membro nao encontrado.")
-    await requireOrgPermission(ctx, "members:manage", membership.organizationId)
+    const actor = await requireOrgPermission(ctx, "members:manage", membership.organizationId)
+    assertManageableRole(actor.role, membership.role)
 
     if (membership.authUserId === user.authUserId) {
       throw new Error("Voce nao pode remover seu proprio acesso.")

@@ -1,8 +1,5 @@
 {
-  "crons": [
-    {
-      "path": "/api/mp/reports/sync",
-      "schedule": "0 8 * * *"
-    }
-  ]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": { "deploymentEnabled": { "main": false, "v2": false } },
+  "crons": []
 }

@@ -46,7 +46,10 @@ export async function requireAdminAppUser() {
   }
 
   const email = getPrimaryEmailFromUser(user)
-  if (!isAdminEmail(email)) {
+  const verified =
+    user.emailAddresses.find((address) => address.id === user.primaryEmailAddressId)?.verification
+      ?.status === "verified"
+  if (!verified || !isAdminEmail(email)) {
     throw new Error("Usuario sem acesso administrativo.")
   }
 
@@ -61,7 +64,10 @@ export async function requireAdminAppUserOrRedirect(signInUrl = "/sign-in") {
 
   const user = await currentUser()
   const email = getPrimaryEmailFromUser(user)
-  if (!user || !isAdminEmail(email)) {
+  const verified =
+    user?.emailAddresses.find((address) => address.id === user.primaryEmailAddressId)?.verification
+      ?.status === "verified"
+  if (!user || !verified || !isAdminEmail(email)) {
     redirect(getSwitchAccountSignInUrl(signInUrl))
   }
 

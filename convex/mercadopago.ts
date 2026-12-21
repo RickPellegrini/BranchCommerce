@@ -1,4 +1,5 @@
 import { v } from "convex/values"
+import { requireIntegrationServerKey } from "./integrationAccess"
 
 import { mutation, query } from "./_generated/server"
 import type { Id } from "./_generated/dataModel"
@@ -14,41 +15,48 @@ type IntegrationScope = {
 async function resolveIntegrationScope(
   ctx: IntegrationCtx,
   permission?: OrganizationPermission,
+  organizationId?: Id<"organizations">,
 ): Promise<IntegrationScope> {
   const activeOrg = permission
-    ? await requireOrgPermission(ctx, permission)
-    : await requireActiveOrg(ctx)
+    ? await requireOrgPermission(ctx, permission, organizationId)
+    : await requireActiveOrg(ctx, organizationId)
   return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
 export const getConnectionByAppUser = query({
-  args: { appUserId: v.optional(v.string()) },
-  handler: async (ctx) => {
-    const scope = await resolveIntegrationScope(ctx)
+  args: {
+    appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "reports:view", args.organizationId)
     return ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_organization", (queryBuilder) =>
-        queryBuilder.eq("organizationId", scope.organizationId),
-      )
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .first()
   },
 })
 
 export const getConnectionByMpUser = query({
-  args: {
-    mpUserId: v.string(),
-  },
+  args: { mpUserId: v.string(), serverKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    return ctx.db
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "reports:view")
+    const account = await ctx.db
       .query("mercadoPagoAccounts")
-      .withIndex("by_mp_user", (queryBuilder) => queryBuilder.eq("mpUserId", args.mpUserId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .first()
+    return account?.mpUserId === args.mpUserId ? account : null
   },
 })
 
 export const upsertConnection = mutation({
   args: {
     appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
     mpUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -60,7 +68,18 @@ export const upsertConnection = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage", args.organizationId)
+    const linkedAccounts = await ctx.db
+      .query("mercadoPagoAccounts")
+      .withIndex("by_mp_user", (q) => q.eq("mpUserId", args.mpUserId))
+      .take(2)
+    if (
+      linkedAccounts.some((account) => account.organizationId !== scope.organizationId) ||
+      linkedAccounts.length > 1
+    ) {
+      throw new Error("Conta marketplace ja vinculada a outra empresa.")
+    }
     const now = Date.now()
     const existing = await ctx.db
       .query("mercadoPagoAccounts")
@@ -106,7 +125,10 @@ export const upsertConnection = mutation({
 
 export const updateTokens = mutation({
   args: {
+    accountId: v.optional(v.id("mercadoPagoAccounts")),
     appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
     accessToken: v.string(),
     refreshToken: v.string(),
     tokenType: v.optional(v.string()),
@@ -115,7 +137,8 @@ export const updateTokens = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx)
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "reports:view", args.organizationId)
     const existing = await ctx.db
       .query("mercadoPagoAccounts")
       .withIndex("by_organization", (queryBuilder) =>
@@ -123,7 +146,7 @@ export const updateTokens = mutation({
       )
       .first()
 
-    if (!existing) {
+    if (!existing || !args.accountId || existing._id !== args.accountId) {
       throw new Error("Conta do Mercado Pago nao conectada.")
     }
 
@@ -395,7 +418,7 @@ export const addReportSyncRun = mutation({
 export const getLatestPendingReportSyncRun = query({
   args: { appUserId: v.optional(v.string()) },
   handler: async (ctx) => {
-    const scope = await resolveIntegrationScope(ctx)
+    const scope = await resolveIntegrationScope(ctx, "reports:view")
     const runs = await ctx.db
       .query("mpReportSyncRuns")
       .withIndex("by_organization", (queryBuilder) =>
@@ -416,7 +439,7 @@ export const getSuccessfulReportSyncRunByFile = query({
     fileName: v.string(),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx)
+    const scope = await resolveIntegrationScope(ctx, "reports:view")
     const runs = await ctx.db
       .query("mpReportSyncRuns")
       .withIndex("by_organization", (queryBuilder) =>
@@ -485,7 +508,7 @@ const syncStatusValidator = v.union(
 export const getSyncStatuses = query({
   args: { appUserId: v.optional(v.string()) },
   handler: async (ctx) => {
-    const scope = await resolveIntegrationScope(ctx)
+    const scope = await resolveIntegrationScope(ctx, "reports:view")
     return ctx.db
       .query("externalSyncStatus")
       .withIndex("by_organization", (queryBuilder) =>
@@ -507,7 +530,7 @@ export const upsertSyncStatus = mutation({
     statsJson: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx)
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
     const now = Date.now()
     const existing = await ctx.db
       .query("externalSyncStatus")

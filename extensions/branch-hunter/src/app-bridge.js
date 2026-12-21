@@ -1,54 +1,39 @@
-;(() => {
-  const PAGE_SOURCE = "branchcommerce"
-  const EXT_SOURCE = "branch-hunter-extension"
-
-  window.postMessage(
-    {
-      source: EXT_SOURCE,
-      type: "BRANCH_HUNTER_EXTENSION_READY",
-    },
-    window.location.origin,
-  )
-
-  chrome.runtime.onMessage.addListener((message) => {
-    if (!message || message.type !== "BRANCH_HUNTER_STOCK_SCAN_PARTIAL") return
-    window.postMessage(
-      {
-        source: EXT_SOURCE,
-        type: "BRANCH_HUNTER_STOCK_SCAN_PARTIAL",
-        requestId: message.requestId,
-        result: message.result,
-      },
-      window.location.origin,
-    )
-  })
-
-  window.addEventListener("message", (event) => {
-    if (event.source !== window) return
-    const message = event.data
-    if (!message || message.source !== PAGE_SOURCE) return
-    if (message.type !== "BRANCH_HUNTER_STOCK_SCAN") return
-
-    chrome.runtime.sendMessage(
-      {
-        type: "BRANCH_HUNTER_STOCK_SCAN",
-        requestId: message.requestId,
-        items: Array.isArray(message.items) ? message.items : [],
-      },
-      (response) => {
-        window.postMessage(
-          {
-            source: EXT_SOURCE,
-            type: "BRANCH_HUNTER_STOCK_SCAN_RESULT",
-            requestId: message.requestId,
-            response: response || {
-              ok: false,
-              error: chrome.runtime.lastError?.message || "Extensao indisponivel.",
-            },
-          },
-          window.location.origin,
-        )
-      },
-    )
-  })
-})()
+// Runs only on the trusted BranchCommerce origin. Never forwards a session token.
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || message?.type !== "BRANCH_V2_QUOTE") return false
+  ;(async () => {
+    try {
+      const contextResponse = await fetch("/api/workspace/context", {
+        credentials: "same-origin",
+        cache: "no-store",
+      })
+      const context = await contextResponse.json()
+      if (!contextResponse.ok || !context.ok)
+        throw new Error("Entre no BranchCommerce e selecione a empresa.")
+      const allowed = [
+        "price",
+        "category_id",
+        "listing_type_id",
+        "logistic_type",
+        "shipping_mode",
+        "billable_weight",
+      ]
+      const params = new URLSearchParams({ organizationId: context.data.organizationId })
+      for (const key of allowed) params.set(key, String(message.params?.[key] ?? ""))
+      const response = await fetch("/api/ml/quote?" + params, {
+        credentials: "same-origin",
+        cache: "no-store",
+      })
+      const result = await response.json()
+      if (!response.ok || !result.ok || result.data.organizationId !== context.data.organizationId)
+        throw new Error(result.error || "Tarifa indisponível.")
+      respond({ ok: true, fee: result.data.saleFee, company: context.data.name })
+    } catch (error) {
+      respond({
+        ok: false,
+        error: error instanceof Error ? error.message : "Falha ao consultar tarifa.",
+      })
+    }
+  })()
+  return true
+})

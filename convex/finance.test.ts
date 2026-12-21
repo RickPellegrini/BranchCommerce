@@ -7,13 +7,22 @@ import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
 
+async function setup() {
+  const t = convexTest(schema, modules)
+  const user1 = t.withIdentity({ subject: "user1", issuer: "https://test.example" })
+  const user2 = t.withIdentity({ subject: "user2", issuer: "https://test.example" })
+  await user1.mutation(api.organizations.createOwned, { name: "First business" })
+  await user2.mutation(api.organizations.createOwned, { name: "Second business" })
+  return { user1, user2 }
+}
+
 describe("finance", () => {
   // ── addCategory ───────────────────────────────────────────────────
 
   describe("addCategory", () => {
     it("inserts a category and returns its id", async () => {
-      const t = convexTest(schema, modules)
-      const id = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const id = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Vendas",
         kind: "income",
@@ -22,13 +31,13 @@ describe("finance", () => {
     })
 
     it("stores name, kind, and timestamps", async () => {
-      const t = convexTest(schema, modules)
-      const id = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const id = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Operacional",
         kind: "expense",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const cat = data.categories.find((c) => c._id === id)
       expect(cat).toBeTruthy()
       expect(cat!.name).toBe("Operacional")
@@ -41,30 +50,30 @@ describe("finance", () => {
 
   describe("updateCategory", () => {
     it("updates category name", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Old Name",
         kind: "expense",
       })
-      await t.mutation(api.finance.updateCategory, {
+      await user1.mutation(api.finance.updateCategory, {
         userId: "user1",
         categoryId: catId,
         name: "New Name",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.categories[0].name).toBe("New Name")
     })
 
     it("throws when userId does not match", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
       await expect(
-        t.mutation(api.finance.updateCategory, {
+        user2.mutation(api.finance.updateCategory, {
           userId: "user2",
           categoryId: catId,
           name: "Hack",
@@ -77,13 +86,13 @@ describe("finance", () => {
 
   describe("addTransaction", () => {
     it("inserts a transaction linked to a valid category", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Vendas",
         kind: "income",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 500,
@@ -95,14 +104,14 @@ describe("finance", () => {
     })
 
     it("throws when categoryId belongs to another user", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
       await expect(
-        t.mutation(api.finance.addTransaction, {
+        user2.mutation(api.finance.addTransaction, {
           userId: "user2",
           kind: "income",
           amount: 100,
@@ -114,13 +123,13 @@ describe("finance", () => {
     })
 
     it("accepts optional fields", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Ops",
         kind: "expense",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "expense",
         amount: 200,
@@ -135,15 +144,15 @@ describe("finance", () => {
     })
 
     it("rejects non-positive values and empty descriptions", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Vendas",
         kind: "income",
       })
 
       await expect(
-        t.mutation(api.finance.addTransaction, {
+        user1.mutation(api.finance.addTransaction, {
           userId: "user1",
           kind: "income",
           amount: 0,
@@ -153,7 +162,7 @@ describe("finance", () => {
         }),
       ).rejects.toThrow("maior que zero")
       await expect(
-        t.mutation(api.finance.addTransaction, {
+        user1.mutation(api.finance.addTransaction, {
           userId: "user1",
           kind: "income",
           amount: 10,
@@ -169,14 +178,14 @@ describe("finance", () => {
 
   describe("addExpenseWithPayment", () => {
     it("sets credit installments to the first day of each month", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Compras",
         kind: "expense",
       })
 
-      await t.mutation(api.finance.addExpenseWithPayment, {
+      await user1.mutation(api.finance.addExpenseWithPayment, {
         userId: "user1",
         amount: 300,
         date: "2025-06-18",
@@ -187,7 +196,7 @@ describe("finance", () => {
         firstChargeDate: "2025-07-20",
       })
 
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const dates = data.transactions
         .sort((a, b) => (a.installmentIndex ?? 0) - (b.installmentIndex ?? 0))
         .map((transaction) => transaction.date)
@@ -196,14 +205,14 @@ describe("finance", () => {
     })
 
     it("keeps the exact total when cents do not divide evenly", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Compras",
         kind: "expense",
       })
 
-      await t.mutation(api.finance.addExpenseWithPayment, {
+      await user1.mutation(api.finance.addExpenseWithPayment, {
         userId: "user1",
         amount: 100,
         date: "2025-06-18",
@@ -213,7 +222,7 @@ describe("finance", () => {
         installmentCount: 3,
       })
 
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.transactions.reduce((total, transaction) => total + transaction.amount, 0)).toBe(
         100,
       )
@@ -224,13 +233,13 @@ describe("finance", () => {
 
   describe("updateTransaction", () => {
     it("updates transaction fields", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 100,
@@ -238,7 +247,7 @@ describe("finance", () => {
         description: "old",
         categoryId: catId,
       })
-      await t.mutation(api.finance.updateTransaction, {
+      await user1.mutation(api.finance.updateTransaction, {
         userId: "user1",
         transactionId: txId,
         kind: "income",
@@ -247,19 +256,19 @@ describe("finance", () => {
         description: "updated",
         categoryId: catId,
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.transactions[0].amount).toBe(200)
       expect(data.transactions[0].description).toBe("updated")
     })
 
     it("throws when transaction belongs to another user", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 100,
@@ -268,7 +277,7 @@ describe("finance", () => {
         categoryId: catId,
       })
       await expect(
-        t.mutation(api.finance.updateTransaction, {
+        user2.mutation(api.finance.updateTransaction, {
           userId: "user2",
           transactionId: txId,
           kind: "income",
@@ -285,13 +294,13 @@ describe("finance", () => {
 
   describe("deleteTransaction", () => {
     it("deletes a regular transaction", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "expense",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "expense",
         amount: 50,
@@ -299,22 +308,22 @@ describe("finance", () => {
         description: "delete me",
         categoryId: catId,
       })
-      await t.mutation(api.finance.deleteTransaction, {
+      await user1.mutation(api.finance.deleteTransaction, {
         userId: "user1",
         transactionId: txId,
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.transactions).toHaveLength(0)
     })
 
     it("blocks deletion of 'Venda online' origin transactions", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Vendas",
         kind: "income",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 300,
@@ -324,7 +333,7 @@ describe("finance", () => {
         origin: "Venda online",
       })
       await expect(
-        t.mutation(api.finance.deleteTransaction, {
+        user1.mutation(api.finance.deleteTransaction, {
           userId: "user1",
           transactionId: txId,
         }),
@@ -332,13 +341,13 @@ describe("finance", () => {
     })
 
     it("throws when transaction not found", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "expense",
       })
-      const txId = await t.mutation(api.finance.addTransaction, {
+      const txId = await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "expense",
         amount: 10,
@@ -347,7 +356,7 @@ describe("finance", () => {
         categoryId: catId,
       })
       await expect(
-        t.mutation(api.finance.deleteTransaction, {
+        user2.mutation(api.finance.deleteTransaction, {
           userId: "user2",
           transactionId: txId,
         }),
@@ -355,13 +364,13 @@ describe("finance", () => {
     })
 
     it("deletes only one credit installment when scope is single", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Compras",
         kind: "expense",
       })
-      await t.mutation(api.finance.addExpenseWithPayment, {
+      await user1.mutation(api.finance.addExpenseWithPayment, {
         userId: "user1",
         amount: 300,
         date: "2025-06-01",
@@ -371,29 +380,29 @@ describe("finance", () => {
         installmentCount: 3,
         firstChargeDate: "2025-07-01",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const middle = data.transactions.find((tx) => tx.installmentIndex === 2)
       expect(middle).toBeTruthy()
 
-      await t.mutation(api.finance.deleteTransaction, {
+      await user1.mutation(api.finance.deleteTransaction, {
         userId: "user1",
         transactionId: middle!._id,
         installmentScope: "single",
       })
 
-      const after = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const after = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(after.transactions).toHaveLength(2)
       expect(after.transactions.map((tx) => tx.installmentIndex).sort()).toEqual([1, 3])
     })
 
     it("deletes this and future credit installments when scope is this_and_future", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Compras",
         kind: "expense",
       })
-      await t.mutation(api.finance.addExpenseWithPayment, {
+      await user1.mutation(api.finance.addExpenseWithPayment, {
         userId: "user1",
         amount: 300,
         date: "2025-06-01",
@@ -403,18 +412,18 @@ describe("finance", () => {
         installmentCount: 3,
         firstChargeDate: "2025-07-01",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const second = data.transactions.find((tx) => tx.installmentIndex === 2)
       expect(second).toBeTruthy()
 
-      const result = await t.mutation(api.finance.deleteTransaction, {
+      const result = await user1.mutation(api.finance.deleteTransaction, {
         userId: "user1",
         transactionId: second!._id,
         installmentScope: "this_and_future",
       })
       expect(result.deletedCount).toBe(2)
 
-      const after = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const after = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(after.transactions).toHaveLength(1)
       expect(after.transactions[0]?.installmentIndex).toBe(1)
     })
@@ -424,13 +433,13 @@ describe("finance", () => {
 
   describe("addBill", () => {
     it("inserts a bill", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Ops",
         kind: "expense",
       })
-      const billId = await t.mutation(api.finance.addBill, {
+      const billId = await user1.mutation(api.finance.addBill, {
         userId: "user1",
         title: "Aluguel",
         amount: 1500,
@@ -440,20 +449,20 @@ describe("finance", () => {
         categoryId: catId,
       })
       expect(billId).toBeTruthy()
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.bills).toHaveLength(1)
       expect(data.bills[0].title).toBe("Aluguel")
     })
 
     it("throws for invalid category", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "expense",
       })
       await expect(
-        t.mutation(api.finance.addBill, {
+        user2.mutation(api.finance.addBill, {
           userId: "user2",
           title: "Bill",
           amount: 100,
@@ -470,13 +479,13 @@ describe("finance", () => {
 
   describe("updateBillStatus", () => {
     it("updates bill status", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "expense",
       })
-      const billId = await t.mutation(api.finance.addBill, {
+      const billId = await user1.mutation(api.finance.addBill, {
         userId: "user1",
         title: "Test",
         amount: 100,
@@ -485,23 +494,23 @@ describe("finance", () => {
         kind: "payable",
         categoryId: catId,
       })
-      await t.mutation(api.finance.updateBillStatus, {
+      await user1.mutation(api.finance.updateBillStatus, {
         userId: "user1",
         billId,
         status: "paid",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.bills[0].status).toBe("paid")
     })
 
     it("throws for wrong user", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "expense",
       })
-      const billId = await t.mutation(api.finance.addBill, {
+      const billId = await user1.mutation(api.finance.addBill, {
         userId: "user1",
         title: "Test",
         amount: 100,
@@ -511,7 +520,7 @@ describe("finance", () => {
         categoryId: catId,
       })
       await expect(
-        t.mutation(api.finance.updateBillStatus, {
+        user2.mutation(api.finance.updateBillStatus, {
           userId: "user2",
           billId,
           status: "paid",
@@ -524,13 +533,13 @@ describe("finance", () => {
 
   describe("getDashboardData", () => {
     it("returns categories, transactions, and bills for user", async () => {
-      const t = convexTest(schema, modules)
-      const catId = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const catId = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
-      await t.mutation(api.finance.addTransaction, {
+      await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 100,
@@ -538,25 +547,25 @@ describe("finance", () => {
         description: "test",
         categoryId: catId,
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.categories).toHaveLength(1)
       expect(data.transactions).toHaveLength(1)
       expect(data.bills).toHaveLength(0)
     })
 
     it("filters transactions by kind", async () => {
-      const t = convexTest(schema, modules)
-      const incCat = await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      const incCat = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Inc",
         kind: "income",
       })
-      const expCat = await t.mutation(api.finance.addCategory, {
+      const expCat = await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Exp",
         kind: "expense",
       })
-      await t.mutation(api.finance.addTransaction, {
+      await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "income",
         amount: 100,
@@ -564,7 +573,7 @@ describe("finance", () => {
         description: "income",
         categoryId: incCat,
       })
-      await t.mutation(api.finance.addTransaction, {
+      await user1.mutation(api.finance.addTransaction, {
         userId: "user1",
         kind: "expense",
         amount: 50,
@@ -572,7 +581,7 @@ describe("finance", () => {
         description: "expense",
         categoryId: expCat,
       })
-      const data = await t.query(api.finance.getDashboardData, {
+      const data = await user1.query(api.finance.getDashboardData, {
         userId: "user1",
         kind: "income",
       })
@@ -581,13 +590,13 @@ describe("finance", () => {
     })
 
     it("does not leak data between users", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.finance.addCategory, {
+      const { user1, user2 } = await setup()
+      await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Cat",
         kind: "income",
       })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user2" })
+      const data = await user2.query(api.finance.getDashboardData, { userId: "user2" })
       expect(data.categories).toHaveLength(0)
     })
   })
@@ -596,9 +605,9 @@ describe("finance", () => {
 
   describe("ensureEcommerceSetup", () => {
     it("creates default e-commerce categories", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const { user1 } = await setup()
+      await user1.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const names = data.categories.map((c) => c.name)
       expect(names).toContain("Vendas de produtos")
       expect(names).toContain("Ferramentas")
@@ -609,22 +618,22 @@ describe("finance", () => {
     })
 
     it("is idempotent (does not duplicate categories)", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
-      await t.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      const { user1 } = await setup()
+      await user1.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
+      await user1.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       expect(data.categories).toHaveLength(6)
     })
 
     it("does not overwrite existing categories with same name", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.finance.addCategory, {
+      const { user1 } = await setup()
+      await user1.mutation(api.finance.addCategory, {
         userId: "user1",
         name: "Vendas de produtos",
         kind: "income",
       })
-      await t.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
-      const data = await t.query(api.finance.getDashboardData, { userId: "user1" })
+      await user1.mutation(api.finance.ensureEcommerceSetup, { userId: "user1" })
+      const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
       const salesCats = data.categories.filter((c) => c.name === "Vendas de produtos")
       expect(salesCats).toHaveLength(1)
     })
