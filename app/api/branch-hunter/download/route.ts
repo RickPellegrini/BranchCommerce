@@ -4,7 +4,9 @@ import path from "path"
 import { NextResponse } from "next/server"
 import { zipSync } from "fflate"
 
-import { requireAdminAppUser } from "@/lib/auth/server"
+import { api } from "@/convex/_generated/api"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
+import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 
 async function collectFiles(
   rootDir: string,
@@ -29,7 +31,10 @@ async function collectFiles(
 
 export async function GET() {
   try {
-    await requireAdminAppUser()
+    await requireAuthenticatedAppUserId()
+    const client = await getConvexHttpClient({ requireAuth: true })
+    if (!(await client.query(api.organizations.getCurrent, {})))
+      return NextResponse.json({ ok: false, error: "Empresa nao selecionada." }, { status: 403 })
 
     const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
     const zipFiles: Record<string, Uint8Array> = {}

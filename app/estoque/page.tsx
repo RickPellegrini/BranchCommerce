@@ -1,5 +1,4 @@
-import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
-
-export default async function EstoquePage() {
-  return <AuthenticatedModulePage module="stock" />
+import { redirect } from "next/navigation"
+export default function Page() {
+  redirect("/dashboard")
 }

@@ -35,10 +35,11 @@ type DocumentScope = {
 async function resolveDocumentScope(
   ctx: DocumentCtx,
   permission?: OrganizationPermission,
+  organizationId?: Id<"organizations">,
 ): Promise<DocumentScope> {
   const activeOrg = permission
-    ? await requireOrgPermission(ctx, permission)
-    : await requireActiveOrg(ctx)
+    ? await requireOrgPermission(ctx, permission, organizationId)
+    : await requireActiveOrg(ctx, organizationId)
   return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
@@ -62,9 +63,9 @@ async function getOwnedDocument(
 }
 
 export const generateUploadUrl = mutation({
-  args: { userId: v.optional(v.string()) },
-  handler: async (ctx) => {
-    await resolveDocumentScope(ctx, "documents:manage")
+  args: { userId: v.optional(v.string()), organizationId: v.optional(v.id("organizations")) },
+  handler: async (ctx, args) => {
+    await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     return await ctx.storage.generateUploadUrl()
   },
 })
@@ -72,10 +73,11 @@ export const generateUploadUrl = mutation({
 export const listDocuments = query({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     status: v.optional(statusValidator),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "reports:view")
+    const scope = await resolveDocumentScope(ctx, "documents:view", args.organizationId)
     const status = args.status ?? "active"
     const documents = await ctx.db
       .query("administrativeDocuments")
@@ -139,10 +141,11 @@ export const listDocuments = query({
 export const getDocumentUrl = query({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     documentId: v.id("administrativeDocuments"),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "reports:view")
+    const scope = await resolveDocumentScope(ctx, "documents:view", args.organizationId)
     const document = await getOwnedDocument(ctx, args.documentId, scope)
     return await ctx.storage.getUrl(document.storageId)
   },
@@ -151,6 +154,7 @@ export const getDocumentUrl = query({
 export const registerDocument = mutation({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     title: v.string(),
     description: v.optional(v.string()),
     category: categoryValidator,
@@ -162,7 +166,7 @@ export const registerDocument = mutation({
     tags: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "documents:manage")
+    const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     const title = args.title.trim()
     const fileName = args.fileName.trim()
 
@@ -195,6 +199,7 @@ export const registerDocument = mutation({
 export const updateDocumentMetadata = mutation({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     documentId: v.id("administrativeDocuments"),
     title: v.string(),
     description: v.optional(v.string()),
@@ -202,7 +207,7 @@ export const updateDocumentMetadata = mutation({
     tags: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "documents:manage")
+    const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     await getOwnedDocument(ctx, args.documentId, scope)
     const title = args.title.trim()
     if (!title) throw new Error("Informe um titulo para o documento.")
@@ -220,10 +225,11 @@ export const updateDocumentMetadata = mutation({
 export const archiveDocument = mutation({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     documentId: v.id("administrativeDocuments"),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "documents:manage")
+    const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     await getOwnedDocument(ctx, args.documentId, scope)
     await ctx.db.patch(args.documentId, {
       status: "archived",
@@ -235,10 +241,11 @@ export const archiveDocument = mutation({
 export const deleteDocument = mutation({
   args: {
     userId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
     documentId: v.id("administrativeDocuments"),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveDocumentScope(ctx, "documents:manage")
+    const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     const document = await getOwnedDocument(ctx, args.documentId, scope)
     await ctx.storage.delete(document.storageId)
     await ctx.db.delete(args.documentId)

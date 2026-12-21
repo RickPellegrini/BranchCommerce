@@ -1,7 +1,7 @@
 "use client"
 
-import { useMutation, useQuery } from "convex/react"
-import { Building2, Send, ShieldCheck, Users } from "lucide-react"
+import { useConvexAuth, useMutation, useQuery } from "convex/react"
+import { Building2, Send, Users } from "lucide-react"
 import Link from "next/link"
 import { FormEvent, useState } from "react"
 
@@ -32,7 +32,7 @@ type Role = "owner" | "admin" | "finance" | "stock" | "operator" | "viewer"
 const roleOptions: { value: Role; label: string }[] = [
   { value: "admin", label: "Admin" },
   { value: "finance", label: "Financeiro" },
-  { value: "stock", label: "Estoque" },
+  { value: "stock", label: "Estoque (legado)" },
   { value: "operator", label: "Operador" },
   { value: "viewer", label: "Leitura" },
   { value: "owner", label: "Owner" },
@@ -53,8 +53,9 @@ function statusLabel(status: string) {
 }
 
 export function OrganizationUsersPage() {
-  const current = useQuery(api.organizations.getCurrent)
-  const organizations = useQuery(api.organizations.listMine)
+  const { isAuthenticated } = useConvexAuth()
+  const current = useQuery(api.organizations.getCurrent, isAuthenticated ? {} : "skip")
+  const organizations = useQuery(api.organizations.listMine, isAuthenticated ? {} : "skip")
   const organizationId = current?.organization._id
   const canManageMembers =
     current?.membership.role === "owner" || current?.membership.role === "admin"
@@ -69,6 +70,8 @@ export function OrganizationUsersPage() {
   )
 
   const setActive = useMutation(api.organizations.setActive)
+  const createOwned = useMutation(api.organizations.createOwned)
+  const [companyName, setCompanyName] = useState("")
   const inviteMember = useMutation(api.organizations.inviteMember)
   const cancelInvitation = useMutation(api.organizations.cancelInvitation)
   const updateMemberRole = useMutation(api.organizations.updateMemberRole)
@@ -79,6 +82,21 @@ export function OrganizationUsersPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await createOwned({ name: companyName.trim() })
+      // Reload intentionally to clear all company-scoped client state.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/dashboard")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível criar empresa.")
+      setBusy(false)
+    }
+  }
 
   async function handleInvite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -104,7 +122,9 @@ export function OrganizationUsersPage() {
     setMessage(null)
     try {
       await setActive({ organizationId: nextOrganizationId as Id<"organizations"> })
-      setMessage("Organizacao ativa atualizada.")
+      // Reload intentionally to clear all company-scoped client state.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/dashboard")
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nao foi possivel trocar a organizacao.")
     }
@@ -158,27 +178,49 @@ export function OrganizationUsersPage() {
 
   if (!current) {
     return (
-      <main className="mx-auto min-h-screen w-full max-w-3xl space-y-4 px-4 py-6 sm:px-6">
-        <Card className="border-warning/40">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ShieldCheck className="size-4" />
-              Sem organização ativa
-            </CardTitle>
-            <CardDescription>
-              Seu login esta ok, mas ainda nao existe convite ou membership ativo para este email.
-              Peça para um admin da Branch ou da sua empresa enviar o convite.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <Button asChild variant="outline">
-              <Link href="/dashboard">Voltar ao painel</Link>
-            </Button>
-            <Button asChild>
-              <Link href="/admin/organizacoes">Admin Branch</Link>
-            </Button>
-          </CardContent>
-        </Card>
+      <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-6 p-6">
+        <h1 className="text-3xl font-semibold tracking-tight">Sua empresa, suas informações.</h1>
+        <p className="text-muted-foreground">
+          Crie seu espaço de trabalho privado ou selecione uma empresa para a qual você já recebeu
+          acesso.
+        </p>
+        {organizations.length > 0 && (
+          <div className="grid gap-2">
+            {organizations.map(({ organization }) => (
+              <Button
+                key={organization._id}
+                variant="outline"
+                onClick={() => void handleSetActive(organization._id)}
+              >
+                {organization.name}
+              </Button>
+            ))}
+          </div>
+        )}
+        <form onSubmit={handleCreate} className="grid gap-3 rounded-xl border bg-card p-6">
+          <label htmlFor="company-name" className="font-medium">
+            Nome da empresa
+          </label>
+          <Input
+            id="company-name"
+            required
+            maxLength={120}
+            value={companyName}
+            onChange={(e) => setCompanyName(e.target.value)}
+            placeholder="Minha empresa"
+          />
+          <Button disabled={busy || !companyName.trim()} type="submit">
+            {busy ? "Criando..." : "Criar empresa"}
+          </Button>
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+        </form>
+        <p className="text-sm text-muted-foreground">
+          Recebeu um convite? Entre com o e-mail verificado que foi convidado.
+        </p>
       </main>
     )
   }
@@ -236,6 +278,28 @@ export function OrganizationUsersPage() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>Criar outra empresa</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleCreate} className="flex flex-wrap gap-3">
+            <Input
+              aria-label="Nome da nova empresa"
+              required
+              maxLength={120}
+              value={companyName}
+              onChange={(event) => setCompanyName(event.target.value)}
+              placeholder="Nome da empresa"
+              className="max-w-sm"
+            />
+            <Button type="submit" disabled={busy || !companyName.trim()}>
+              Criar empresa
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
       {!canManageMembers ? (
         <Card className="border-warning/40">
           <CardHeader>
@@ -254,7 +318,7 @@ export function OrganizationUsersPage() {
                 Convidar usuário
               </CardTitle>
               <CardDescription>
-                Sem email automático nesta v1: avise a pessoa para logar com exatamente este email.
+                Sem envio automático de e-mail: avise a pessoa para logar com exatamente este email.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -271,11 +335,18 @@ export function OrganizationUsersPage() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {roleOptions.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
+                    {roleOptions
+                      .filter(
+                        (option) =>
+                          option.value !== "stock" &&
+                          (current.membership.role === "owner" ||
+                            !["owner", "admin"].includes(option.value)),
+                      )
+                      .map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
                 <Button type="submit" disabled={busy}>
@@ -321,11 +392,18 @@ export function OrganizationUsersPage() {
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {roleOptions.map((option) => (
-                              <SelectItem key={option.value} value={option.value}>
-                                {option.label}
-                              </SelectItem>
-                            ))}
+                            {roleOptions
+                              .filter(
+                                (option) =>
+                                  option.value !== "stock" &&
+                                  (current.membership.role === "owner" ||
+                                    !["owner", "admin"].includes(option.value)),
+                              )
+                              .map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                  {option.label}
+                                </SelectItem>
+                              ))}
                           </SelectContent>
                         </Select>
                       </TableCell>

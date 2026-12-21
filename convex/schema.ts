@@ -95,7 +95,8 @@ export default defineSchema({
     .index("by_normalized_email_status", ["normalizedEmail", "status"])
     .index("by_organization_and_auth_user", ["organizationId", "authUserId"])
     .index("by_organization_and_normalized_email", ["organizationId", "normalizedEmail"])
-    .index("by_organization_and_role", ["organizationId", "role"]),
+    .index("by_organization_and_role", ["organizationId", "role"])
+    .index("by_organization_and_role_and_status", ["organizationId", "role", "status"]),
 
   organizationInvitations: defineTable({
     organizationId: v.id("organizations"),

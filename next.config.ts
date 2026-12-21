@@ -1,7 +1,7 @@
 import type { NextConfig } from "next"
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  outputFileTracingIncludes: { "/api/branch-hunter/download": ["./extensions/branch-hunter/**/*"] },
 }
 
 export default nextConfig

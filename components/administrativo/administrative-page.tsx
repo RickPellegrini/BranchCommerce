@@ -63,17 +63,19 @@ export function AdministrativePage({
   initialCategory = null,
   basePath = "/administrativo",
   compactHeader = false,
+  organizationId,
 }: {
   initialCategory?: AdminDocumentCategory | null
   basePath?: string
   compactHeader?: boolean
+  organizationId?: Id<"organizations">
 }) {
   const { user, isLoaded } = useUser()
   const userId = user?.id
   const convex = useConvex()
   const documents = useQuery(
     api.administrativeDocuments.listDocuments,
-    userId ? { userId, status: "active" } : "skip",
+    userId ? { userId, organizationId, status: "active" } : "skip",
   ) as AdministrativeDocument[] | undefined
   const generateUploadUrl = useMutation(api.administrativeDocuments.generateUploadUrl)
   const registerDocument = useMutation(api.administrativeDocuments.registerDocument)
@@ -142,7 +144,7 @@ export function AdministrativePage({
 
   async function handleUpload(payload: DocumentUploadPayload) {
     if (!userId) throw new Error("Usuario nao autenticado.")
-    const postUrl = await generateUploadUrl({ userId })
+    const postUrl = await generateUploadUrl({ userId, organizationId })
     const response = await fetch(postUrl, {
       method: "POST",
       headers: { "Content-Type": payload.file.type || "application/octet-stream" },
@@ -154,6 +156,7 @@ export function AdministrativePage({
 
     await registerDocument({
       userId,
+      organizationId,
       title: payload.title,
       description: payload.description,
       category: payload.category,
@@ -181,6 +184,7 @@ export function AdministrativePage({
 
     const url = await convex.query(api.administrativeDocuments.getDocumentUrl, {
       userId,
+      organizationId,
       documentId: document._id as Id<"administrativeDocuments">,
     })
     if (!url) throw new Error("URL do arquivo indisponivel.")
@@ -226,6 +230,7 @@ export function AdministrativePage({
     if (editingDocument.source === "payment_proof") return
     await updateDocumentMetadata({
       userId,
+      organizationId,
       documentId: editingDocument._id as Id<"administrativeDocuments">,
       title: editTitle,
       description: editDescription.trim() || undefined,
@@ -246,7 +251,11 @@ export function AdministrativePage({
       return
     }
     if (!window.confirm(`Arquivar "${document.title}"?`)) return
-    await archiveDocument({ userId, documentId: document._id as Id<"administrativeDocuments"> })
+    await archiveDocument({
+      userId,
+      organizationId,
+      documentId: document._id as Id<"administrativeDocuments">,
+    })
     setFeedback("Documento arquivado.")
   }
 

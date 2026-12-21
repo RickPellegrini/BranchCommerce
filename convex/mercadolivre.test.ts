@@ -1,13 +1,26 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test"
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { api } from "./_generated/api"
 import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
 
+const key = "test-integration-key"
+beforeEach(() => vi.stubEnv("STORE_SERVER_KEY", key))
+afterEach(() => vi.unstubAllEnvs())
+async function setup() {
+  const t = convexTest(schema, modules).withIdentity({
+    subject: "app-user-1",
+    issuer: "https://test.example",
+  })
+  await t.mutation(api.organizations.createOwned, { name: "Test organization" })
+  return t
+}
+
 const connectionArgs = {
+  serverKey: key,
   appUserId: "app-user-1",
   mlUserId: "ml-user-1",
   accessToken: "access-token",
@@ -21,13 +34,13 @@ describe("mercadolivre", () => {
 
   describe("upsertConnection", () => {
     it("inserts a new connection", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       const id = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       expect(id).toBeTruthy()
     })
 
     it("updates existing connection for same appUserId", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       const id1 = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       const id2 = await t.mutation(api.mercadolivre.upsertConnection, {
         ...connectionArgs,
@@ -37,6 +50,7 @@ describe("mercadolivre", () => {
       expect(id2).toBe(id1)
       const conn = await t.query(api.mercadolivre.getConnectionByAppUser, {
         appUserId: "app-user-1",
+        serverKey: key,
       })
       expect(conn!.accessToken).toBe("new-token")
     })
@@ -46,19 +60,21 @@ describe("mercadolivre", () => {
 
   describe("getConnectionByAppUser", () => {
     it("returns connection for existing app user", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       const conn = await t.query(api.mercadolivre.getConnectionByAppUser, {
         appUserId: "app-user-1",
+        serverKey: key,
       })
       expect(conn).toBeTruthy()
       expect(conn!.mlUserId).toBe("ml-user-1")
     })
 
     it("returns null for non-existing user", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       const conn = await t.query(api.mercadolivre.getConnectionByAppUser, {
         appUserId: "non-existent",
+        serverKey: key,
       })
       expect(conn).toBeNull()
     })
@@ -68,19 +84,21 @@ describe("mercadolivre", () => {
 
   describe("getConnectionByMlUser", () => {
     it("returns connection for existing ML user", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       const conn = await t.query(api.mercadolivre.getConnectionByMlUser, {
         mlUserId: "ml-user-1",
+        serverKey: key,
       })
       expect(conn).toBeTruthy()
-      expect(conn!.appUserId).toBe("app-user-1")
+      expect(conn!.appUserId).toBe("https://test.example|app-user-1")
     })
 
     it("returns null for non-existing ML user", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       const conn = await t.query(api.mercadolivre.getConnectionByMlUser, {
         mlUserId: "unknown",
+        serverKey: key,
       })
       expect(conn).toBeNull()
     })
@@ -89,16 +107,16 @@ describe("mercadolivre", () => {
   // ── getAnyConnection ──────────────────────────────────────────────
 
   describe("getAnyConnection", () => {
-    it("returns first connection", async () => {
-      const t = convexTest(schema, modules)
+    it("returns the active organization connection", async () => {
+      const t = await setup()
       await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
-      const conn = await t.query(api.mercadolivre.getAnyConnection, {})
+      const conn = await t.query(api.mercadolivre.getAnyConnection, { serverKey: key })
       expect(conn).toBeTruthy()
     })
 
     it("returns null when no connections", async () => {
-      const t = convexTest(schema, modules)
-      const conn = await t.query(api.mercadolivre.getAnyConnection, {})
+      const t = await setup()
+      const conn = await t.query(api.mercadolivre.getAnyConnection, { serverKey: key })
       expect(conn).toBeNull()
     })
   })
@@ -107,9 +125,11 @@ describe("mercadolivre", () => {
 
   describe("updateTokens", () => {
     it("updates tokens for existing connection", async () => {
-      const t = convexTest(schema, modules)
-      await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
+      const t = await setup()
+      const accountId = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       await t.mutation(api.mercadolivre.updateTokens, {
+        accountId,
+        serverKey: key,
         appUserId: "app-user-1",
         accessToken: "refreshed-access",
         refreshToken: "refreshed-refresh",
@@ -118,15 +138,17 @@ describe("mercadolivre", () => {
       })
       const conn = await t.query(api.mercadolivre.getConnectionByAppUser, {
         appUserId: "app-user-1",
+        serverKey: key,
       })
       expect(conn!.accessToken).toBe("refreshed-access")
       expect(conn!.refreshToken).toBe("refreshed-refresh")
     })
 
     it("throws when no connection exists", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       await expect(
         t.mutation(api.mercadolivre.updateTokens, {
+          serverKey: key,
           appUserId: "non-existent",
           accessToken: "tok",
           refreshToken: "ref",
@@ -141,7 +163,7 @@ describe("mercadolivre", () => {
 
   describe("disconnectConnection", () => {
     it("removes existing connection", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
       const result = await t.mutation(api.mercadolivre.disconnectConnection, {
         appUserId: "app-user-1",
@@ -149,12 +171,13 @@ describe("mercadolivre", () => {
       expect(result.removed).toBe(true)
       const conn = await t.query(api.mercadolivre.getConnectionByAppUser, {
         appUserId: "app-user-1",
+        serverKey: key,
       })
       expect(conn).toBeNull()
     })
 
     it("returns removed:false when no connection", async () => {
-      const t = convexTest(schema, modules)
+      const t = await setup()
       const result = await t.mutation(api.mercadolivre.disconnectConnection, {
         appUserId: "non-existent",
       })

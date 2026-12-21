@@ -1,15 +1,25 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { api } from "./_generated/api"
 import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
 const testServerKey = "test-store-server-key"
-process.env.STORE_SERVER_KEY = testServerKey
+afterEach(() => vi.unstubAllEnvs())
+async function setup() {
+  const t = convexTest(schema, modules).withIdentity({
+    subject: "owner1",
+    issuer: "https://test.example",
+  })
+  const id = await t.mutation(api.organizations.createOwned, { name: "Branch store" })
+  vi.stubEnv("STORE_SERVER_KEY", testServerKey)
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", id)
+  return t
+}
 
-async function setupPublishedProduct(t: ReturnType<typeof convexTest>, quantity = 5) {
+async function setupPublishedProduct(t: Awaited<ReturnType<typeof setup>>, quantity = 5) {
   const stockProductId = await t.mutation(api.stock.addProduct, {
     userId: "owner1",
     name: "Fone Branch X1",
@@ -40,7 +50,7 @@ async function setupPublishedProduct(t: ReturnType<typeof convexTest>, quantity 
 
 describe("store MVP", () => {
   it("lists only published products without operational cost fields", async () => {
-    const t = convexTest(schema, modules)
+    const t = await setup()
     await setupPublishedProduct(t)
 
     const draftStockId = await t.mutation(api.stock.addProduct, {
@@ -72,7 +82,7 @@ describe("store MVP", () => {
   })
 
   it("adds cart items and rejects quantities above public availability", async () => {
-    const t = convexTest(schema, modules)
+    const t = await setup()
     const { storeProductId } = await setupPublishedProduct(t, 2)
 
     const cart = await t.mutation(api.storeCart.addItem, {
@@ -94,7 +104,7 @@ describe("store MVP", () => {
   })
 
   it("creates reservations, consumes them on payment, and keeps webhook idempotent", async () => {
-    const t = convexTest(schema, modules)
+    const t = await setup()
     const { storeProductId } = await setupPublishedProduct(t, 5)
 
     await t.mutation(api.storeCart.addItem, {
@@ -162,7 +172,7 @@ describe("store MVP", () => {
   })
 
   it("rejects payment confirmation without the server-side key", async () => {
-    const t = convexTest(schema, modules)
+    const t = await setup()
     const { storeProductId } = await setupPublishedProduct(t, 1)
 
     await t.mutation(api.storeCart.addItem, {

@@ -2,6 +2,8 @@ import { randomUUID } from "crypto"
 
 import { NextResponse } from "next/server"
 
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
+import { api } from "@/convex/_generated/api"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { buildMlAuthorizationUrl, generatePkce } from "@/lib/mercadolivre/oauth"
 
@@ -10,7 +12,12 @@ const PKCE_COOKIE = "ml_oauth_pkce_verifier"
 
 export async function GET(request: Request) {
   try {
-    await requireAuthenticatedAppUserId()
+    const userId = await requireAuthenticatedAppUserId()
+    const client = await getConvexHttpClient({ requireAuth: true })
+    const current = await client.query(api.organizations.getCurrent, {})
+    if (!current || !["owner", "admin"].includes(current.membership.role)) {
+      return new Response("Sem permissao para conectar integracao.", { status: 403 })
+    }
 
     const state = randomUUID()
     const pkce = generatePkce()
@@ -27,6 +34,11 @@ export async function GET(request: Request) {
 
     const response = NextResponse.redirect(authorizationUrl)
     response.cookies.set(STATE_COOKIE, state, cookieOpts)
+    response.cookies.set(
+      "ml_oauth_company",
+      JSON.stringify({ userId, organizationId: current.organization._id }),
+      cookieOpts,
+    )
     response.cookies.set(PKCE_COOKIE, pkce.verifier, cookieOpts)
     return response
   } catch (error) {

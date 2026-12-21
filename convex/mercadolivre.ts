@@ -1,4 +1,5 @@
 import { v } from "convex/values"
+import { requireIntegrationServerKey } from "./integrationAccess"
 
 import { mutation, query } from "./_generated/server"
 import type { Id } from "./_generated/dataModel"
@@ -14,48 +15,61 @@ type IntegrationScope = {
 async function resolveIntegrationScope(
   ctx: IntegrationCtx,
   permission?: OrganizationPermission,
+  organizationId?: Id<"organizations">,
 ): Promise<IntegrationScope> {
   const activeOrg = permission
-    ? await requireOrgPermission(ctx, permission)
-    : await requireActiveOrg(ctx)
+    ? await requireOrgPermission(ctx, permission, organizationId)
+    : await requireActiveOrg(ctx, organizationId)
   return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
 export const getConnectionByAppUser = query({
-  args: { appUserId: v.optional(v.string()) },
-  handler: async (ctx) => {
-    const scope = await resolveIntegrationScope(ctx)
+  args: {
+    appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
     return ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (queryBuilder) =>
-        queryBuilder.eq("organizationId", scope.organizationId),
-      )
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .first()
   },
 })
 
 export const getConnectionByMlUser = query({
-  args: {
-    mlUserId: v.string(),
-  },
+  args: { mlUserId: v.string(), serverKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    return ctx.db
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "marketplace:view")
+    const account = await ctx.db
       .query("mercadoLivreAccounts")
-      .withIndex("by_ml_user", (queryBuilder) => queryBuilder.eq("mlUserId", args.mlUserId))
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
       .first()
+    return account?.mlUserId === args.mlUserId ? account : null
   },
 })
 
+/** Legacy name; never returns the first account of another company. */
 export const getAnyConnection = query({
-  args: {},
-  handler: async (ctx) => {
-    return ctx.db.query("mercadoLivreAccounts").first()
+  args: { serverKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "marketplace:view")
+    return ctx.db
+      .query("mercadoLivreAccounts")
+      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
+      .first()
   },
 })
 
 export const upsertConnection = mutation({
   args: {
     appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
     mlUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
@@ -65,7 +79,18 @@ export const upsertConnection = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx, "integrations:manage")
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "integrations:manage", args.organizationId)
+    const linkedAccounts = await ctx.db
+      .query("mercadoLivreAccounts")
+      .withIndex("by_ml_user", (q) => q.eq("mlUserId", args.mlUserId))
+      .take(2)
+    if (
+      linkedAccounts.some((account) => account.organizationId !== scope.organizationId) ||
+      linkedAccounts.length > 1
+    ) {
+      throw new Error("Conta marketplace ja vinculada a outra empresa.")
+    }
     const now = Date.now()
     const existing = await ctx.db
       .query("mercadoLivreAccounts")
@@ -107,7 +132,10 @@ export const upsertConnection = mutation({
 
 export const updateTokens = mutation({
   args: {
+    accountId: v.optional(v.id("mercadoLivreAccounts")),
     appUserId: v.optional(v.string()),
+    organizationId: v.optional(v.id("organizations")),
+    serverKey: v.optional(v.string()),
     accessToken: v.string(),
     refreshToken: v.string(),
     tokenType: v.optional(v.string()),
@@ -116,7 +144,8 @@ export const updateTokens = mutation({
     expiresAt: v.number(),
   },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx)
+    requireIntegrationServerKey(args.serverKey)
+    const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
     const existing = await ctx.db
       .query("mercadoLivreAccounts")
       .withIndex("by_organization", (queryBuilder) =>
@@ -124,7 +153,7 @@ export const updateTokens = mutation({
       )
       .first()
 
-    if (!existing) {
+    if (!existing || !args.accountId || existing._id !== args.accountId) {
       throw new Error("Conta do Mercado Livre nao conectada.")
     }
 

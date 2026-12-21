@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest"
+import { calculateProfit } from "@/extensions/branch-hunter/src/domain/profit-core"
+
+describe("shared profit calculation", () => {
+  it("subtracts only explicit fees and costs", () => {
+    const result = calculateProfit({
+      price: 100,
+      productCost: 50,
+      marketplaceFee: 12.5,
+      shipping: 5,
+      tax: 4,
+      otherCosts: 3,
+    })
+    expect(result).toMatchObject({ netProfit: 25.5, totalCosts: 74.5, margin: 25.5, roi: 51 })
+  })
+  it("does not pretend missing values are zero", () => {
+    expect(
+      calculateProfit({
+        price: 100,
+        productCost: 50,
+        marketplaceFee: NaN,
+        shipping: 0,
+        tax: 0,
+        otherCosts: 0,
+      }),
+    ).toBeNull()
+  })
+  it("handles negative profit and zero acquisition without infinite ROI", () => {
+    expect(
+      calculateProfit({
+        price: 10,
+        productCost: 0,
+        marketplaceFee: 20,
+        shipping: 0,
+        tax: 0,
+        otherCosts: 0,
+      }),
+    ).toMatchObject({ netProfit: -10, roi: null })
+  })
+})
