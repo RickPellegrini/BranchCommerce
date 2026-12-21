@@ -47,22 +47,22 @@ export function WorkspaceRevenue({
   const summary = data?.month === month ? data : null
   const sales =
     summary?.recent.filter((r) =>
-      `${r.id} ${r.title}`.toLowerCase().includes(filter.toLowerCase()),
+      r.title.toLowerCase().includes(filter.toLowerCase()),
     ) ?? []
   const max = Math.max(0, ...(summary?.days.map((d) => d.amount) ?? []))
   const stats = [
-    { title: "Faturamento bruto", value: money(summary?.gross), icon: TrendingUp },
+    { title: "Faturamento bruto", value: money(summary?.gross), tone: "text-emerald-700 dark:text-emerald-400", icon: TrendingUp },
     {
       title: "Pedidos pagos",
       value: summary?.paid?.toLocaleString("pt-BR") ?? "Indisponível",
-      icon: ShoppingBag,
+      tone: "text-violet-700 dark:text-violet-400", icon: ShoppingBag,
     },
     {
       title: "Unidades vendidas",
       value: summary?.units?.toLocaleString("pt-BR") ?? "Indisponível",
-      icon: Package,
+      tone: "text-amber-700 dark:text-amber-400", icon: Package,
     },
-    { title: "Ticket médio", value: money(summary?.average), icon: Receipt },
+    { title: "Ticket médio", value: money(summary?.average), tone: "text-teal-700 dark:text-teal-400", icon: Receipt },
   ]
   return (
     <Section
@@ -105,7 +105,7 @@ export function WorkspaceRevenue({
               <div key={stat.title} className="rounded-xl border bg-background p-4">
                 <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
                   {stat.title}
-                  <stat.icon size={17} />
+                  <stat.icon size={19} className={stat.tone} />
                 </div>
                 <p className="mt-3 text-xl font-semibold tabular-nums">{stat.value}</p>
               </div>
@@ -192,7 +192,7 @@ export function WorkspaceRevenue({
                     setFilter(e.target.value)
                     setPage(0)
                   }}
-                  placeholder="Buscar produto ou pedido"
+                  placeholder="Buscar produto"
                   aria-label="Buscar vendas"
                 />
                 <span className="bc-subtle">{sales.length} pedidos encontrados</span>
@@ -200,7 +200,7 @@ export function WorkspaceRevenue({
               <table className="bc-table">
                 <thead>
                   <tr>
-                    <th>Pedido / Produto</th>
+                    <th>Produto</th>
                     <th>Data</th>
                     <th>Valor bruto</th>
                   </tr>
@@ -210,7 +210,6 @@ export function WorkspaceRevenue({
                     <tr key={r.id}>
                       <td>
                         <strong>{r.title}</strong>
-                        <div className="bc-subtle">#{r.id}</div>
                       </td>
                       <td>
                         {new Date(r.date).toLocaleDateString("pt-BR", {
