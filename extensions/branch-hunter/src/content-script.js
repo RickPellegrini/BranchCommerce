@@ -1,384 +1,269 @@
 ;(() => {
   const hostId = "branch-hunter-v2"
-  const money = (v) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
-  const months = {
-    jan: 0,
-    fev: 1,
-    mar: 2,
-    abr: 3,
-    mai: 4,
-    jun: 5,
-    jul: 6,
-    ago: 7,
-    set: 8,
-    out: 9,
-    nov: 10,
-    dez: 11,
-  }
-  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-  function parseDate(value) {
-    const text = value.toLowerCase().trim()
-    const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/)
-    const numeric = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/)
-    const named = text.match(
-      /\b(\d{1,2})\s+(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*\.?\s+(?:de\s+)?(\d{4})\b/,
-    )
-    let year, month, day
-    if (iso) {
-      year = +iso[1]
-      month = +iso[2] - 1
-      day = +iso[3]
-    } else if (numeric) {
-      year = +numeric[3]
-      month = +numeric[2] - 1
-      day = +numeric[1]
-    } else if (named) {
-      year = +named[3]
-      month = months[named[2]]
-      day = +named[1]
-    } else return null
-    const date = new Date(Date.UTC(year, month, day))
-    return date.getUTCFullYear() === year &&
-      date.getUTCMonth() === month &&
-      date.getUTCDate() === day &&
-      date.getTime() <= Date.now()
-      ? date.toISOString().slice(0, 10)
-      : null
-  }
-  function findReviews() {
-    const selectors = [
-      "#reviews",
-      ".ui-pdp-reviews",
-      ".ui-review-capability",
-      "[data-testid='reviews']",
-      "[data-testid='product-reviews']",
-    ]
-    for (const s of selectors) {
-      const el = document.querySelector(s)
-      if (el) return el
-    }
-    const heading = [...document.querySelectorAll("h2,h3")].find((el) =>
-      /opiniões do produto|avaliações do produto/i.test(el.textContent || ""),
-    )
-    return heading?.closest("section") || heading?.parentElement || null
-  }
-  function visible(el) {
-    return !!el.getClientRects().length
-  }
-  function collect(section) {
-    const dateNodes = [
-      ...section.querySelectorAll(
-        "time, .ui-review-capability-comments__comment__date, [class*='review'][class*='date'], [data-testid*='review-date']",
-      ),
-    ].filter(visible)
-    const dates = dateNodes
-      .map((el) => parseDate(el.getAttribute("datetime") || el.textContent || ""))
-      .filter(Boolean)
-      .sort()
-      .reverse()
-    // Do not deduplicate identical dates: each distinct visible review counts.
-    const ratingEl =
-      section.querySelector(
-        ".ui-review-capability__rating__average, .ui-pdp-review__rating, [data-testid='rating-average']",
-      ) || document.querySelector(".ui-pdp-review__rating")
-    const rating = ratingEl?.textContent?.trim().match(/^[0-5](?:[.,]\d+)?$/)?.[0] || null
-    return { dates, rating }
-  }
-  async function reviews(output) {
-    let section = findReviews()
-    if (!section) {
-      output.textContent = "Seção de opiniões não encontrada nesta página."
-      return
-    }
-    section.scrollIntoView({ behavior: "smooth", block: "start" })
-    await delay(800)
-    section = findReviews() || section
-    // Only interact with controls in the visible reviews section.
-    const sort = [...section.querySelectorAll("button,[role='button']")].find(
-      (el) => visible(el) && /ordenar|mais relevantes/i.test(el.textContent || ""),
-    )
-    if (sort) {
-      sort.click()
-      await delay(250)
-    }
-    const recent = [
-      ...document.querySelectorAll("button,[role='option'],[role='menuitem'],a"),
-    ].find((el) => visible(el) && /^mais recentes$/i.test(el.textContent?.trim() || ""))
-    let recentSelected = false
-    if (recent) {
-      recent.click()
-      recentSelected = true
-      await delay(800)
-    }
-    section = findReviews() || section
-    const result = collect(section)
-    const dates = result.dates
-    const newest = dates[0]
-    const today = new Date()
-    const cutoff = new Date(today)
-    cutoff.setUTCDate(cutoff.getUTCDate() - 6)
-    const within = dates.filter((d) => d >= cutoff.toISOString().slice(0, 10)).length
-    output.textContent = [
-      result.rating ? "Nota: " + result.rating + " / 5" : "Nota não localizada.",
-      dates.length
-        ? "Datas visíveis: " +
-          dates
-            .slice(0, 15)
-            .map((d) => d.split("-").reverse().join("/"))
-            .join(", ")
-        : "Nenhuma data válida encontrada.",
-      newest ? "Última observada: " + newest.split("-").reverse().join("/") : "",
-      dates.length ? within + " avaliações visíveis nos últimos 7 dias." : "",
-      recentSelected
-        ? "Ordenação de recentes selecionada; confirme se a página aplicou o filtro."
-        : "Amostra visível; não foi possível confirmar ordenação por mais recentes.",
-      "Avaliações não são vendas confirmadas.",
-    ]
-      .filter(Boolean)
-      .join("\n")
-  }
-  let activeUrl = ""
-  let openPanel = null
+  const money = (n) =>
+    Number.isFinite(n) ? n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "—"
+  const pct = (n) =>
+    Number.isFinite(n) ? n.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "%" : "—"
+  let activeUrl = "",
+    dispose = () => {}
   function mount() {
-    const path = location.pathname
-    const catalog = path.match(/\/p\/(MLB\d+)/i)
-    const listing = path.match(/MLB-?\d+/i)
-    const id = (catalog?.[1] || listing?.[0])?.toUpperCase().replace("-", "")
-    if (
-      !id ||
-      !document.querySelector("h1.ui-pdp-title, [data-testid='product-title'], .ui-pdp-price")
-    )
-      return
-    if (activeUrl === location.href && document.getElementById(hostId)) return
-    document.getElementById(hostId)?.remove()
-    activeUrl = location.href
-    const productUrl = activeUrl
-    const host = document.createElement("section")
-    host.id = hostId
-    const shadow = host.attachShadow({ mode: "open" })
-    shadow.innerHTML = `<style>
-      :host{display:block;margin:14px 0;font:13px/1.5 system-ui;color:#21372a}
-      *{box-sizing:border-box}button,input,select{font:inherit}
-      .card{border:1px solid #d6ded5;border-radius:12px;background:#fff;overflow:hidden;max-width:500px}
-      header{background:#234e37;color:white;padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:10px}
-      header strong{font-size:15px;letter-spacing:-.25px}header small{color:#c5ddca}
-      .body{padding:14px}.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-      .metric{padding:10px;border-radius:8px;background:#f2f5f1;min-width:0}.metric small{display:block;color:#59685c;font-size:11px}.metric strong{font-size:15px}
-      button{border:1px solid transparent;border-radius:7px;padding:9px 12px;background:#356b43;color:white;font-weight:650;cursor:pointer}
-      button:disabled{opacity:.55;cursor:wait}button.secondary{background:#fff;color:#264d34;border-color:#c8d6c9}
-      button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #467b53;outline-offset:2px}
-      .actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}.actions button{flex:1}
-      .panel{position:fixed;inset:0 0 0 auto;width:min(390px,100vw);z-index:2147483646;background:#fff;box-shadow:-8px 0 32px #192f2530;overflow:auto;overscroll-behavior:contain}
-      [hidden]{display:none!important}.panel header{position:sticky;top:0;z-index:1}.close{background:#ffffff18;border-color:#ffffff44;color:white;line-height:1}
-      .section{border-bottom:1px solid #e4e9e3;padding:15px}.section h3{font-size:14px;margin:0 0 10px}
-      .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}label{display:grid;gap:4px;font-size:12px;color:#46564a}
-      label.check{display:flex;align-items:center;gap:8px;grid-column:1/-1}label.check input{width:auto}
-      input,select{width:100%;min-width:0;padding:9px;border:1px solid #cbd6cb;border-radius:7px;background:#fff;color:#21372a}input::placeholder{color:#7a857b}.wide{grid-column:1/-1}
-      .result{background:#eaf3e7;border:1px solid #d0e3cd;padding:14px;border-radius:10px;font-size:14px;white-space:pre-line;font-weight:650}.result.negative{background:#fff0ed;border-color:#f3d1c8;color:#9c3022}
-      .reviews{white-space:pre-line;font-size:12px;line-height:1.6;color:#43574a}.note{font-size:12px;color:#68796d;margin:8px 0;white-space:pre-line}
-      summary{cursor:pointer;font-weight:650;color:#31543b}details{margin:9px 0}a{color:#315c3b} .line{display:flex;justify-content:space-between;border-bottom:1px solid #edf0eb;padding:7px 0}
-      .title{font-size:13px;font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}
-      </style>
-      <article class="card"><header><strong>Branch Hunter</strong><small id="inlineType">Mercado Livre</small></header><div class="body">
-      <div class="metrics"><div class="metric"><small>Preço</small><strong id="inlinePrice">—</strong></div><div class="metric"><small>Vendidos</small><strong id="inlineSold">—</strong></div><div class="metric"><small>Tarifa</small><strong id="inlineFee">—</strong></div><div class="metric"><small>Frete vendedor</small><strong id="inlineShipping">—</strong></div></div>
-      <div class="note" id="inlineStatus" aria-live="polite">Consultando dados do anúncio…</div>
-      <div class="reviews" id="inlineReviews"></div>
-      <div class="actions"><button id="open">Abrir calculadora</button><button id="inlineReviewBtn" class="secondary">Ver opiniões</button></div></div></article>
-      <aside class="panel" hidden id="panel" aria-label="Calculadora Branch Hunter"><header><strong>Branch · Calculadora</strong><button class="close" id="close" aria-label="Fechar calculadora">✕</button></header>
-      <div class="section"><p class="title" id="productTitle"></p><div class="fields">
-      <label class="wide">Preço de venda (R$)<input id="price" type="number" min="0" step=".01"></label>
-      <label class="wide">Tipo de anúncio<select id="listing_type_id"><option value="">Selecione</option><option value="gold_special">Clássico</option><option value="gold_pro">Premium</option></select></label>
-      <label>Custo de compra (R$)<input id="productCost" type="number" min="0" step=".01" placeholder="Informe"></label>
-      <label>Imposto (%)<input id="taxPercent" type="number" min="0" step=".01" placeholder="Informe"></label>
-      <label class="wide">Outros custos por unidade (R$)<input id="otherCosts" type="number" min="0" step=".01" placeholder="0 se não houver"></label></div></div>
-      <div class="section"><h3>Tarifas e envio</h3><div class="fields">
-      <label>Tarifa total (R$)<input id="marketplaceFee" type="number" min="0" step=".01" placeholder="Automático ou manual"></label>
-      <label>Frete do vendedor (R$)<input id="shipping" type="number" min="0" step=".01" placeholder="Automático ou manual"></label>
-      </div><details id="shippingDetails"><summary>Parâmetros da cotação</summary><div class="fields" style="margin-top:10px">
-      <label>Categoria MLB<input id="category_id"></label><label>Logística<input id="logistic_type" placeholder="fulfillment"></label>
-      <label>Modalidade<input id="shipping_mode" placeholder="me2"></label>
-      <label>Condição<select id="condition"><option value="">Selecione</option><option value="new">Novo</option><option value="used">Usado</option><option value="not_specified">Não especificado</option></select></label>
-      <label class="wide">Embalagem (A×L×C cm, peso g)<input id="dimensions" placeholder="Ex.: 9x17x22,462"></label>
-      <label class="wide">Peso faturável (g), se conhecido<input id="billable_weight" type="number" min="1"></label>
-      <label class="wide">Frete grátis ao comprador<select id="free_shipping"><option value="">Selecione</option><option value="true">Sim</option><option value="false">Não</option></select></label>
-      </div><p class="note">Confirme sua logística e embalagem. Os dados do anúncio podem pertencer a outro vendedor.</p></details>
-      <button id="quote">Consultar tarifas e frete</button><p id="message" class="note" aria-live="polite"></p></div>
-      <div class="section"><h3>Resultado por unidade</h3><div id="result" class="result" aria-live="polite"></div><div class="line"><span>Valor após tarifas e frete</span><strong id="payout">—</strong></div></div>
-      <div class="section"><h3>Opiniões e sinal de demanda</h3><button id="reviews" class="secondary">Ler opiniões recentes</button><div class="reviews" id="reviewOutput" aria-live="polite"></div></div></aside>`
-    const $ = (id) => shadow.getElementById(id)
-    const section = findReviews()
-    const visibleRating = section
-      ? collect(section).rating
-      : document.querySelector(".ui-pdp-review__rating")?.textContent?.trim()
-    if (visibleRating && /^[0-5](?:[.,]\d+)?$/.test(visibleRating))
-      $("inlineReviews").textContent = "Nota: " + visibleRating + " / 5"
-    openPanel = () => {
-      $("panel").hidden = false
-    }
-    $("open").onclick = openPanel
-    $("close").onclick = () => {
-      $("panel").hidden = true
-    }
-    $("productTitle").textContent = globalThis.BranchHunterPageUtils.getCurrentListingTitle()
-    const initialPrice = globalThis.BranchHunterPageUtils.extractPriceFromPage()
-    if (Number.isFinite(initialPrice) && initialPrice > 0) $("price").value = String(initialPrice)
-    const number = (key) => ($(key).value.trim() === "" ? NaN : Number($(key).value))
-    const quoteKeys = [
-      "price",
-      "category_id",
-      "listing_type_id",
-      "logistic_type",
-      "shipping_mode",
-      "billable_weight",
-      "dimensions",
-      "condition",
-      "free_shipping",
-    ]
-    let apiFee = false,
-      apiShipping = false,
-      changed = false
-    function compute() {
-      const price = number("price"),
-        marketplaceFee = number("marketplaceFee"),
-        shipping = number("shipping")
-      $("inlinePrice").textContent = Number.isFinite(price) ? money(price) : "—"
-      $("inlineFee").textContent = Number.isFinite(marketplaceFee) ? money(marketplaceFee) : "—"
-      $("inlineShipping").textContent = Number.isFinite(shipping) ? money(shipping) : "—"
-      $("payout").textContent = [price, marketplaceFee, shipping].every(Number.isFinite)
-        ? money(price - marketplaceFee - shipping)
-        : "—"
-      const result = globalThis.BranchProfitCore.calculateProfit({
-        price,
-        marketplaceFee,
-        shipping,
-        productCost: number("productCost"),
-        tax: (price * number("taxPercent")) / 100,
-        otherCosts: number("otherCosts"),
-      })
-      $("result").classList.toggle("negative", !!result && result.netProfit < 0)
-      $("result").textContent = result
-        ? `Lucro: ${money(result.netProfit)}\nMargem: ${result.margin.toFixed(2)}% · ROI: ${result.roi === null ? "—" : result.roi.toFixed(2) + "%"}`
-        : "Preencha custos, imposto e frete (zero se não houver)."
-    }
-    function invalidate() {
-      if (apiFee) $("marketplaceFee").value = ""
-      if (apiShipping) $("shipping").value = ""
-      apiFee = apiShipping = false
-      $("message").textContent = "Parâmetros alterados. Consulte novamente."
-      $("inlineStatus").textContent = "Cotação precisa ser atualizada."
-    }
-    shadow.querySelectorAll("input,select").forEach((el) =>
-      el.addEventListener("input", () => {
-        changed = true
-        if (quoteKeys.includes(el.id)) invalidate()
-        if (el.id === "marketplaceFee") apiFee = false
-        if (el.id === "shipping") apiShipping = false
-        if (el.id === "marketplaceFee" || el.id === "shipping")
-          $("inlineStatus").textContent = "Valores ajustados manualmente."
-        compute()
-      }),
-    )
-    async function quote() {
-      const params = Object.fromEntries(quoteKeys.map((key) => [key, $(key).value]))
-      const priorFee = $("marketplaceFee").value,
-        priorShipping = $("shipping").value
-      $("quote").disabled = true
-      $("message").textContent = "Consultando tarifas e frete…"
-      try {
-        const result = await chrome.runtime.sendMessage({ type: "BRANCH_V2_QUOTE", params })
-        if (!result?.ok) throw new Error(result?.error || "Cotação indisponível.")
-        if (
-          quoteKeys.some((key) => $(key).value !== params[key]) ||
-          $("marketplaceFee").value !== priorFee ||
-          $("shipping").value !== priorShipping
-        )
-          throw new Error("Parâmetros alterados. Consulte novamente.")
-        $("marketplaceFee").value = String(result.fee)
-        apiFee = true
-        if (result.shippingCost !== null && Number.isFinite(result.shippingCost)) {
-          $("shipping").value = String(result.shippingCost)
-          apiShipping = true
-        } else if (apiShipping) {
-          $("shipping").value = ""
-          apiShipping = false
-        }
-        $("message").textContent =
-          "Tarifa oficial · " +
-          result.company +
-          (apiShipping
-            ? " · Frete estimado para sua conta (confirme logística)."
-            : " · Frete não cotado: informe manualmente.")
-        $("inlineStatus").textContent = $("message").textContent
-      } catch (error) {
-        if (apiFee) $("marketplaceFee").value = ""
-        if (apiShipping) $("shipping").value = ""
-        apiFee = apiShipping = false
-        $("message").textContent = error.message || "Cotação indisponível."
-        $("inlineStatus").textContent = $("message").textContent
-      } finally {
-        $("quote").disabled = false
-        compute()
-      }
-    }
-    $("quote").onclick = quote
-    async function reviewAction() {
-      $("reviews").disabled = $("inlineReviewBtn").disabled = true
-      $("reviewOutput").textContent = $("inlineReviews").textContent = "Procurando opiniões…"
-      try {
-        await reviews($("reviewOutput"))
-        $("inlineReviews").textContent = $("reviewOutput").textContent
-      } catch {
-        $("reviewOutput").textContent = $("inlineReviews").textContent =
-          "Não foi possível ler as opiniões."
-      } finally {
-        $("reviews").disabled = $("inlineReviewBtn").disabled = false
-      }
-    }
-    $("reviews").onclick = $("inlineReviewBtn").onclick = reviewAction
+    const path = location.pathname,
+      catalog = path.match(/\/p\/(MLB\d+)/i)
+    const id = (catalog?.[1] || path.match(/MLB-?\d+/i)?.[0])?.toUpperCase().replace("-", "")
+    const existing = document.getElementById(hostId)
+    if (activeUrl === location.href && existing) return
+    dispose()
+    existing?.remove()
     const anchor =
       document.querySelector(".ui-pdp-price") ||
-      document.querySelector("h1.ui-pdp-title") ||
-      document.querySelector("[data-testid='product-title']")
-    if (anchor) anchor.insertAdjacentElement("afterend", host)
-    else document.querySelector("main")?.prepend(host)
-    compute()
+      document.querySelector("h1.ui-pdp-title, [data-testid='product-title']")
+    if (!anchor || !id) return
+    const url = (activeUrl = location.href)
+    const host = document.createElement("section")
+    host.id = hostId
+    const shadow = host.attachShadow({ mode: "closed" })
+    const field = (key, label, unit = "R$", value = "") =>
+      `<label>${label}<span class="input"><small>${unit}</small><input inputmode="decimal" id="${key}" value="${value}" placeholder="0,00" autocomplete="off"></span></label>`
+    const toggle = (key, label) =>
+      `<label class="row">${label}<input type="checkbox" role="switch" id="${key}"></label>`
+    const types = { gold_special: "Clássico", gold_pro: "Premium" }
+    shadow.innerHTML = `<style>
+ :host{display:block;margin:16px 0;font:13px/1.45 system-ui;color:#20352e;text-align:left;max-width:490px;min-width:0}
+ *{box-sizing:border-box}article{background:white;border:1px solid #d7e1db;border-radius:16px;padding:15px;display:grid;gap:12px;box-shadow:0 4px 16px #164c3010}
+ header,.row,.line,.input{display:flex;align-items:center;justify-content:space-between;gap:8px}header{font-weight:730;font-size:18px;letter-spacing:-.4px}
+ small,summary,#message{font-size:11px;color:#536d63;font-weight:500;overflow-wrap:anywhere}label{display:grid;gap:5px;min-width:0;font-weight:550;font-size:12px}
+ .pair{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:10px}
+ input,select,button{font:inherit;color:inherit;min-width:0;width:100%;background:white;border:1px solid #cfdbd4;border-radius:9px;padding:9px}
+ .input{border:1px solid #cfdbd4;border-radius:9px;padding:0 10px;gap:5px}.input input{border:0;padding:9px 0;font-size:15px;font-weight:600;outline:none}
+ .input:focus-within,:focus-visible{outline:2px solid #248467;outline-offset:1px}
+ button,summary,.row{cursor:pointer}button{font-weight:650;color:#195843}button small{display:block;color:inherit}
+ .plans{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px}button[aria-pressed=true]{background:#145940;color:white;border-color:#145940}
+ #gold_pro[aria-pressed=true]{background:#864227;border-color:#864227}
+ .row{display:flex;font-size:13px}.row input{appearance:none;background:#d1dbd6;border:0;width:36px;flex:none;padding:3px;border-radius:20px;cursor:pointer;margin:0}
+ .row input:before{content:"";display:block;width:15px;height:15px;background:white;border-radius:100%}.row input:checked{background:#17694d}.row input:checked:before{transform:translateX(15px)}
+ .box{background:#e9f6ee;color:#104c37;border-radius:12px;padding:13px}.box.loss{background:#fff0ec;color:#963328}
+ #profit{display:block;font-size:24px;letter-spacing:-.6px;line-height:1.4}.box .pair{margin-top:9px;border-top:1px solid #163d2e22;padding-top:8px}.pair b{display:block}
+ .line{font-size:12px;padding:4px 0}.line b{font-variant-numeric:tabular-nums}details label,details button{margin-top:8px}summary{font-size:12px;font-weight:650}
+ [hidden]{display:none!important}#message:empty{display:none}#message{line-height:1.4}button:disabled{opacity:.55}
+ </style><article aria-label="Calculadora Branch Hunter"><header>Calculadora<small>Branch Hunter</small></header>
+ ${field("price", "Preço de venda")}
+ <div>Tipo de anúncio<div class="plans" role="group" aria-label="Tipo de anúncio">${Object.entries(
+   types,
+ )
+   .map(
+     ([key, title]) =>
+       `<button id="${key}" type="button">${title}<small id="rate_${key}">—</small></button>`,
+   )
+   .join("")}</div></div>
+ <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
+ ${toggle("free", "Frete grátis")}${toggle("custom", "Frete personalizado")}
+ <div id="manual" hidden>${field("shipping", "Frete")}</div>
+ <div class="box" aria-live="polite">Lucro líquido estimado<strong id="profit">—</strong><div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div></div>
+ <div>${Object.entries({
+   freight: "Frete",
+   fee: "Tarifa ML",
+   taxValue: "Imposto",
+   payout: "Após tarifa e frete",
+ })
+   .map(([key, label]) => `<div class="line"><span>${label}</span><b id="${key}">—</b></div>`)
+   .join("")}</div>
+ <div id="message" role="status"></div>
+ <div id="fallback" hidden>${field("percent", "Comissão estimada do tipo selecionado", "%")}</div>
+ <details id="options"><summary>Outros custos e dados da cotação</summary>
+ ${field("other", "Outros custos por unidade", "R$", "0")}
+ <label>Categoria<input id="category_id" placeholder="MLB…"></label>
+ <div class="pair"><label>Logística<input id="logistic_type" placeholder="fulfillment"></label><label>Modalidade<input id="shipping_mode" placeholder="me2"></label></div>
+ <label>Condição<select id="condition"><option value="">Selecione</option><option value="new">Novo</option><option value="used">Usado</option><option value="not_specified">Não especificado</option></select></label>
+ <label>Embalagem (A × L × C em cm, peso em g)<input id="dimensions" placeholder="9x17x22,462"></label>
+ <label>Peso faturável (g)<input inputmode="numeric" id="billable_weight"></label>
+ <button id="refresh" type="button">Atualizar cotação</button></details></article>`
+    anchor.insertAdjacentElement("afterend", host)
+    const $ = (key) => shadow.getElementById(key)
+    const written = new Set(),
+      rates = { gold_special: "", gold_pro: "" }
+    let plan = "gold_special",
+      quotes = {},
+      timer,
+      revision = 0,
+      status = "Consultando anúncio…",
+      organization
+    dispose = () => {
+      clearTimeout(timer)
+      revision++
+    }
+    const alive = () => host.isConnected && url === location.href
+    const value = (k) => ($(k).value.trim() ? Number($(k).value.replace(",", ".")) : NaN)
+    const setPrice = (n) => {
+      if (Number.isFinite(n) && n > 0) {
+        $("price").value = n.toFixed(2).replace(".", ",")
+        $("free").checked = n >= 79
+      }
+    }
+    setPrice(globalThis.BranchHunterPageUtils.extractPriceFromPage())
+    function render() {
+      const price = value("price"),
+        q = quotes[plan],
+        custom = $("custom").checked
+      const shipping = custom ? value("shipping") : q?.shippingCost
+      const fee = q?.fee ?? (price * value("percent")) / 100
+      const tax = (price * value("tax")) / 100
+      $("manual").hidden = !custom
+      $("fallback").hidden = !!q || !!timer
+      for (const key in types) {
+        $(key).setAttribute("aria-pressed", String(key === plan))
+        $("rate_" + key).textContent = quotes[key]
+          ? pct((100 * quotes[key].fee) / price)
+          : rates[key]
+            ? pct(Number(rates[key].replace(",", "."))) + " est."
+            : "—"
+      }
+      const result = globalThis.BranchProfitCore.calculateProfit({
+        price,
+        productCost: value("cost"),
+        marketplaceFee: fee,
+        shipping,
+        tax,
+        otherCosts: value("other"),
+      })
+      $("profit").textContent = money(result?.netProfit)
+      $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
+      $("margin").textContent = pct(result?.margin)
+      $("roi").textContent = pct(result?.roi)
+      $("freight").textContent = money(shipping)
+      $("fee").textContent = money(fee)
+      $("taxValue").textContent = money(tax)
+      $("payout").textContent = Number.isFinite(shipping) ? money(price - fee - shipping) : "—"
+      $("message").textContent = [
+        q ? "Tarifa efetiva · " + q.company : status,
+        !q && Number.isFinite(fee) ? "Simulação por percentual, sem tarifas fixas." : "",
+        !timer && !Number.isFinite(shipping)
+          ? custom
+            ? "Informe o frete."
+            : "Sem cotação de frete. Ative Frete personalizado."
+          : "",
+        !Number.isFinite(value("cost")) ? "Informe o custo do produto." : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    }
+    const keys = [
+      "category_id",
+      "logistic_type",
+      "shipping_mode",
+      "condition",
+      "dimensions",
+      "billable_weight",
+    ]
+    function refresh(wait = 0) {
+      clearTimeout(timer)
+      timer = null
+      const seq = ++revision
+      quotes = {}
+      const params = Object.fromEntries(keys.map((k) => [k, $(k).value.trim()]))
+      params.price = String(value("price"))
+      params.free_shipping = String($("free").checked)
+      if (
+        !(value("price") > 0) ||
+        !params.category_id ||
+        !params.logistic_type ||
+        !params.shipping_mode ||
+        !(params.dimensions || params.billable_weight)
+      ) {
+        status = "Complete os dados da cotação ou simule por percentual."
+        render()
+        return
+      }
+      status = "Consultando tarifas…"
+      timer = setTimeout(async () => {
+        const answers = await Promise.all(
+          Object.keys(types).map(async (key) => {
+            try {
+              const r = await chrome.runtime.sendMessage({
+                type: "BRANCH_V2_QUOTE",
+                params: { ...params, listing_type_id: key },
+              })
+              if (!r?.ok || !Number.isFinite(r.fee) || r.fee < 0) return [key, null, r?.error]
+              return [key, r]
+            } catch {
+              return [key, null]
+            }
+          }),
+        )
+        if (seq !== revision || !alive()) return
+        timer = null
+        const ids = new Set(answers.map((a) => a[1]?.organizationId).filter(Boolean))
+        if (ids.size > 1 || (organization && ids.size && !ids.has(organization)))
+          status = "Empresa alterada. Recarregue o anúncio."
+        else {
+          for (const [key, r] of answers) if (r) quotes[key] = r
+          status = answers.find((a) => a[2])?.[2] || "Sem cotação. Simule por percentual."
+        }
+        render()
+      }, wait)
+      render()
+    }
+    for (const key in types)
+      $(key).onclick = () => {
+        written.add("plan")
+        plan = key
+        $("percent").value = rates[key]
+        render()
+      }
+    shadow.querySelectorAll("input,select").forEach((el) => {
+      let previous = ""
+      el.addEventListener("focus", () => {
+        previous = el.value
+      })
+      el.addEventListener("input", () => {
+        if (el.inputMode === "decimal" || el.inputMode === "numeric") {
+          const raw = el.value.replace(".", ",")
+          if (
+            !(el.inputMode === "numeric" ? /^\d*$/ : /^\d*(?:,\d{0,2})?$/).test(raw) ||
+            (["tax", "percent"].includes(el.id) && Number(raw.replace(",", ".")) > 100)
+          ) {
+            el.value = previous
+            return
+          }
+          el.value = previous = raw
+        }
+        written.add(el.id)
+        if (el.id === "percent") rates[plan] = el.value
+        if (el.id === "price" && !written.has("free")) $("free").checked = value("price") >= 79
+        if (keys.includes(el.id) || ["price", "free"].includes(el.id)) refresh(450)
+        else render()
+      })
+    })
+    $("refresh").onclick = () => refresh()
+    render()
     ;(async () => {
       try {
         const item = await chrome.runtime.sendMessage({
           type: "BRANCH_ITEM",
           params: { id, catalog: !!catalog },
         })
-        if (productUrl !== location.href) return
-        if (!item?.ok) throw new Error(item?.error || "Dados indisponíveis.")
-        $("inlineSold").textContent = item.sold == null ? "—" : item.sold.toLocaleString("pt-BR")
-        $("inlineType").textContent =
-          item.listingType === "gold_pro"
-            ? "Premium"
-            : item.listingType === "gold_special"
-              ? "Clássico"
-              : "Mercado Livre"
-        if (!changed) {
-          for (const [key, value] of Object.entries({
-            price: item.price,
-            category_id: item.category,
-            listing_type_id: item.listingType,
-            logistic_type: item.logistics,
-            shipping_mode: item.mode,
-            dimensions: item.dimensions,
-            condition: item.condition,
-            free_shipping: item.freeShipping,
-          })) {
-            if (value !== null && value !== undefined) $(key).value = String(value)
-          }
+        if (!alive()) return
+        if (!item?.ok) throw new Error(item?.error || "Anúncio indisponível.")
+        organization = item.organizationId
+        if (!written.has("price") && !Number.isFinite(value("price"))) setPrice(item.price)
+        if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
+        $("percent").value = rates[plan]
+        if (!written.has("free") && !written.has("price") && typeof item.freeShipping === "boolean")
+          $("free").checked = item.freeShipping
+        for (const [key, v] of Object.entries({
+          category_id: item.category,
+          logistic_type: item.logistics,
+          shipping_mode: item.mode,
+          dimensions: item.dimensions,
+          condition: item.condition,
+        })) {
+          if (!written.has(key) && v != null) $(key).value = String(v)
         }
-        $("inlineStatus").textContent = "Dados do anúncio · Mercado Livre"
-        $("message").textContent = "Confira logística e embalagem antes de cotar para sua empresa."
-        compute()
-        if (!changed && $("dimensions").value && $("free_shipping").value && $("condition").value)
-          await quote()
-      } catch (error) {
-        $("inlineStatus").textContent = error.message || "Dados indisponíveis."
-        $("message").textContent = $("inlineStatus").textContent
+        refresh()
+      } catch (err) {
+        if (alive()) {
+          status = err.message || "Cotação indisponível."
+          render()
+        }
       }
     })()
   }
@@ -386,21 +271,19 @@
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || message?.type !== "BRANCH_OPEN_CALCULATOR") return false
     mount()
-    if (openPanel && document.getElementById(hostId)) {
-      openPanel()
-      respond({ ok: true })
-    } else respond({ ok: false })
+    const host = document.getElementById(hostId)
+    host?.scrollIntoView({ block: "center", behavior: "smooth" })
+    respond({ ok: !!host })
     return false
   })
   let queued = false
-  const observer = new MutationObserver(() => {
-    if (!queued && (activeUrl !== location.href || !document.getElementById(hostId))) {
+  new MutationObserver(() => {
+    if (!queued && (location.href !== activeUrl || !document.getElementById(hostId))) {
       queued = true
       setTimeout(() => {
         queued = false
         mount()
       }, 250)
     }
-  })
-  observer.observe(document.body, { childList: true, subtree: true })
+  }).observe(document.body, { childList: true, subtree: true })
 })()
