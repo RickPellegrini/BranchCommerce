@@ -1,10 +1,12 @@
 import * as React from "react"
 
+import { LocalizedNumberInput } from "./localized-number-input"
 import { cn } from "@/lib/utils"
 
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+  const Field = type === "number" ? LocalizedNumberInput : "input"
   return (
-    <input
+    <Field
       type={type}
       data-slot="input"
       className={cn(
