@@ -2,7 +2,12 @@ import { v } from "convex/values"
 
 import type { Doc } from "./_generated/dataModel"
 import { mutation, query, type QueryCtx } from "./_generated/server"
-import { isPlatformAdminUser, requireAuthenticatedUser, requirePlatformAdmin } from "./tenant"
+import {
+  eligiblePlatformOwner,
+  isPlatformAdminUser,
+  requireAuthenticatedUser,
+  requirePlatformAdmin,
+} from "./tenant"
 
 function slugify(value: string) {
   return value
@@ -33,11 +38,67 @@ async function listOrganizationsByStatus(ctx: QueryCtx, status: Doc<"organizatio
     .take(100)
 }
 
+export const activateOwner = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireAuthenticatedUser(ctx)
+    if (!eligiblePlatformOwner(user))
+      throw new Error("O e-mail verificado do titular não foi confirmado na sessão.")
+    const bound = await ctx.db.query("platformOwner").unique()
+    if (bound && bound.authUserId !== user.authUserId)
+      throw new Error("Acesso vinculado a outra identidade.")
+    if (!bound)
+      await ctx.db.insert("platformOwner", { authUserId: user.authUserId, boundAt: Date.now() })
+    return true
+  },
+})
+export const inspectCosts = mutation({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const admin = await requirePlatformAdmin(ctx)
+    const org = await ctx.db.get(organizationId)
+    if (!org) throw new Error("Empresa não encontrada.")
+    const rule = await ctx.db
+      .query("marketplaceCostDefaults")
+      .withIndex("by_org_date", (q) => q.eq("organizationId", organizationId))
+      .order("desc")
+      .first()
+    const account = await ctx.db
+      .query("mercadoLivreAccounts")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .first()
+    const rows = await ctx.db
+      .query("productCostVersions")
+      .withIndex("by_org_item_date", (q) => q.eq("organizationId", organizationId))
+      .take(501)
+    await ctx.db.insert("platformSupportLog", {
+      authUserId: admin.authUserId,
+      organizationId,
+      at: Date.now(),
+    })
+    return {
+      name: org.name,
+      linked: !!account,
+      rule: rule
+        ? {
+            since: rule.validFrom,
+            pack: rule.packaging,
+            full: rule.packagingFull,
+            tax: rule.taxRate,
+            flex: rule.flexCost,
+          }
+        : null,
+      items: new Set(rows.map((r) => r.itemId)).size,
+      partial: rows.length > 500,
+    }
+  },
+})
+
 export const listCustomers = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireAuthenticatedUser(ctx)
-    if (!isPlatformAdminUser(user)) {
+    if (!(await isPlatformAdminUser(ctx, user))) {
       return { authorized: false, organizations: [] }
     }
 

@@ -89,33 +89,18 @@ export async function requireAuthenticatedUser(ctx: Pick<TenantCtx, "auth">) {
   }
 }
 
-function csvSet(value?: string) {
-  return new Set(
-    (value ?? "")
-      .split(",")
-      .map((item) => item.trim().toLowerCase())
-      .filter(Boolean),
-  )
+export function eligiblePlatformOwner(user: AuthenticatedUser) {
+  return user.emailVerified && user.email?.trim().toLowerCase() === "ricardo@branchcommercehub.com"
+}
+export async function isPlatformAdminUser(ctx: TenantCtx, user: AuthenticatedUser) {
+  if (!eligiblePlatformOwner(user)) return false
+  const bound = await ctx.db.query("platformOwner").unique()
+  return bound?.authUserId === user.authUserId
 }
 
-export function isPlatformAdminUser(
-  user: Pick<AuthenticatedUser, "authUserId" | "email" | "emailVerified">,
-) {
-  const authUserIds = csvSet(process.env.PLATFORM_ADMIN_AUTH_USER_IDS)
-  const emails = csvSet(process.env.PLATFORM_ADMIN_EMAILS ?? process.env.ADMIN_EMAILS)
-
-  return (
-    authUserIds.has(user.authUserId.toLowerCase()) ||
-    (user.emailVerified && user.email ? emails.has(user.email.toLowerCase()) : false)
-  )
-}
-
-export async function requirePlatformAdmin(ctx: Pick<TenantCtx, "auth">) {
+export async function requirePlatformAdmin(ctx: TenantCtx) {
   const user = await requireAuthenticatedUser(ctx)
-  if (isPlatformAdminUser(user)) {
-    return user
-  }
-
+  if (await isPlatformAdminUser(ctx, user)) return user
   throw new Error("Usuario sem acesso de plataforma.")
 }
 

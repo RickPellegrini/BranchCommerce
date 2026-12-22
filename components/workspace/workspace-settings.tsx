@@ -126,13 +126,21 @@ export function WorkspaceSettings({
                 {myCompanies.map((c) => c.organization.name).join(", ")}.
               </p>
             )}
+            {!platformCompanies?.authorized &&
+              user?.primaryEmailAddress?.verification?.status === "verified" &&
+              user.primaryEmailAddress.emailAddress.toLowerCase() ===
+                "ricardo@branchcommercehub.com" && (
+                <a className="bc-button bc-button-outline" href="/admin">
+                  Super Admin
+                </a>
+              )}
             {platformCompanies?.authorized && (
               <p className="bc-subtle">
                 Empresas na plataforma:{" "}
                 {platformCompanies.organizations.filter((o) => o.status === "active").length}{" "}
                 ativas.{" "}
                 <a href="/admin/organizacoes" className="underline">
-                  Conferir empresas
+                  Super Admin · Conferir empresas
                 </a>
               </p>
             )}

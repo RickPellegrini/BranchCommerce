@@ -1,12 +1,29 @@
 "use client"
 import Link from "next/link"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import { Button, Input, PageHeader, Section } from "@/components/workspace/primitives"
 import { ConnectionStatus } from "./connection-status"
 export function PlatformOrganizationsPage() {
   const { isAuthenticated } = useConvexAuth()
+  const activate = useMutation(api.platformOrganizations.activateOwner)
+  const inspect = useMutation(api.platformOrganizations.inspectCosts)
+  const [report, setReport] = useState<Awaited<ReturnType<typeof inspect>> | null>(null)
+  const [failure, setFailure] = useState("")
+  useEffect(() => {
+    if (!isAuthenticated) return
+    let active = true
+    void activate({}).catch(() => {
+      if (active)
+        setFailure(
+          "Não foi possível confirmar o e-mail verificado e a identidade vinculada no Convex. Confira a sessão do Clerk.",
+        )
+    })
+    return () => {
+      active = false
+    }
+  }, [isAuthenticated, activate])
   const data = useQuery(api.platformOrganizations.listCustomers, isAuthenticated ? {} : "skip")
   const create = useMutation(api.platformOrganizations.createCustomerWithOwnerInvite),
     suspend = useMutation(api.platformOrganizations.suspendOrganization),
@@ -41,7 +58,7 @@ export function PlatformOrganizationsPage() {
     <main className="bc-onboarding !block">
       <div className="bc-content bc-stack">
         <PageHeader
-          title="Administração da plataforma"
+          title="Super Admin · Plataforma"
           description="Gerencie as organizações cadastradas."
           action={
             <Link className="bc-button bc-button-outline" href="/dashboard">
@@ -51,7 +68,7 @@ export function PlatformOrganizationsPage() {
         />
         {!data.authorized ? (
           <Section title="Acesso restrito">
-            <p>Esta área é exclusiva dos administradores da plataforma.</p>
+            <p>{failure || "Verificando identidade do titular…"}</p>
           </Section>
         ) : (
           <>
@@ -81,6 +98,41 @@ export function PlatformOrganizationsPage() {
                 <Button disabled={busy}>Criar</Button>
               </form>
             </Section>
+            {report && (
+              <Section title={"Diagnóstico · " + report.name}>
+                <p>
+                  Mercado Livre · {report.linked ? "Conta cadastrada" : "Sem conta cadastrada"} ·{" "}
+                  {report.partial ? "Pelo menos " : ""}
+                  {report.items} anúncios com custo cadastrado
+                </p>
+                {report.rule ? (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <p>Vigência desde {report.rule.since.split("-").reverse().join("/")}</p>
+                    <p>Imposto {report.rule.tax.toLocaleString("pt-BR")}%</p>
+                    {(
+                      [
+                        ["Embalagem", report.rule.pack],
+                        ["Embalagem Full", report.rule.full],
+                        ["Flex / Turbo", report.rule.flex],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <p key={label}>
+                        {label} ·{" "}
+                        {value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+                      </p>
+                    ))}
+                  </div>
+                ) : (
+                  <p>Custos padrão ainda não cadastrados.</p>
+                )}
+                <p className="bc-subtle">
+                  Consulta registrada. O vínculo cadastrado não confirma a sincronização atual.
+                </p>
+                <Button variant="outline" onClick={() => setReport(null)}>
+                  Fechar diagnóstico
+                </Button>
+              </Section>
+            )}
             <Section title="Empresas">
               <div className="bc-table-wrap">
                 <table className="bc-table">
@@ -105,6 +157,18 @@ export function PlatformOrganizationsPage() {
                           </span>
                         </td>
                         <td>
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              setReport(null)
+                              void run(async () => {
+                                setReport(await inspect({ organizationId: o._id }))
+                              }, "Diagnóstico carregado.")
+                            }}
+                          >
+                            Ver custos
+                          </Button>{" "}
                           {o.isPlatform ? (
                             "Plataforma"
                           ) : o.status === "archived" ? null : (

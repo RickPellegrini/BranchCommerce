@@ -226,3 +226,38 @@ describe("SaaS tenant isolation", () => {
     ).rejects.toThrow()
   })
 })
+
+describe("Titular da plataforma", () => {
+  it("restringe leitura e escrita ao titular verificado e vinculado", async () => {
+    const { t, orgA, a } = await fixture()
+    const email = "ricardo@branchcommercehub.com"
+    const owner = t.withIdentity(identity("owner-global", email))
+    const other = t.withIdentity(identity("other", "guilherme@branchcommercehub.com"))
+    vi.stubEnv("PLATFORM_ADMIN_EMAILS", "guilherme@branchcommercehub.com")
+    await expect(owner.query(api.platformOrganizations.listCustomers, {})).resolves.toMatchObject({
+      authorized: false,
+    })
+    for (const denied of [a, other, t.withIdentity(identity("fake", email, false))]) {
+      await expect(denied.mutation(api.platformOrganizations.activateOwner, {})).rejects.toThrow()
+      await expect(
+        denied.mutation(api.platformOrganizations.suspendOrganization, { organizationId: orgA }),
+      ).rejects.toThrow()
+      await expect(
+        denied.mutation(api.platformOrganizations.inspectCosts, { organizationId: orgA }),
+      ).rejects.toThrow()
+    }
+    await owner.mutation(api.platformOrganizations.activateOwner, {})
+    await owner.mutation(api.platformOrganizations.activateOwner, {})
+    await expect(
+      t
+        .withIdentity(identity("replacement", email))
+        .mutation(api.platformOrganizations.activateOwner, {}),
+    ).rejects.toThrow()
+    expect((await owner.query(api.platformOrganizations.listCustomers, {})).authorized).toBe(true)
+    expect(await owner.query(api.organizations.listMine, {})).toHaveLength(0)
+    expect(
+      await owner.mutation(api.platformOrganizations.inspectCosts, { organizationId: orgA }),
+    ).toMatchObject({ rule: null, linked: false })
+    expect(await t.run((ctx) => ctx.db.query("platformSupportLog").collect())).toHaveLength(1)
+  })
+})

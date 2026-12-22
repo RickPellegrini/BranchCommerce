@@ -1047,7 +1047,9 @@ export const getListingCosts = query({
     )
     return {
       results,
-      canShare: org.role === "owner" && isPlatformAdminUser(await requireAuthenticatedUser(ctx)),
+      canShare:
+        org.role === "owner" &&
+        (await isPlatformAdminUser(ctx, await requireAuthenticatedUser(ctx))),
     }
   },
 })
@@ -1086,7 +1088,8 @@ export const saveProductCosts = mutation({
       throw new Error("Produtos inválidos.")
     if (
       args.shareReference &&
-      (org.role !== "owner" || !isPlatformAdminUser(await requireAuthenticatedUser(ctx)))
+      (org.role !== "owner" ||
+        !(await isPlatformAdminUser(ctx, await requireAuthenticatedUser(ctx))))
     )
       throw new Error("Somente o administrador da plataforma pode publicar custos de referência.")
     for (const [value, max] of [
