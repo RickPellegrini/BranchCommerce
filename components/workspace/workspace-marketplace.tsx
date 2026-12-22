@@ -3,6 +3,16 @@ import { useEffect, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { OrderProduct, OrderStatus, useProductImages } from "./product-image"
 import { Button } from "./primitives"
+import {
+  ShoppingBag,
+  Store,
+  Layers,
+  RefreshCw,
+  Settings2,
+  ArrowLeft,
+  ArrowRight,
+} from "lucide-react"
+import Link from "next/link"
 import { WorkspaceListings } from "./workspace-listings"
 
 type Order = {
@@ -33,6 +43,7 @@ export function WorkspaceMarketplace({
   const [error, setError] = useState("")
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
+    if (tab !== "orders") return
     const controller = new AbortController()
     fetch(
       `/api/ml/workspace-orders?organizationId=${encodeURIComponent(organizationId)}&offset=${offset}`,
@@ -56,7 +67,7 @@ export function WorkspaceMarketplace({
         }
       })
     return () => controller.abort()
-  }, [organizationId, offset, refresh])
+  }, [organizationId, offset, refresh, tab])
   const images = useProductImages(
     organizationId,
     tab === "orders"
@@ -76,34 +87,36 @@ export function WorkspaceMarketplace({
         <div>
           <h1 className="text-3xl font-semibold">Mercado Livre</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Pedidos da conta vinculada à empresa.
+            Gerencie vendas, anúncios e disputas de catálogo da sua conta conectada.
           </p>
         </div>
-        <Button variant="outline" onClick={() => go(offset)}>
-          Atualizar
-        </Button>
+        <div className="bc-row">
+          {managers && (
+            <Button variant="outline" asChild>
+              <Link href="/organizacoes">
+                <Settings2 size={17} /> Integração
+              </Link>
+            </Button>
+          )}
+          {tab === "orders" && (
+            <Button variant="outline" onClick={() => go(offset)}>
+              <RefreshCw size={16} /> Atualizar
+            </Button>
+          )}
+        </div>
       </div>
-      {managers && (
-        <a href="/organizacoes" className="bc-button bc-button-outline">
-          Gerenciar integração no Mercado Livre
-        </a>
-      )}
-      <div className="bc-row" aria-label="Seções Mercado Livre">
+      <div className="bc-market-tabs" aria-label="Seções Mercado Livre">
         {(
           [
-            ["orders", "Pedidos"],
-            ["listings", "Anúncios"],
-            ["catalog", "Catálogos"],
+            { id: "orders", label: "Pedidos", icon: ShoppingBag },
+            { id: "listings", label: "Anúncios", icon: Store },
+            { id: "catalog", label: "Catálogos", icon: Layers },
           ] as const
-        ).map(([id, label]) => (
-          <Button
-            key={id}
-            variant={tab === id ? "default" : "outline"}
-            aria-pressed={tab === id}
-            onClick={() => setTab(id)}
-          >
+        ).map(({ id, label, icon: Icon }) => (
+          <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+            <Icon size={19} />
             {label}
-          </Button>
+          </button>
         ))}
       </div>
       {tab !== "orders" ? (
@@ -128,7 +141,7 @@ export function WorkspaceMarketplace({
             <p className="p-6 text-muted-foreground">Nenhum pedido retornado pela API.</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+              <table className="bc-table">
                 <thead>
                   <tr className="text-muted-foreground">
                     <th>Produto</th>
@@ -174,14 +187,14 @@ export function WorkspaceMarketplace({
                   disabled={offset === 0}
                   onClick={() => go(Math.max(0, offset - 20))}
                 >
-                  Anterior
+                  <ArrowLeft size={15} /> Anterior
                 </Button>
                 <Button
                   variant="outline"
                   disabled={offset + data.paging.limit >= data.paging.total}
                   onClick={() => go(offset + data.paging.limit)}
                 >
-                  Próxima
+                  Próxima <ArrowRight size={15} />
                 </Button>
               </div>
             </div>

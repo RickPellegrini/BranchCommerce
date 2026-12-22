@@ -1,5 +1,6 @@
 "use client"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
+import { ChartNoAxesCombined, Wallet } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -104,10 +105,10 @@ export function WorkspaceFinance({
       {!home && (
         <div className="bc-tabs">
           <button type="button" aria-pressed={tab === "summary"} onClick={() => setTab("summary")}>
-            Resultado e custos
+            <ChartNoAxesCombined size={17} /> Resultado e custos
           </button>
           <button type="button" aria-pressed={tab === "cash"} onClick={() => setTab("cash")}>
-            Movimentações de caixa
+            <Wallet size={17} /> Movimentações de caixa
           </button>
         </div>
       )}

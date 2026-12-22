@@ -265,6 +265,7 @@ export function WorkspaceDocuments({
       ) : (
         <Section
           title="Pastas de documentos"
+          icon={<Folder size={17} />}
           description={
             docs
               ? `${docs.length} arquivos · ${formatDocumentFileSize(docs.reduce((sum, d) => sum + d.fileSize, 0))}`
@@ -398,7 +399,10 @@ export function WorkspaceDocuments({
           </form>
         </Section>
       )}
-      <Section title={filter !== "all" ? `Arquivos · ${filter}` : "Todos os arquivos"}>
+      <Section
+        icon={<FileText size={17} />}
+        title={filter !== "all" ? `Arquivos · ${filter}` : "Todos os arquivos"}
+      >
         <div className="bc-row mb-4">
           <Input
             placeholder="Buscar documentos"
@@ -452,12 +456,12 @@ export function WorkspaceDocuments({
                     <td>
                       <div className="bc-row">
                         <Button size="sm" variant="outline" onClick={() => void download(d)}>
-                          Abrir
+                          <FileText size={14} /> Abrir
                         </Button>
                         {d.source !== "payment_proof" && (
                           <>
                             <Button size="sm" variant="outline" onClick={() => open(d)}>
-                              Editar
+                              <Pencil size={14} /> Editar
                             </Button>
                             <Button
                               size="sm"

@@ -8,6 +8,11 @@ import {
   Receipt,
   ChevronDown,
   ChevronRight,
+  ChartNoAxesCombined,
+  ChartPie,
+  Trophy,
+  CircleCheck,
+  Wallet,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
@@ -18,6 +23,7 @@ import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input } from "./primitives"
 import { money } from "./workspace-finance"
+import { ShipmentStatus } from "./marketplace-badges"
 
 export function WorkspaceRevenue({
   organizationId,
@@ -226,7 +232,12 @@ export function WorkspaceRevenue({
           {home ? (
             <div className="bc-result-hero bc-row bc-between">
               <div>
-                <h2 className="font-semibold">Situação da operação</h2>
+                <h2 className="font-semibold bc-section-heading">
+                  <span className="bc-section-icon">
+                    <CircleCheck size={17} />
+                  </span>
+                  Situação da operação
+                </h2>
                 <p className="bc-subtle">
                   {profit == null
                     ? "Apuração pendente: confira os custos e a sincronização no financeiro."
@@ -245,7 +256,12 @@ export function WorkspaceRevenue({
             <>
               <div className="bc-overview-grid">
                 <section className="bc-panel">
-                  <h2 className="font-semibold">Evolução de custos e resultado</h2>
+                  <h2 className="font-semibold bc-section-heading">
+                    <span className="bc-section-icon">
+                      <ChartNoAxesCombined size={17} />
+                    </span>
+                    Evolução de custos e resultado
+                  </h2>
                   <p className="bc-subtle">
                     Por dia de criação do pedido entregue. Verde: resultado positivo; vermelho:
                     prejuízo.
@@ -331,7 +347,12 @@ export function WorkspaceRevenue({
                 </section>
                 <section className="bc-panel bc-cost-card">
                   <div className="bc-panel-title">
-                    <h2>Composição dos custos</h2>
+                    <h2 className="bc-section-heading">
+                      <span className="bc-section-icon">
+                        <ChartPie size={17} />
+                      </span>
+                      Composição dos custos
+                    </h2>
                     <p>Pedidos pagos e entregues</p>
                   </div>
                   <div className="bc-cost-list">
@@ -408,7 +429,10 @@ export function WorkspaceRevenue({
           {(home || view === "ranking") && (
             <div className="bc-panel">
               <div className="bc-row bc-between">
-                <h3 className="font-semibold">
+                <h3 className="font-semibold bc-section-heading">
+                  <span className="bc-section-icon">
+                    <Trophy size={17} />
+                  </span>
                   {home ? "Produto destaque" : "Ranking de produtos"}
                 </h3>
                 {!home && (
@@ -497,7 +521,12 @@ export function WorkspaceRevenue({
           )}
           {!home && view === "sales" && (
             <div className="bc-panel bc-table-wrap">
-              <h3 className="mb-3 font-semibold">Detalhamento das vendas</h3>
+              <h3 className="mb-3 font-semibold bc-section-heading">
+                <span className="bc-section-icon">
+                  <Wallet size={17} />
+                </span>
+                Detalhamento das vendas
+              </h3>
               <div className="bc-row mb-3">
                 <Input
                   value={filter}
@@ -569,17 +598,7 @@ export function WorkspaceRevenue({
                           })}
                         </td>
                         <td>
-                          <span
-                            className={
-                              financial?.orders[r.id]?.status === "delivered"
-                                ? "bc-tag good"
-                                : "bc-tag"
-                            }
-                          >
-                            {financial?.orders[r.id]?.status === "delivered"
-                              ? "Entregue"
-                              : (financial?.orders[r.id]?.status ?? "Não verificado")}
-                          </span>
+                          <ShipmentStatus status={financial?.orders[r.id]?.status} />
                         </td>
                         <td>{money(r.fee)}</td>
                         <td>

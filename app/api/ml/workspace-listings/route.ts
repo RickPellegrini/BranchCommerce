@@ -8,6 +8,12 @@ import {
   type IntegrationStage,
 } from "@/lib/mercadolivre/integration-diagnostic"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
+import {
+  parseCatalogCompetition,
+  type CatalogCompetition,
+} from "@/lib/mercadolivre/catalog-competition"
+
+export const maxDuration = 60
 
 const search = z.object({
   results: z.array(z.string()),
@@ -27,6 +33,8 @@ const item = z.object({
   status: z.string().nullish(),
   sold_quantity: z.number().nullish(),
   catalog_listing: z.boolean().nullish(),
+  catalog_product_id: z.string().nullish(),
+  site_id: z.string().nullish(),
   listing_type_id: z.string().nullish(),
   permalink: z.string().nullish(),
   shipping: z.object({ logistic_type: z.string().nullish() }).nullish(),
@@ -92,16 +100,41 @@ export async function GET(request: Request) {
         {
           ...rest,
           sku:
-            rest.seller_custom_field ??
             attributes?.find((a) => a.id === "SELLER_SKU")?.value_name ??
+            rest.seller_custom_field ??
             null,
         },
       ]
     })
+    const competition = new Map<string, CatalogCompetition | null>()
+    if (catalog) {
+      const signal = AbortSignal.timeout(18000)
+      let index = 0
+      await Promise.all(
+        Array.from({ length: 5 }, async () => {
+          while (index < listings.length && !signal.aborted) {
+            const row = listings[index++]
+            if (!row.catalog_listing || !/^ML[A-Z]\d+$/.test(row.id)) continue
+            try {
+              const site =
+                row.site_id && /^ML[A-Z]$/.test(row.site_id) ? row.site_id : row.id.slice(0, 3)
+              const raw = await fetchMlApi<unknown>(
+                `/items/${row.id}/price_to_win?siteId=${site}&version=v2`,
+                connection.accessToken,
+                signal,
+              )
+              competition.set(row.id, parseCatalogCompetition(raw, row.id))
+            } catch {
+              competition.set(row.id, null)
+            }
+          }
+        }),
+      )
+    }
     return jsonOk({
       organizationId: current.organization._id,
       paging: page.paging,
-      listings,
+      listings: listings.map((row) => ({ ...row, competition: competition.get(row.id) ?? null })),
       complete: new Set(listings.map((x) => x.id)).size === page.results.length,
       fetchedAt: new Date().toISOString(),
     })

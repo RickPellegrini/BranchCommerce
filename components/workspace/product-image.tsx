@@ -1,7 +1,7 @@
 "use client"
 import { useEffect, useState } from "react"
 import { normalizeItemId, mlImageUrl } from "@/lib/mercadolivre/item-images"
-import { Package } from "lucide-react"
+import { Package, CheckCircle2, XCircle, Clock, CircleHelp } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 export function useProductImages(
   organizationId: Id<"organizations">,
@@ -83,11 +83,26 @@ export function OrderStatus({ status }: { status?: string | null }) {
     payment_required: "Aguardando pagamento",
     payment_in_process: "Pagamento em análise",
   }
+  const Icon =
+    status === "paid" || status === "confirmed"
+      ? CheckCircle2
+      : status === "cancelled"
+        ? XCircle
+        : status && label[status]
+          ? Clock
+          : CircleHelp
+  const tone =
+    status === "paid" || status === "confirmed"
+      ? "positive"
+      : status === "cancelled"
+        ? "negative"
+        : status && label[status]
+          ? "caution"
+          : "neutral"
   return (
-    <span
-      className={`bc-tag ${status === "paid" ? "good" : status === "cancelled" ? "bad" : "warn"}`}
-    >
-      {status ? (label[status] ?? status) : "Não informado"}
+    <span className={`bc-chip ${tone}`} title={status ?? undefined}>
+      <Icon size={14} />
+      {status ? (label[status] ?? "Status não identificado") : "Não informado"}
     </span>
   )
 }

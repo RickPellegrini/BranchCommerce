@@ -1,6 +1,6 @@
 "use client"
 import { useEffect, useState } from "react"
-import { Store, Link2, RefreshCw } from "lucide-react"
+import { Store, Link2, RefreshCw, Unlink, CircleCheck, CircleAlert } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Section } from "./primitives"
 type Account = {
@@ -104,6 +104,7 @@ export function IntegrationCard({
           </div>
         </div>
         <span className={`bc-tag ${data?.verified ? "good" : "warn"}`}>
+          {data?.verified ? <CircleCheck size={14} /> : <CircleAlert size={14} />}
           {!data
             ? error
               ? "Falha na verificação"
@@ -145,7 +146,7 @@ export function IntegrationCard({
             </Button>
             {data?.connected && (
               <Button variant="outline" disabled={busy} onClick={() => void disconnect()}>
-                Desconectar
+                <Unlink size={15} /> Desconectar
               </Button>
             )}
           </>

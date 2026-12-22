@@ -38,16 +38,21 @@ export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInpu
 export function Section({
   title,
   description,
+  icon,
   children,
 }: {
   title: string
   description?: string
+  icon?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="bc-panel">
       <div className="bc-panel-title">
-        <h2>{title}</h2>
+        <h2 className={icon ? "bc-section-heading" : undefined}>
+          {icon && <span className="bc-section-icon">{icon}</span>}
+          {title}
+        </h2>
         {description && <p>{description}</p>}
       </div>
       {children}

@@ -1,7 +1,7 @@
 "use client"
 import { useMutation, useQuery } from "convex/react"
 import { useUser } from "@clerk/nextjs"
-import { UserPlus, Users } from "lucide-react"
+import { UserPlus, Users, Building2, Mail, ShieldCheck } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -74,7 +74,7 @@ export function WorkspaceSettings({
         title="Configurações"
         description="Gerencie a empresa, suas integrações e o acesso da equipe."
       />
-      <Section title="Empresa ativa">
+      <Section title="Empresa ativa" icon={<Building2 size={17} />}>
         <CompanyLogoSettings
           organizationId={organizationId}
           name={current?.organization.name ?? ""}
@@ -88,6 +88,7 @@ export function WorkspaceSettings({
         <>
           <Section
             title="Convidar membro"
+            icon={<UserPlus size={17} />}
             description="A pessoa deverá entrar com o e-mail convidado."
           >
             <form
@@ -131,7 +132,11 @@ export function WorkspaceSettings({
               </Button>
             </form>
           </Section>
-          <Section title="Membros" description="Permissões restritas à empresa ativa.">
+          <Section
+            icon={<ShieldCheck size={17} />}
+            title="Membros"
+            description="Permissões restritas à empresa ativa."
+          >
             <div className="bc-table-wrap">
               <table className="bc-table">
                 <thead>
@@ -271,7 +276,7 @@ export function WorkspaceSettings({
               {!members && <p className="bc-subtle">Carregando membros…</p>}
             </div>
           </Section>
-          <Section title="Convites pendentes">
+          <Section icon={<Mail size={17} />} title="Convites pendentes">
             {!invites?.filter((i) => i.status === "pending").length ? (
               <div className="bc-empty">
                 <Users size={24} />
