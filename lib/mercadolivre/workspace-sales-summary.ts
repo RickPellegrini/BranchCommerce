@@ -220,6 +220,7 @@ export type WorkspaceSalesSummary = ReturnType<typeof summarizeSales> & {
   organizationId: string
   month: string
   fetchedAt: string
+  outcomes?: import("./outcomes").Outcomes
   flexCreditsAvailable?: boolean
   productCosts?: import("./product-costs").ProductCostSummary
   financial: import("./completed-sales").CompletedSalesSummary

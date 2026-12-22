@@ -47,7 +47,9 @@ export function getOutcomes(
       }),
     ])
     const profit =
-      stage !== "unknown" && gross != null && expense != null ? sumMoney([gross, -expense]) : null
+      summary.complete && stage !== "unknown" && gross != null && expense != null
+        ? sumMoney([gross, -expense])
+        : null
     if (stage === "pending") {
       waiting.push(profit)
       pendingOrders += group.length
@@ -69,7 +71,8 @@ export function getOutcomes(
       listings.set(id, listing)
     }
   }
-  const losses = financial.complete
+  const reliable = financial.complete && summary.monetaryComplete
+  const losses = reliable
     ? [...listings]
         .flatMap(([id, l]) => {
           const value = sumMoney(l.profit),
@@ -80,6 +83,6 @@ export function getOutcomes(
         })
         .sort((a, b) => a.profit - b.profit)
     : []
-  return { rows, losses, pendingOrders, pending: financial.complete ? sumMoney(waiting) : null }
+  return { rows, losses, pendingOrders, pending: reliable ? sumMoney(waiting) : null }
 }
 export type Outcomes = ReturnType<typeof getOutcomes>

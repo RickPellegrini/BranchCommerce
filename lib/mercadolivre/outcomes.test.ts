@@ -89,3 +89,40 @@ it("sinaliza perda real e suprime o alerta em mês ou custo incompleto", () => {
     [],
   )
 })
+it("não publica estimativas por pedido quando a paginação pode ocultar frete compartilhado", () => {
+  const partial = summarizeSales("2026-12", [sale], false)
+  const financial = summarizeCompleted(
+    partial,
+    new Map([["17", { status: "shipped", cost: 20, logisticType: "fulfillment" }]]),
+  )
+  const out = getOutcomes(
+    partial,
+    financial,
+    summarizeProductCosts(partial, financial, versions, defaults),
+  )
+  expect(out.rows["1"].profit).toBeNull()
+  expect(out.pending).toBeNull()
+})
+it("deduz o frete uma vez no trânsito e não atribui prejuízo a um produto de pacote misto", () => {
+  const mixed = summarizeSales(
+    "2026-12",
+    [sale, { ...sale, id: 2, order_items: [{ ...sale.order_items[0], item: { id: "MLB200" } }] }],
+    true,
+  )
+  for (const status of ["shipped", "delivered"]) {
+    const f = summarizeCompleted(
+      mixed,
+      new Map([["17", { status, cost: 20, logisticType: "fulfillment" }]]),
+    )
+    const c = summarizeProductCosts(
+      mixed,
+      f,
+      ["MLB100", "MLB200"].map((itemId) => ({ ...versions[0], itemId, unitCost: 320 })),
+      defaults,
+    )
+    const out = getOutcomes(mixed, f, c)
+    expect(out.pending).toBe(status === "shipped" ? -68.2 : 0)
+    expect(out.losses).toEqual([])
+    expect(out.rows["2"].profit).toBeNull()
+  }
+})

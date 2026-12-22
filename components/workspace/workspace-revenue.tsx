@@ -26,17 +26,21 @@ import { Button, Input } from "./primitives"
 import { money } from "./workspace-finance"
 import { ShipmentStatus, LogisticsBadge } from "./marketplace-badges"
 
-export function WorkspaceRevenue({
-  organizationId,
-  month,
-  home,
-  dre = false,
-}: {
+type RevenueProps = {
   organizationId: Id<"organizations">
   month: string
   home: boolean
   dre?: boolean
-}) {
+}
+export function WorkspaceRevenue(props: RevenueProps) {
+  return (
+    <RevenuePeriod
+      key={[props.organizationId, props.month, props.home, props.dre].join("/")}
+      {...props}
+    />
+  )
+}
+function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProps) {
   const saveCredit = useMutation(api.finance.saveFlexCredit)
   const [creditStatus, setCreditStatus] = useState("")
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
@@ -62,7 +66,10 @@ export function WorkspaceRevenue({
           json.data.month !== month
         )
           throw new Error(json.error ?? "Resposta inválida.")
-        if (!controller.signal.aborted) setData(json.data)
+        if (!controller.signal.aborted) {
+          setError("")
+          setData(json.data)
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted)
@@ -70,7 +77,8 @@ export function WorkspaceRevenue({
       })
     return () => controller.abort()
   }, [organizationId, month, attempt, home])
-  const summary = data?.month === month ? data : null
+  const summary =
+    data?.month === month && data.organizationId === organizationId && !error ? data : null
   const sales =
     summary?.recent.filter((r) =>
       `${r.title} ${r.items.map((x) => x.item.seller_sku ?? "").join(" ")}`
@@ -216,7 +224,7 @@ export function WorkspaceRevenue({
     { title: "Resultado das vendas", value: money(profit), icon: TrendingUp },
     {
       title: "Margem das vendas",
-      value: margin == null ? "Indisponível" : margin.toFixed(1) + "%",
+      value: margin == null ? "Indisponível" : margin.toFixed(1).replace(".", ",") + "%",
       icon: TrendingUp,
     },
     {
@@ -333,7 +341,7 @@ export function WorkspaceRevenue({
                         {x.value == null
                           ? "Pendente"
                           : i === lines.length - 1
-                            ? x.value.toFixed(2) + "%"
+                            ? x.value.toFixed(2).replace(".", ",") + "%"
                             : money(x.value)}
                       </td>
                     </tr>
@@ -462,6 +470,47 @@ export function WorkspaceRevenue({
               </div>
             ))}
           </div>
+          {summary.outcomes &&
+            (summary.outcomes.pendingOrders > 0 || summary.outcomes.losses.length > 0) && (
+              <section className="bc-panel space-y-3">
+                {summary.outcomes.pendingOrders > 0 && (
+                  <div>
+                    <h2 className="font-semibold">
+                      Aguardando entrega ({summary.outcomes.pendingOrders})
+                    </h2>
+                    <p>
+                      {summary.outcomes.pending == null
+                        ? "Estimativa pendente de custos ou sincronização."
+                        : "Resultado estimado de " + money(summary.outcomes.pending)}
+                    </p>
+                    <p className="bc-subtle">
+                      Esses pedidos ficam fora do resultado realizado até a entrega.
+                    </p>
+                  </div>
+                )}
+                {summary.outcomes.losses.length > 0 && (
+                  <details open={!home}>
+                    <summary className="cursor-pointer font-semibold text-red-700 dark:text-red-400">
+                      Anúncios com prejuízo nas entregas ({summary.outcomes.losses.length})
+                    </summary>
+                    {summary.outcomes.losses.map((loss) => (
+                      <div key={loss.id} className="bc-row bc-between py-2 gap-3">
+                        <span className="min-w-0 break-words">
+                          {loss.title} · {loss.id}
+                        </span>
+                        <strong className="shrink-0 text-red-700 dark:text-red-400">
+                          {money(loss.profit)}
+                        </strong>
+                      </div>
+                    ))}
+                  </details>
+                )}
+                <p className="bc-subtle">
+                  Valores antes de outras despesas. Os alertas consideram anúncios com custos
+                  completos e sem rateio entre produtos.
+                </p>
+              </section>
+            )}
           {(!summary.complete || !summary.monetaryComplete) && (
             <p className="bc-alert" role="status">
               A sincronização não foi concluída. Os totais indisponíveis não foram estimados.
@@ -579,7 +628,7 @@ export function WorkspaceRevenue({
                               <td>{money(d.profit)}</td>
                               <td>
                                 {d.profit != null && d.gross
-                                  ? ((d.profit / d.gross) * 100).toFixed(1) + "%"
+                                  ? ((d.profit / d.gross) * 100).toFixed(1).replace(".", ",") + "%"
                                   : "—"}
                               </td>
                             </tr>
@@ -738,7 +787,7 @@ export function WorkspaceRevenue({
                             </td>
                             <td>{r.units}</td>
                             <td>{money(r.revenue)}</td>
-                            <td>{r.share.toFixed(1)}%</td>
+                            <td>{r.share.toFixed(1).replace(".", ",")}%</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1006,29 +1055,7 @@ export function WorkspaceRevenue({
                                 ))}
                               <div className="bc-row bc-between">
                                 <span>Resultado estimado antes de outras despesas</span>
-                                <strong>
-                                  {money(
-                                    (() => {
-                                      const d = summary.productCosts?.details[r.id]
-                                      const f = financial?.orders[r.id]
-                                      const charges = [
-                                        r.fee,
-                                        f?.freight,
-                                        d?.merchandise,
-                                        d?.packaging,
-                                        d?.taxes,
-                                        d?.flex,
-                                      ]
-                                      return r.amount != null &&
-                                        r.currency === "BRL" &&
-                                        !f?.shared &&
-                                        charges.every((v) => v != null)
-                                        ? r.amount -
-                                            charges.reduce<number>((a, b) => a + (b ?? 0), 0)
-                                        : null
-                                    })(),
-                                  )}
-                                </strong>
+                                <strong>{money(summary.outcomes?.rows[r.id]?.profit)}</strong>
                               </div>
                             </div>
                           </td>

@@ -1,3 +1,4 @@
+import { getOutcomes } from "@/lib/mercadolivre/outcomes"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
@@ -138,6 +139,7 @@ export async function GET(request: Request) {
       credits ?? [],
     )
     return jsonOk({
+      outcomes: getOutcomes(summary, financial, productCosts),
       productCosts,
       flexCreditsAvailable: credits !== null,
       ...summary,
