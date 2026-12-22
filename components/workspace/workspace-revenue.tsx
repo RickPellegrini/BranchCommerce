@@ -5,14 +5,15 @@ import {
   RefreshCw,
   TrendingUp,
   ShoppingBag,
-  Package,
   Receipt,
   ChevronDown,
   ChevronRight,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
-import { RevenueTrend } from "./revenue-trend"
+import { useQuery } from "convex/react"
+import { api } from "@/convex/_generated/api"
+import { SaleCostPanel } from "./sale-cost-panel"
 import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input } from "./primitives"
@@ -65,37 +66,101 @@ export function WorkspaceRevenue({
         .toLowerCase()
         .includes(filter.toLowerCase()),
     ) ?? []
+  const costs = useQuery(api.finance.getSaleCosts, { organizationId, month })
+  const [statusFilter, setStatusFilter] = useState("all")
+  const [selectedDay, setSelectedDay] = useState<string | null>(null)
+  const financial = summary?.financial
+  const validDays =
+    financial?.days.filter(
+      (d) =>
+        d.date <=
+        new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date()),
+    ) ?? []
+  const recordedDays = validDays.filter(
+    (d) => d.completed !== 0 || costs?.some((c) => c.period === d.date),
+  )
+  const monthly = costs?.find((c) => c.period === month)
+  const manual =
+    monthly ??
+    (costs &&
+    financial?.complete &&
+    recordedDays.every((d) => costs.some((c) => c.period === d.date))
+      ? {
+          merchandise: recordedDays.reduce(
+            (n, d) => n + (costs.find((c) => c.period === d.date)?.merchandise ?? 0),
+            0,
+          ),
+          taxes: recordedDays.reduce(
+            (n, d) => n + (costs.find((c) => c.period === d.date)?.taxes ?? 0),
+            0,
+          ),
+          other: recordedDays.reduce(
+            (n, d) => n + (costs.find((c) => c.period === d.date)?.other ?? 0),
+            0,
+          ),
+        }
+      : null)
+  const breakdown = [
+    { label: "Mercadorias", value: manual?.merchandise, source: "Registrado", color: "#b38b47" },
+    { label: "Tarifas Mercado Livre", value: financial?.fees, source: "API", color: "#b76c54" },
+    { label: "Frete do vendedor", value: financial?.freight, source: "API", color: "#668bb1" },
+    { label: "Impostos", value: manual?.taxes, source: "Registrado", color: "#8673a9" },
+    {
+      label: "Outras despesas / Ads",
+      value: manual?.other,
+      source: "Registrado",
+      color: "#7b9290",
+    },
+  ]
+  const known = breakdown.reduce((n, d) => n + (d.value ?? 0), 0)
+  const total = breakdown.every((d) => d.value != null) ? known : null
+  const profit = total != null && financial?.gross != null ? financial.gross - total : null
+  const margin = profit != null && financial?.gross ? (profit / financial.gross) * 100 : null
+  const chartDays = validDays.map((d) => {
+    const input = costs?.find((c) => c.period === d.date)
+    const charges = d.fees != null && d.freight != null ? d.fees + d.freight : null
+    const cost =
+      charges != null && (input || d.completed === 0)
+        ? charges + (input ? input.merchandise + input.taxes + input.other : 0)
+        : null
+    return { ...d, charges, cost, profit: cost != null && d.gross != null ? d.gross - cost : null }
+  })
+  const peak = Math.max(
+    1,
+    ...chartDays.flatMap((d) => [d.cost ?? d.charges ?? 0, Math.abs(d.profit ?? 0)]),
+  )
+  const day = chartDays.find((d) => d.date === selectedDay)
+  const filteredSales = sales.filter(
+    (r) =>
+      statusFilter === "all" ||
+      (statusFilter === "delivered"
+        ? financial?.orders[r.id]?.status === "delivered"
+        : financial?.orders[r.id]?.status !== "delivered"),
+  )
   const images = useProductImages(organizationId, [
-    ...sales.slice(page * 20, page * 20 + 20).flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
+    ...filteredSales
+      .slice(page * 20, page * 20 + 20)
+      .flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
     ...((rankingMode === "abc" ? summary?.abc : summary?.ranking)
       ?.slice(0, home ? 1 : 10)
       .map((r) => r.id) ?? []),
   ])
   const stats = [
+    { title: "Resultado das vendas", value: money(profit), icon: TrendingUp },
     {
-      title: "Faturamento bruto",
-      value: money(summary?.gross),
-      tone: "text-emerald-700 dark:text-emerald-400",
+      title: "Margem das vendas",
+      value: margin == null ? "Indisponível" : margin.toFixed(1) + "%",
       icon: TrendingUp,
     },
+    { title: "Custos totais", value: money(total), icon: Receipt },
     {
-      title: "Pedidos pagos",
-      value: summary?.paid?.toLocaleString("pt-BR") ?? "Indisponível",
-      tone: "text-violet-700 dark:text-violet-400",
+      title: "Pedidos completos",
+      value: financial?.completed?.toLocaleString("pt-BR") ?? "Indisponível",
       icon: ShoppingBag,
     },
-    {
-      title: "Unidades vendidas",
-      value: summary?.units?.toLocaleString("pt-BR") ?? "Indisponível",
-      tone: "text-amber-700 dark:text-amber-400",
-      icon: Package,
-    },
-    {
-      title: "Ticket médio",
-      value: money(summary?.average),
-      tone: "text-teal-700 dark:text-teal-400",
-      icon: Receipt,
-    },
+    ...(!home
+      ? [{ title: "Faturamento (entregues)", value: money(financial?.gross), icon: Receipt }]
+      : []),
   ]
   return (
     <div className="bc-stack">
@@ -130,11 +195,11 @@ export function WorkspaceRevenue({
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>
       ) : (
         <div className="space-y-5">
-          <div className="bc-revenue-kpis">
+          <div className={home ? "bc-home-result" : "bc-revenue-kpis"}>
             {stats.map((stat, index) => (
               <div
                 key={stat.title}
-                className={`bc-kpi bc-overview-kpi tone-${["green", "teal", "purple", "amber"][index]}`}
+                className={`bc-kpi bc-overview-kpi tone-${["green", "teal", "rose", "amber", "purple"][index]}`}
               >
                 <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
                   {stat.title}
@@ -145,15 +210,6 @@ export function WorkspaceRevenue({
                 <strong className="mt-3 block tabular-nums">{stat.value}</strong>
               </div>
             ))}
-            <div className="bc-kpi bc-overview-kpi tone-rose">
-              <div className="bc-row bc-between text-sm text-muted-foreground">
-                Tarifas de venda
-                <span className="bc-kpi-icon">
-                  <Receipt size={18} />
-                </span>
-              </div>
-              <strong className="mt-3 block tabular-nums">{money(summary.fees)}</strong>
-            </div>
           </div>
           {(!summary.complete || !summary.monetaryComplete) && (
             <p className="bc-alert" role="status">
@@ -167,51 +223,170 @@ export function WorkspaceRevenue({
               conectada.
             </p>
           )}
-          <div className="bc-overview-grid">
-            {summary.days.length > 0 ? (
-              <RevenueTrend days={summary.days} />
-            ) : (
-              <div className="bc-panel bc-empty">Evolução indisponível para este período.</div>
-            )}
-            <section className="bc-panel bc-cost-card">
-              <div className="bc-panel-title">
-                <h2>Custos e resultado</h2>
-                <p>Dados disponíveis das vendas no período</p>
+          {home ? (
+            <div className="bc-result-hero bc-row bc-between">
+              <div>
+                <h2 className="font-semibold">Situação da operação</h2>
+                <p className="bc-subtle">
+                  {profit == null
+                    ? "Apuração pendente: confira os custos e a sincronização no financeiro."
+                    : "Resultado das vendas entregues, com os custos registrados."}
+                </p>
+                <p className="bc-subtle mt-2">
+                  {summary.paid ?? "—"} pedidos pagos · {financial?.verified ?? "—"} entregas
+                  verificadas
+                </p>
               </div>
-              <div className="bc-cost-list">
-                <div>
-                  <div className="bc-row bc-between">
-                    <strong>Tarifas Mercado Livre</strong>
-                    <strong>{money(summary.fees)}</strong>
+              <Link href="/financeiro" className="bc-button bc-button-outline">
+                Abrir financeiro <ChevronRight size={16} />
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="bc-overview-grid">
+                <section className="bc-panel">
+                  <h2 className="font-semibold">Evolução de custos e resultado</h2>
+                  <p className="bc-subtle">
+                    Por dia de criação do pedido entregue. Verde: resultado positivo; vermelho:
+                    prejuízo.
+                  </p>
+                  <div
+                    className="bc-finance-chart"
+                    aria-label="Gráfico de custos e resultado diário"
+                  >
+                    {chartDays.map((d) => (
+                      <button
+                        type="button"
+                        key={d.date}
+                        onClick={() => setSelectedDay(d.date)}
+                        title={
+                          d.date + ": custo " + money(d.cost) + ", resultado " + money(d.profit)
+                        }
+                        aria-label={d.date + ": " + money(d.profit)}
+                      >
+                        <div className="bar-pair">
+                          <span
+                            style={{
+                              height: ((d.cost ?? d.charges ?? 0) / peak) * 100 + "%",
+                              background: d.cost === null ? "#9aa4a3" : "#b38b47",
+                            }}
+                          />
+                          <span
+                            style={{
+                              height: (Math.abs(d.profit ?? 0) / peak) * 100 + "%",
+                              background: (d.profit ?? 0) < 0 ? "#bc5757" : "#61964c",
+                            }}
+                          />
+                        </div>
+                        <small className="bc-subtle">
+                          {Number(d.date.slice(8)) % 5 === 1 ? d.date.slice(8) : ""}
+                        </small>
+                      </button>
+                    ))}
                   </div>
-                  <div className="bc-cost-track">
-                    <div
-                      style={{
-                        width: `${summary.fees != null && summary.gross ? Math.min(100, (summary.fees / summary.gross) * 100) : 0}%`,
-                      }}
-                    />
+                  <p className="bc-subtle mt-3">
+                    O cinza indica apenas tarifas + frete conhecidos. Resultado diário exige custos
+                    diários registrados.
+                  </p>
+                  {day && (
+                    <div className="bc-row bc-between mt-3">
+                      <strong>
+                        {day.date.slice(8)}/{day.date.slice(5, 7)}
+                      </strong>
+                      <span>Custos {money(day.cost)}</span>
+                      <span>Resultado {money(day.profit)}</span>
+                    </div>
+                  )}
+                  <details className="mt-4">
+                    <summary className="cursor-pointer">Ver apuração diária</summary>
+                    <div className="bc-table-wrap">
+                      <table className="bc-table">
+                        <thead>
+                          <tr>
+                            <th>Dia</th>
+                            <th>Custos</th>
+                            <th>Resultado</th>
+                            <th>Margem</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {chartDays.map((d) => (
+                            <tr key={d.date}>
+                              <td>
+                                {d.date.slice(8)}/{d.date.slice(5, 7)}
+                              </td>
+                              <td>{money(d.cost)}</td>
+                              <td>{money(d.profit)}</td>
+                              <td>
+                                {d.profit != null && d.gross
+                                  ? ((d.profit / d.gross) * 100).toFixed(1) + "%"
+                                  : "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                </section>
+                <section className="bc-panel bc-cost-card">
+                  <div className="bc-panel-title">
+                    <h2>Composição dos custos</h2>
+                    <p>Pedidos pagos e entregues</p>
                   </div>
-                  {summary.fees != null && summary.gross ? (
-                    <p className="bc-subtle">
-                      {((summary.fees / summary.gross) * 100).toFixed(1)}% da receita de pedidos
-                      pagos
-                    </p>
-                  ) : null}
-                </div>
-                {["Mercadorias", "Frete", "Impostos"].map((label) => (
-                  <div className="bc-row bc-between bc-cost-missing" key={label}>
-                    <span>{label}</span>
-                    <span className="bc-subtle">Não conciliado</span>
+                  <div className="bc-cost-list">
+                    {breakdown.map((d) => (
+                      <div key={d.label}>
+                        <div className="bc-row bc-between">
+                          <span>
+                            {d.label} <small className="bc-subtle">· {d.source}</small>
+                          </span>
+                          <strong>{money(d.value)}</strong>
+                        </div>
+                        {d.value != null && financial?.gross ? (
+                          <div className="bc-cost-track">
+                            <div
+                              style={{
+                                width: Math.min(100, (d.value / financial.gross) * 100) + "%",
+                                background: d.color,
+                              }}
+                            />
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                    <div className="bc-row bc-between">
+                      <span>Subtotal conhecido</span>
+                      <strong>
+                        {breakdown.some((d) => d.value != null) ? money(known) : "Indisponível"}
+                      </strong>
+                    </div>
+                    <div className="bc-cost-result">
+                      <span>Resultado das vendas</span>
+                      <strong>{money(profit)}</strong>
+                      <p className="bc-subtle">
+                        Não é conciliação de repasses nem DRE. Inclui somente custos informados e
+                        valores disponíveis da API.
+                      </p>
+                    </div>
                   </div>
-                ))}
-                <div className="bc-cost-result">
-                  <span>Lucro líquido</span>
-                  <strong>Indisponível</strong>
-                  <p className="bc-subtle">Requer custos e recebimentos conciliados.</p>
-                </div>
+                </section>
               </div>
-            </section>
-          </div>
+              <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
+            </>
+          )}
+          {financial && !financial.complete && (
+            <p className="bc-alert">
+              Não foi possível verificar todos os envios. {financial.verified} entregas confirmadas;
+              totais completos não estimados.
+            </p>
+          )}
+          <p className="bc-subtle">
+            Pedidos completos = pagos e entregues. Um pedido pode conter várias unidades.{" "}
+            {summary.units != null
+              ? `Pedidos pagos: ${summary.paid} · Unidades dos pedidos pagos: ${summary.units}.`
+              : ""}
+          </p>
           {!home && (
             <div className="bc-tabs">
               <button
@@ -322,7 +497,7 @@ export function WorkspaceRevenue({
           )}
           {!home && view === "sales" && (
             <div className="bc-panel bc-table-wrap">
-              <h3 className="mb-3 font-semibold">Vendas pagas do período</h3>
+              <h3 className="mb-3 font-semibold">Detalhamento das vendas</h3>
               <div className="bc-row mb-3">
                 <Input
                   value={filter}
@@ -333,7 +508,19 @@ export function WorkspaceRevenue({
                   placeholder="Buscar produto ou SKU"
                   aria-label="Buscar vendas"
                 />
-                <span className="bc-subtle">{sales.length} pedidos encontrados</span>
+                <select
+                  aria-label="Situação do envio"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value)
+                    setPage(0)
+                  }}
+                >
+                  <option value="all">Todos os pagos</option>
+                  <option value="delivered">Completos (entregues)</option>
+                  <option value="other">Outros / não verificados</option>
+                </select>
+                <span className="bc-subtle">{filteredSales.length} pedidos encontrados</span>
               </div>
               <table className="bc-table">
                 <thead>
@@ -341,19 +528,21 @@ export function WorkspaceRevenue({
                     <th aria-label="Detalhar venda" />
                     <th>Produto</th>
                     <th>Data</th>
+                    <th>Entrega</th>
                     <th>Tarifa</th>
+                    <th>Frete vendedor</th>
                     <th>Valor bruto</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sales.length === 0 && (
+                  {filteredSales.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="text-center">
+                      <td colSpan={7} className="text-center">
                         Nenhuma venda encontrada.
                       </td>
                     </tr>
                   )}
-                  {sales.slice(page * 20, page * 20 + 20).map((r) => (
+                  {filteredSales.slice(page * 20, page * 20 + 20).map((r) => (
                     <Fragment key={r.id}>
                       <tr>
                         <td>
@@ -379,7 +568,25 @@ export function WorkspaceRevenue({
                             timeZone: "America/Sao_Paulo",
                           })}
                         </td>
+                        <td>
+                          <span
+                            className={
+                              financial?.orders[r.id]?.status === "delivered"
+                                ? "bc-tag good"
+                                : "bc-tag"
+                            }
+                          >
+                            {financial?.orders[r.id]?.status === "delivered"
+                              ? "Entregue"
+                              : (financial?.orders[r.id]?.status ?? "Não verificado")}
+                          </span>
+                        </td>
                         <td>{money(r.fee)}</td>
+                        <td>
+                          {financial?.orders[r.id]?.shared
+                            ? "Compartilhado"
+                            : money(financial?.orders[r.id]?.freight)}
+                        </td>
                         <td>
                           {r.currency === "BRL"
                             ? money(r.amount)
@@ -390,11 +597,15 @@ export function WorkspaceRevenue({
                       </tr>
                       {expanded === r.id && (
                         <tr>
-                          <td colSpan={5}>
+                          <td colSpan={7}>
                             <div className="rounded-xl border bg-background p-4 space-y-4">
                               <div className="bc-row bc-between">
                                 <strong>Itens da venda</strong>
-                                <span className="bc-tag good">Pago</span>
+                                <span className="bc-tag good">
+                                  {financial?.orders[r.id]?.status === "delivered"
+                                    ? "Pago e entregue"
+                                    : "Pago"}
+                                </span>
                               </div>
                               {r.items.map((line, i) => (
                                 <div key={i} className="bc-row bc-between border-b pb-3">
@@ -433,8 +644,15 @@ export function WorkspaceRevenue({
                                   <strong>{money(r.fee)}</strong>
                                 </div>
                                 <div className="bc-kpi tone-teal">
-                                  <p className="bc-subtle">Frete, custo e lucro líquido</p>
-                                  <strong className="!text-sm">Sem conciliação</strong>
+                                  <p className="bc-subtle">Frete do vendedor</p>
+                                  <strong>
+                                    {financial?.orders[r.id]?.shared
+                                      ? "Compartilhado"
+                                      : money(financial?.orders[r.id]?.freight)}
+                                  </strong>
+                                  <p className="bc-subtle">
+                                    Lucro por pedido requer custos individuais.
+                                  </p>
                                 </div>
                               </div>
                             </div>
@@ -455,7 +673,7 @@ export function WorkspaceRevenue({
                 </Button>
                 <Button
                   variant="outline"
-                  disabled={(page + 1) * 20 >= sales.length}
+                  disabled={(page + 1) * 20 >= filteredSales.length}
                   onClick={() => setPage((p) => p + 1)}
                 >
                   Próxima

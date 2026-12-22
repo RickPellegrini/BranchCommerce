@@ -830,3 +830,88 @@
 .bc-overview-kpi {
   border-left-width: 2px;
 }
+
+.bc-folder-tile {
+  border: 1px solid var(--bc-line);
+  border-radius: 13px;
+  background: var(--bc-panel);
+  overflow: hidden;
+}
+.bc-folder-tile .bc-folder-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+}
+.bc-folder-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--bc-line);
+  padding: 6px 12px;
+}
+.bc-folder-actions button {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 30px;
+  border-radius: 6px;
+  color: var(--bc-muted);
+  cursor: pointer;
+}
+.bc-folder-actions button:hover {
+  background: var(--bc-line);
+  color: var(--bc-text);
+}
+.bc-folder-actions button:last-child:hover {
+  color: #b94040;
+}
+.bc-home-result {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+}
+.bc-result-hero {
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  border-left: 4px solid #6b9b45;
+  padding: 22px;
+  border-radius: 14px;
+}
+.bc-finance-chart {
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  height: 170px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--bc-line);
+  overflow: hidden;
+}
+.bc-finance-chart button {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 5px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  cursor: pointer;
+  gap: 2px;
+}
+.bc-finance-chart button:hover,
+.bc-finance-chart button:focus-visible {
+  background: var(--bc-line);
+}
+.bc-finance-chart .bar-pair {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  justify-content: center;
+  gap: 2px;
+}
+.bc-finance-chart .bar-pair span {
+  width: 40%;
+  max-width: 14px;
+  border-radius: 3px 3px 0 0;
+}

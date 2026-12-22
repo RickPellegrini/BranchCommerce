@@ -8,7 +8,8 @@ import {
 } from "@/lib/mercadolivre/integration-diagnostic"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 import { monthRange, salesPage, summarizeSales } from "@/lib/mercadolivre/workspace-sales-summary"
-import type { z } from "zod"
+import { z } from "zod"
+import { summarizeCompleted, type ShipmentFacts } from "@/lib/mercadolivre/completed-sales"
 
 export const maxDuration = 60
 
@@ -73,8 +74,43 @@ export async function GET(request: Request) {
       if (!data.results.length || offset > total) break
     }
     const summary = summarizeSales(month, rows, complete)
+    const ids = [...new Set(summary.recent.flatMap((r) => (r.shipmentId ? [r.shipmentId] : [])))]
+    const facts = new Map<string, ShipmentFacts>()
+    const signal = AbortSignal.timeout(35000)
+    let cursor = 0
+    const shipmentSchema = z.object({ status: z.string() })
+    const costsSchema = z.object({
+      senders: z.array(
+        z.object({
+          user_id: z.union([z.string(), z.number()]),
+          cost: z.number().finite().nonnegative().nullish(),
+        }),
+      ),
+    })
+    await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        while (cursor < Math.min(ids.length, 300) && !signal.aborted) {
+          const id = ids[cursor++]
+          const [shipment, costs] = await Promise.all([
+            fetchMlApi<unknown>(`/shipments/${id}`, connection.accessToken, signal)
+              .then((x) => shipmentSchema.parse(x))
+              .catch(() => null),
+            fetchMlApi<unknown>(`/shipments/${id}/costs`, connection.accessToken, signal)
+              .then((x) => costsSchema.parse(x))
+              .catch(() => null),
+          ])
+          const sender = costs?.senders.filter((x) => String(x.user_id) === connection.mlUserId)
+          facts.set(id, {
+            status: shipment?.status ?? null,
+            cost: sender?.length === 1 ? (sender[0].cost ?? null) : null,
+          })
+        }
+      }),
+    )
+    const financial = summarizeCompleted(summary, facts)
     return jsonOk({
       ...summary,
+      financial,
       recent: params.get("detail") === "true" ? summary.recent : summary.recent.slice(0, 5),
       organizationId: current.organization._id,
       month,

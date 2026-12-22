@@ -176,8 +176,12 @@ export async function getAnyValidMlConnection() {
   return connection
 }
 
-export async function fetchMlApi<T>(path: string, accessToken: string): Promise<T> {
-  return requestMlApi<T>(path, accessToken, { method: "GET" })
+export async function fetchMlApi<T>(
+  path: string,
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  return requestMlApi<T>(path, accessToken, { method: "GET", signal })
 }
 
 async function doMlRequest<T>(
@@ -186,6 +190,7 @@ async function doMlRequest<T>(
   init?: {
     method?: "GET" | "PUT" | "POST"
     body?: unknown
+    signal?: AbortSignal
   },
 ): Promise<T> {
   const response = await fetch(`${getMercadoLivreConfig().apiUrl}${path}`, {
@@ -193,10 +198,12 @@ async function doMlRequest<T>(
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: "application/json",
+      ...(path.startsWith("/shipments/") ? { "x-format-new": "true" } : {}),
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
     },
     ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
     cache: "no-store",
+    signal: init?.signal,
   })
 
   if (!response.ok) {
@@ -223,6 +230,7 @@ export async function requestMlApi<T>(
   init?: {
     method?: "GET" | "PUT" | "POST"
     body?: unknown
+    signal?: AbortSignal
   },
 ): Promise<T> {
   return doMlRequest<T>(path, accessToken, init)

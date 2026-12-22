@@ -4,6 +4,7 @@ import { normalizeItemId } from "./item-images"
 const order = z.object({
   id: z.union([z.string(), z.number()]),
   status: z.string().nullish(),
+  shipping: z.object({ id: z.union([z.string(), z.number()]).nullish() }).nullish(),
   date_created: z.string().nullish(),
   total_amount: z.number().finite().nonnegative().nullish(),
   currency_id: z.string().nullish(),
@@ -66,6 +67,7 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
   }))
   const recent: {
     id: string
+    shipmentId: string | null
     date: string
     title: string
     items: {
@@ -147,6 +149,10 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     else feesComplete = false
     recent.push({
       id: String(row.id),
+      shipmentId:
+        row.shipping?.id != null && /^\d+$/.test(String(row.shipping.id))
+          ? String(row.shipping.id)
+          : null,
       date: row.date_created,
       title:
         row.order_items
@@ -203,4 +209,5 @@ export type WorkspaceSalesSummary = ReturnType<typeof summarizeSales> & {
   organizationId: string
   month: string
   fetchedAt: string
+  financial: import("./completed-sales").CompletedSalesSummary
 }

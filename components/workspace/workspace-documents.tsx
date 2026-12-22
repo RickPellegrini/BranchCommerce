@@ -2,7 +2,16 @@
 import { useUser } from "@clerk/nextjs"
 import { useConvex, useMutation, useQuery } from "convex/react"
 import Link from "next/link"
-import { FileText, Upload, Folder, ChevronRight, ArrowLeft, FolderPlus } from "lucide-react"
+import {
+  FileText,
+  Upload,
+  Folder,
+  ChevronRight,
+  ArrowLeft,
+  FolderPlus,
+  Pencil,
+  Trash2,
+} from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -37,7 +46,14 @@ export function WorkspaceDocuments({
     current?.organization._id === organizationId
       ? (current.organization.customDocumentFolders ?? [])
       : []
-  const folders = [...ADMIN_DOCUMENT_CATEGORIES, ...customFolders]
+  const folders = [
+    ...ADMIN_DOCUMENT_CATEGORIES.filter(
+      (name) => !current?.organization.hiddenDefaultDocumentFolders?.includes(name),
+    ),
+    ...customFolders,
+  ]
+  const manageFolder = useMutation(api.administrativeDocuments.manageFolder)
+  const [rename, setRename] = useState<string | null>(null)
   const createFolder = useMutation(api.administrativeDocuments.createFolder)
   const [newFolder, setNewFolder] = useState(false)
   const [folderName, setFolderName] = useState("")
@@ -77,7 +93,7 @@ export function WorkspaceDocuments({
     setEditing(d ?? null)
     setTitle(d?.title ?? "")
     setDescription(d?.description ?? "")
-    setCategory(d?.category ?? (filter === "all" ? "Contratos" : filter))
+    setCategory(d?.category ?? (filter === "all" ? (folders[0] ?? "Outros") : filter))
     setTags(d?.tags?.join(", ") ?? "")
   }
   async function save(e: FormEvent) {
@@ -156,7 +172,7 @@ export function WorkspaceDocuments({
   return (
     <div className="bc-stack">
       <PageHeader
-        title={initialCategory ?? (filter !== "all" ? filter : "Administrativo")}
+        title={filter !== "all" ? filter : "Administrativo"}
         description={
           initialCategory
             ? "Documentos desta pasta."
@@ -165,7 +181,14 @@ export function WorkspaceDocuments({
         action={
           <div className="bc-row">
             {!initialCategory && (
-              <Button variant="outline" onClick={() => setNewFolder((v) => !v)}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setNewFolder((v) => !v)
+                  setRename(null)
+                  setFolderName("")
+                }}
+              >
                 <FolderPlus size={17} /> Nova pasta
               </Button>
             )}
@@ -175,8 +198,8 @@ export function WorkspaceDocuments({
           </div>
         }
       />
-      {newFolder && (
-        <Section title="Criar pasta">
+      {(newFolder || rename) && (
+        <Section title={rename ? "Renomear pasta" : "Criar pasta"}>
           <form
             className="bc-row"
             onSubmit={async (e) => {
@@ -184,11 +207,14 @@ export function WorkspaceDocuments({
               setFolderBusy(true)
               setFeedback("")
               try {
-                const name = await createFolder({ organizationId, name: folderName })
+                const name = rename
+                  ? await manageFolder({ organizationId, name: rename, newName: folderName })
+                  : await createFolder({ organizationId, name: folderName })
                 setFilter(name)
                 setFolderName("")
                 setNewFolder(false)
-                setFeedback("Pasta criada com sucesso.")
+                setRename(null)
+                setFeedback("Pasta salva com sucesso.")
               } catch (e) {
                 setFeedback(e instanceof Error ? e.message : "Não foi possível criar a pasta.")
               } finally {
@@ -204,8 +230,18 @@ export function WorkspaceDocuments({
               maxLength={60}
               placeholder="Ex.: Notas fiscais"
             />
-            <Button disabled={folderBusy || !folderName.trim()}>Criar pasta</Button>
-            <Button variant="outline" type="button" onClick={() => setNewFolder(false)}>
+            <Button disabled={folderBusy || !folderName.trim()}>
+              {rename ? "Salvar nome" : "Criar pasta"}
+            </Button>
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => {
+                setNewFolder(false)
+                setRename(null)
+                setFolderName("")
+              }}
+            >
               Cancelar
             </Button>
           </form>
@@ -239,30 +275,75 @@ export function WorkspaceDocuments({
             {folders.map((name, index) => {
               const files = docs?.filter((d) => d.category === name)
               return (
-                <button
-                  type="button"
-                  key={name}
-                  onClick={() => {
-                    setFilter(name)
-                    setSearch("")
-                  }}
-                  className="bc-folder-card"
-                >
-                  <span
-                    className={`bc-folder-icon tone-${["amber", "green", "purple", "teal", "rose"][index % 5]}`}
+                <div key={name} className="bc-folder-tile">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilter(name)
+                      setSearch("")
+                    }}
+                    className="bc-folder-card"
                   >
-                    <Folder size={25} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <strong className="block truncate text-sm">{name}</strong>
-                    <span className="bc-subtle">
-                      {files
-                        ? `${files.length} ${files.length === 1 ? "arquivo" : "arquivos"}`
-                        : "Carregando…"}
+                    <span
+                      className={`bc-folder-icon tone-${["amber", "green", "purple", "teal", "rose"][index % 5]}`}
+                    >
+                      <Folder size={25} />
                     </span>
-                  </div>
-                  <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
-                </button>
+                    <div className="min-w-0 flex-1">
+                      <strong className="block truncate text-sm">{name}</strong>
+                      <span className="bc-subtle">
+                        {files
+                          ? `${files.length} ${files.length === 1 ? "arquivo" : "arquivos"}`
+                          : "Carregando…"}
+                      </span>
+                    </div>
+                    <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
+                  </button>
+                  {!["Outros", "Comprovantes"].includes(name) && (
+                    <div className="bc-folder-actions">
+                      <button
+                        type="button"
+                        title="Renomear pasta"
+                        aria-label={`Renomear ${name}`}
+                        onClick={() => {
+                          setRename(name)
+                          setNewFolder(false)
+                          setFolderName(name)
+                        }}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Excluir pasta"
+                        aria-label={`Excluir ${name}`}
+                        disabled={folderBusy}
+                        onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `Excluir "${name}"? Os arquivos serão preservados na pasta Outros.`,
+                            )
+                          )
+                            return
+                          setFolderBusy(true)
+                          try {
+                            await manageFolder({ organizationId, name })
+                            setFeedback("Pasta excluída. Arquivos preservados em Outros.")
+                            setFilter("all")
+                          } catch (e) {
+                            setFeedback(
+                              e instanceof Error ? e.message : "Não foi possível excluir.",
+                            )
+                          } finally {
+                            setFolderBusy(false)
+                          }
+                        }}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  )}
+                </div>
               )
             })}
           </div>

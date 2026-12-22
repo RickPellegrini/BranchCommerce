@@ -19,6 +19,15 @@ const defaultFolders = [
   "Outros",
 ] as const
 const categoryValidator = v.string()
+function visibleFolders(org: {
+  customDocumentFolders?: string[]
+  hiddenDefaultDocumentFolders?: string[]
+}) {
+  return [
+    ...defaultFolders.filter((name) => !org.hiddenDefaultDocumentFolders?.includes(name)),
+    ...(org.customDocumentFolders ?? []),
+  ]
+}
 function folderKey(name: string) {
   return name.trim().normalize("NFKC").toLocaleLowerCase("pt-BR")
 }
@@ -28,10 +37,7 @@ async function validateFolder(
   category: string,
 ) {
   const organization = await ctx.db.get(organizationId)
-  if (
-    !organization ||
-    ![...defaultFolders, ...(organization.customDocumentFolders ?? [])].includes(category)
-  ) {
+  if (!organization || !visibleFolders(organization).includes(category)) {
     throw new Error("Pasta não encontrada nesta empresa.")
   }
 }
@@ -53,14 +59,78 @@ export const createFolder = mutation({
     )
       throw new Error("Informe um nome válido de até 60 caracteres, sem barras.")
     const existing = org.customDocumentFolders ?? []
-    if ([...defaultFolders, ...existing].some((folder) => folderKey(folder) === folderKey(name)))
+    if (visibleFolders(org).some((folder) => folderKey(folder) === folderKey(name)))
       throw new Error("Já existe uma pasta com esse nome.")
     if (existing.length >= 80) throw new Error("Limite de 80 pastas personalizadas atingido.")
     await ctx.db.patch(org._id, {
-      customDocumentFolders: [...existing, name],
+      customDocumentFolders: defaultFolders.some((folder) => folder === name)
+        ? existing
+        : [...existing, name],
+      hiddenDefaultDocumentFolders: (org.hiddenDefaultDocumentFolders ?? []).filter(
+        (folder) => folder !== name,
+      ),
       updatedAt: Date.now(),
     })
     return name
+  },
+})
+
+export const manageFolder = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    name: v.string(),
+    newName: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const scope = await requireOrgPermission(ctx, "documents:manage", args.organizationId)
+    const org = await ctx.db.get(scope.organizationId)
+    if (!org || !visibleFolders(org).includes(args.name)) throw new Error("Pasta não encontrada.")
+    if (["Outros", "Comprovantes"].includes(args.name))
+      throw new Error("Esta pasta é reservada para documentos do sistema.")
+    const name = args.newName?.trim().normalize("NFKC")
+    if (
+      args.newName !== undefined &&
+      (!name ||
+        name.length > 60 ||
+        name.includes("/") ||
+        name.includes("\\") ||
+        [...name].some((char) => char.charCodeAt(0) < 32) ||
+        folderKey(name) === "all")
+    )
+      throw new Error("Nome inválido.")
+    if (name === args.name) return name
+    if (
+      name &&
+      visibleFolders(org).some(
+        (folder) => folder !== args.name && folderKey(folder) === folderKey(name),
+      )
+    )
+      throw new Error("Já existe uma pasta com esse nome.")
+    const custom = (org.customDocumentFolders ?? []).filter((folder) => folder !== args.name)
+    const hidden = new Set(org.hiddenDefaultDocumentFolders ?? [])
+    if (defaultFolders.some((folder) => folder === args.name)) hidden.add(args.name)
+    if (name) {
+      if (defaultFolders.some((folder) => folder === name)) hidden.delete(name)
+      else custom.push(name)
+    }
+    if (custom.length > 80) throw new Error("Limite de pastas atingido.")
+    // Move both archived and active files atomically; never delete storage.
+    const documents = await ctx.db
+      .query("administrativeDocuments")
+      .withIndex("by_organization_category", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("category", args.name),
+      )
+      .take(501)
+    if (documents.length > 500)
+      throw new Error("Mova os documentos em grupos antes de alterar esta pasta.")
+    for (const document of documents)
+      await ctx.db.patch(document._id, { category: name ?? "Outros", updatedAt: Date.now() })
+    await ctx.db.patch(org._id, {
+      customDocumentFolders: custom,
+      hiddenDefaultDocumentFolders: [...hidden],
+      updatedAt: Date.now(),
+    })
+    return name ?? "Outros"
   },
 })
 

@@ -65,6 +65,7 @@ export default defineSchema({
     isPlatform: v.optional(v.boolean()),
     logoDataUrl: v.optional(v.string()),
     customDocumentFolders: v.optional(v.array(v.string())),
+    hiddenDefaultDocumentFolders: v.optional(v.array(v.string())),
     createdByUserId: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -147,6 +148,15 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"]),
+
+  financeSaleCosts: defineTable({
+    organizationId: v.id("organizations"),
+    period: v.string(),
+    merchandise: v.number(),
+    taxes: v.number(),
+    other: v.number(),
+    updatedAt: v.number(),
+  }).index("by_organization_and_period", ["organizationId", "period"]),
 
   transactions: defineTable({
     userId: v.string(),

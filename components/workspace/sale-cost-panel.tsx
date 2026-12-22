@@ -1,0 +1,121 @@
+"use client"
+import { useState } from "react"
+import { useMutation } from "convex/react"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import { Button, Input } from "./primitives"
+
+export type SaleCost = { period: string; merchandise: number; taxes: number; other: number }
+export function SaleCostPanel({
+  organizationId,
+  month,
+  costs,
+}: {
+  organizationId: Id<"organizations">
+  month: string
+  costs: SaleCost[]
+}) {
+  const save = useMutation(api.finance.setSaleCosts)
+  const [period, setPeriod] = useState(month)
+  const [open, setOpen] = useState(false)
+  const [feedback, setFeedback] = useState("")
+  const [busy, setBusy] = useState(false)
+  const existing = costs.find((c) => c.period === period)
+  return (
+    <section className="bc-panel">
+      <div className="bc-row bc-between">
+        <div>
+          <h2 className="font-semibold">Custos da empresa</h2>
+          <p className="bc-subtle">
+            Registre os custos das vendas entregues, sem duplicar tarifas e fretes da API.
+          </p>
+        </div>
+        <Button variant="outline" onClick={() => setOpen(!open)}>
+          {open ? "Fechar" : "Registrar custos"}
+        </Button>
+      </div>
+      {open && (
+        <div className="space-y-3 mt-4">
+          <label className="bc-field">
+            Período de apuração
+            <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+              <option value={month}>Total do mês</option>
+              {Array.from(
+                {
+                  length: new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate(),
+                },
+                (_, i) => month + "-" + String(i + 1).padStart(2, "0"),
+              )
+                .filter(
+                  (d) =>
+                    d <=
+                    new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+                      new Date(),
+                    ),
+                )
+                .map((d) => (
+                  <option key={d} value={d}>
+                    {d.slice(8)}/{d.slice(5, 7)}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <form
+            key={period + JSON.stringify(existing)}
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const form = new FormData(e.currentTarget)
+              setBusy(true)
+              setFeedback("")
+              try {
+                await save({
+                  organizationId,
+                  period,
+                  merchandise: Number(form.get("merchandise")),
+                  taxes: Number(form.get("taxes")),
+                  other: Number(form.get("other")),
+                })
+                setFeedback("Custos registrados.")
+              } catch (err) {
+                setFeedback(err instanceof Error ? err.message : "Não foi possível salvar.")
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(
+                [
+                  ["merchandise", "Mercadorias (R$)"],
+                  ["taxes", "Impostos (R$)"],
+                  ["other", "Outras despesas / Ads (R$)"],
+                ] as const
+              ).map(([name, label]) => (
+                <label className="bc-field" key={name}>
+                  {label}
+                  <Input
+                    name={name}
+                    type="number"
+                    min="0"
+                    max="1000000000"
+                    step="0.01"
+                    required
+                    defaultValue={existing?.[name]}
+                    placeholder="Informe 0 se não houver"
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="bc-subtle">
+              O total mensal prevalece sobre os registros diários. Para obter lucro por dia,
+              registre cada dia separadamente.
+            </p>
+            <Button disabled={busy}>Salvar custos reais</Button>
+          </form>
+          {feedback && <p role="status">{feedback}</p>}
+        </div>
+      )}
+    </section>
+  )
+}

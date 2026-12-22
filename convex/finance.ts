@@ -891,3 +891,64 @@ export const listWorkspaceTransactions = query({
       .paginate(args.paginationOpts)
   },
 })
+
+export const getSaleCosts = query({
+  args: { organizationId: v.id("organizations"), month: v.string() },
+  handler: async (ctx, args) => {
+    const scope = await requireOrgPermission(ctx, "reports:view", args.organizationId)
+    if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(args.month)) throw new Error("Período inválido.")
+    return await ctx.db
+      .query("financeSaleCosts")
+      .withIndex("by_organization_and_period", (q) =>
+        q
+          .eq("organizationId", scope.organizationId)
+          .gte("period", args.month)
+          .lt("period", args.month + "Z"),
+      )
+      .take(32)
+  },
+})
+export const setSaleCosts = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    period: v.string(),
+    merchandise: v.number(),
+    taxes: v.number(),
+    other: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const scope = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
+    if (
+      !/^20\d{2}-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?$/.test(args.period) ||
+      (args.period.length === 10 &&
+        (!Number.isFinite(Date.parse(args.period)) ||
+          new Date(args.period).toISOString().slice(0, 10) !== args.period))
+    )
+      throw new Error("Período inválido.")
+    if (
+      ![args.merchandise, args.taxes, args.other].every(
+        (n) => Number.isFinite(n) && n >= 0 && n <= 1e9,
+      )
+    )
+      throw new Error("Informe custos reais não negativos.")
+    const row = await ctx.db
+      .query("financeSaleCosts")
+      .withIndex("by_organization_and_period", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("period", args.period),
+      )
+      .unique()
+    const values = {
+      merchandise: Math.round(args.merchandise * 100) / 100,
+      taxes: Math.round(args.taxes * 100) / 100,
+      other: Math.round(args.other * 100) / 100,
+      updatedAt: Date.now(),
+    }
+    if (row) await ctx.db.patch(row._id, values)
+    else
+      await ctx.db.insert("financeSaleCosts", {
+        organizationId: scope.organizationId,
+        period: args.period,
+        ...values,
+      })
+  },
+})

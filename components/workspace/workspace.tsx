@@ -90,7 +90,13 @@ export function Workspace({ module, administrativeCategory }: Props) {
         {canFinance && (
           <WorkspaceFinance key={organizationId} organizationId={organizationId} home />
         )}
-        <WorkspaceSales key={organizationId} organizationId={organizationId} managers={managers} />
+        {!canFinance && (
+          <WorkspaceSales
+            key={organizationId}
+            organizationId={organizationId}
+            managers={managers}
+          />
+        )}
       </div>
     )
   else if (module === "settings")

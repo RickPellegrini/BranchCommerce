@@ -81,12 +81,12 @@ export function WorkspaceFinance({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">
-            {home ? "Visão de vendas" : "Resumo financeiro"}
+            {home ? "Visão geral" : "Financeiro"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {home
               ? "Acompanhe os resultados da sua loja no período."
-              : "Acompanhe receitas, tarifas e movimentações da sua empresa."}
+              : "Apure o resultado das suas vendas, custos e margens."}
           </p>
         </div>
         <label className="grid gap-1 text-xs text-muted-foreground">
@@ -104,7 +104,7 @@ export function WorkspaceFinance({
       {!home && (
         <div className="bc-tabs">
           <button type="button" aria-pressed={tab === "summary"} onClick={() => setTab("summary")}>
-            Resumo de vendas
+            Resultado e custos
           </button>
           <button type="button" aria-pressed={tab === "cash"} onClick={() => setTab("cash")}>
             Movimentações de caixa
