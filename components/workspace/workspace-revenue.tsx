@@ -13,6 +13,7 @@ import {
   Trophy,
   CircleCheck,
   Wallet,
+  Download,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
@@ -23,16 +24,18 @@ import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input } from "./primitives"
 import { money } from "./workspace-finance"
-import { ShipmentStatus } from "./marketplace-badges"
+import { ShipmentStatus, LogisticsBadge } from "./marketplace-badges"
 
 export function WorkspaceRevenue({
   organizationId,
   month,
   home,
+  dre = false,
 }: {
   organizationId: Id<"organizations">
   month: string
   home: boolean
+  dre?: boolean
 }) {
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
   const [error, setError] = useState("")
@@ -106,11 +109,56 @@ export function WorkspaceRevenue({
           ),
         }
       : null)
+  const [dreCategories, setDreCategories] = useState<string[]>([])
+  const cash = useQuery(
+    api.finance.getWorkspaceSummary,
+    dre
+      ? {
+          organizationId,
+          startDate: month + "-01",
+          endDate:
+            month + "-" + new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate(),
+        }
+      : "skip",
+  )
+  const autoMerchandise = summary?.productCosts?.total
   const breakdown = [
-    { label: "Mercadorias", value: manual?.merchandise, source: "Registrado", color: "#b38b47" },
-    { label: "Tarifas Mercado Livre", value: financial?.fees, source: "API", color: "#b76c54" },
-    { label: "Frete do vendedor", value: financial?.freight, source: "API", color: "#668bb1" },
-    { label: "Impostos", value: manual?.taxes, source: "Registrado", color: "#8673a9" },
+    {
+      label: "Mercadorias",
+      value: autoMerchandise ?? manual?.merchandise,
+      source: autoMerchandise != null ? "Custos dos produtos" : "Registro manual",
+      color: "#b38b47",
+    },
+    {
+      label: "Tarifas Mercado Livre",
+      value: financial?.fees,
+      source: "Mercado Livre",
+      color: "#b76c54",
+    },
+    {
+      label: "Frete do vendedor",
+      value: financial?.freight,
+      source: "Mercado Livre",
+      color: "#668bb1",
+    },
+    {
+      label: "Embalagens",
+      value: summary?.productCosts?.packaging,
+      source: "Custos cadastrados",
+      color: "#b98b70",
+    },
+    {
+      label: "Logística própria Flex / Turbo",
+      value: summary?.productCosts?.flex,
+      source: "Custos cadastrados",
+      color: "#668bb1",
+    },
+    {
+      label: "Impostos",
+      value: summary?.productCosts?.taxes ?? manual?.taxes,
+      source: summary?.productCosts?.taxes != null ? "Alíquota configurada" : "Registrado",
+      color: "#8673a9",
+    },
     {
       label: "Outras despesas / Ads",
       value: manual?.other,
@@ -125,9 +173,19 @@ export function WorkspaceRevenue({
   const chartDays = validDays.map((d) => {
     const input = costs?.find((c) => c.period === d.date)
     const charges = d.fees != null && d.freight != null ? d.fees + d.freight : null
-    const cost =
-      charges != null && (input || d.completed === 0)
-        ? charges + (input ? input.merchandise + input.taxes + input.other : 0)
+    const auto = summary?.productCosts?.dailyTotals[d.date]
+    const values = [
+      charges,
+      auto?.merchandise ?? input?.merchandise,
+      auto?.packaging,
+      auto?.flex,
+      auto?.taxes ?? input?.taxes,
+      input?.other,
+    ]
+    const cost = values.every((v) => v != null)
+      ? values.reduce<number>((a, b) => a + (b ?? 0), 0)
+      : d.completed === 0 && !input
+        ? 0
         : null
     return { ...d, charges, cost, profit: cost != null && d.gross != null ? d.gross - cost : null }
   })
@@ -168,13 +226,167 @@ export function WorkspaceRevenue({
       ? [{ title: "Faturamento (entregues)", value: money(financial?.gross), icon: Receipt }]
       : []),
   ]
+  if (dre) {
+    const lines = [
+      { label: "Receita de pedidos entregues", value: financial?.gross, source: "Mercado Livre" },
+      ...breakdown.map((x) => ({
+        label: x.label,
+        value: x.value == null ? null : -x.value,
+        source: x.source,
+      })),
+      {
+        label: "Resultado das vendas",
+        value: profit,
+        source: "Receita menos custos conhecidos, somente quando completos",
+      },
+      { label: "Margem das vendas (%)", value: margin, source: "Resultado / receita" },
+    ]
+    const selected = cash?.categoryTotals?.filter((c) => dreCategories.includes(c.id)) ?? []
+    const operating =
+      profit != null && cash?.complete && !cash.categoriesTruncated
+        ? profit + selected.reduce((n, c) => n + (c.kind === "income" ? c.amount : -c.amount), 0)
+        : null
+    const exportLines = [
+      ...lines,
+      ...selected.map((c) => ({
+        label: c.name,
+        value: c.kind === "income" ? c.amount : -c.amount,
+        source: "Movimentação selecionada",
+      })),
+      {
+        label: "Resultado gerencial com movimentações selecionadas",
+        value: operating,
+        source: "Exclui transações não selecionadas",
+      },
+    ]
+    const exportCsv = () => {
+      const csv = [
+        "Período;Descrição;Valor;Origem",
+        ...exportLines.map((x) =>
+          [
+            month,
+            x.label,
+            x.value == null ? "Pendente" : x.value.toFixed(2).replace(".", ","),
+            x.source,
+          ].join(";"),
+        ),
+        "Observação;DRE gerencial parcial - não conciliada fiscalmente nem com o repasse do marketplace;;",
+      ].join("\r\n")
+      const url = URL.createObjectURL(
+        new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }),
+      )
+      const a = document.createElement("a")
+      a.href = url
+      a.download = "DRE-gerencial-" + month + ".csv"
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+    return (
+      <section className="bc-panel bc-stack">
+        <div className="bc-row bc-between">
+          <div>
+            <h2 className="text-xl font-semibold">DRE gerencial</h2>
+            <p className="bc-subtle">Demonstrativo mensal do resultado das vendas</p>
+          </div>
+          <Button disabled={!summary} onClick={exportCsv}>
+            <Download size={16} /> Exportar CSV
+          </Button>
+        </div>
+        {error ? (
+          <p className="bc-alert error">{error}</p>
+        ) : !summary ? (
+          <p>Carregando demonstrativo…</p>
+        ) : (
+          <>
+            <div className="bc-table-wrap">
+              <table className="bc-table">
+                <thead>
+                  <tr>
+                    <th>Conta</th>
+                    <th>Origem</th>
+                    <th>Valor</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((x, i) => (
+                    <tr key={x.label}>
+                      <td>
+                        <strong>{x.label}</strong>
+                      </td>
+                      <td className="bc-subtle">{x.source}</td>
+                      <td
+                        className={
+                          i === lines.length - 2
+                            ? profit != null && profit < 0
+                              ? "bc-value-negative"
+                              : "bc-value-positive"
+                            : ""
+                        }
+                      >
+                        {x.value == null
+                          ? "Pendente"
+                          : i === lines.length - 1
+                            ? x.value.toFixed(2) + "%"
+                            : money(x.value)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="bc-alert">
+              {profit == null
+                ? "Apuração pendente. Existem informações de custo ou vendas não confirmadas. "
+                : ""}
+              Relatório gerencial para revisão do contador, sem conciliação dos repasses,
+              devoluções, despesas gerais e tributos que não foram registrados. As movimentações de
+              caixa não são somadas para evitar duplicidade.
+            </p>
+            <div className="bc-panel bc-stack">
+              <h3 className="font-semibold">Movimentações complementares</h3>
+              <p className="bc-subtle">
+                Selecione apenas categorias de receitas e despesas que não foram contabilizadas
+                acima. Não inclua aportes, retiradas, repasses ou mercadorias já registradas.
+              </p>
+              {cash?.complete ? (
+                cash.categoryTotals.map((c) => (
+                  <label className="bc-row bc-between" key={c.id}>
+                    <span>
+                      <input
+                        type="checkbox"
+                        checked={dreCategories.includes(c.id)}
+                        onChange={(e) =>
+                          setDreCategories((prev) =>
+                            e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id),
+                          )
+                        }
+                      />{" "}
+                      {c.name}
+                    </span>
+                    <strong>{money(c.kind === "expense" ? -c.amount : c.amount)}</strong>
+                  </label>
+                ))
+              ) : (
+                <p className="bc-subtle">Movimentações ainda não disponíveis ou incompletas.</p>
+              )}
+              <div className="bc-row bc-between">
+                <strong>Resultado gerencial com movimentações selecionadas</strong>
+                <strong>{money(operating)}</strong>
+              </div>
+            </div>
+            <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
+          </>
+        )}
+      </section>
+    )
+  }
   return (
     <div className="bc-stack">
       <div className="bc-row bc-between">
         <p className="bc-subtle">
           {summary
-            ? `API Mercado Livre · atualizado ${new Date(summary.fetchedAt).toLocaleString("pt-BR")}`
-            : "Fonte: API oficial do Mercado Livre"}
+            ? `Mercado Livre · atualizado ${new Date(summary.fetchedAt).toLocaleString("pt-BR")}`
+            : "Mercado Livre"}
         </p>
         <Button
           size="sm"
@@ -188,6 +400,21 @@ export function WorkspaceRevenue({
           <RefreshCw size={15} /> Atualizar
         </Button>
       </div>
+      {!home && (
+        <div className="bc-panel bc-row bc-between">
+          <div>
+            <strong>Custos dos produtos</strong>
+            <p className="bc-subtle">
+              {summary?.productCosts
+                ? `${summary.productCosts.covered} de ${summary.productCosts.delivered} pedidos entregues com custo cadastrado.`
+                : "Cadastre o custo unitário dos produtos para calcular seu resultado."}
+            </p>
+          </div>
+          <Link className="bc-button bc-button-default" href="/mercado-livre?tab=listings">
+            Configurar custos em Anúncios <ChevronRight size={15} />
+          </Link>
+        </div>
+      )}
       {error ? (
         <div className="bc-empty">
           <ShoppingBag size={28} />
@@ -219,8 +446,7 @@ export function WorkspaceRevenue({
           </div>
           {(!summary.complete || !summary.monetaryComplete) && (
             <p className="bc-alert" role="status">
-              A API retornou dados incompletos ou excedeu o limite de consulta. Os totais
-              indisponíveis não foram estimados.
+              A sincronização não foi concluída. Os totais indisponíveis não foram estimados.
             </p>
           )}
           {summary.paid === 0 && (
@@ -387,7 +613,7 @@ export function WorkspaceRevenue({
                       <strong>{money(profit)}</strong>
                       <p className="bc-subtle">
                         Não é conciliação de repasses nem DRE. Inclui somente custos informados e
-                        valores disponíveis da API.
+                        valores confirmados pelo Mercado Livre.
                       </p>
                     </div>
                   </div>
@@ -598,7 +824,10 @@ export function WorkspaceRevenue({
                           })}
                         </td>
                         <td>
-                          <ShipmentStatus status={financial?.orders[r.id]?.status} />
+                          <div className="grid gap-1">
+                            <ShipmentStatus status={financial?.orders[r.id]?.status} />
+                            <LogisticsBadge type={financial?.orders[r.id]?.logisticType} />
+                          </div>
                         </td>
                         <td>{money(r.fee)}</td>
                         <td>
@@ -670,9 +899,59 @@ export function WorkspaceRevenue({
                                       : money(financial?.orders[r.id]?.freight)}
                                   </strong>
                                   <p className="bc-subtle">
-                                    Lucro por pedido requer custos individuais.
+                                    Frete total do envio; não duplicado quando compartilhado.
                                   </p>
                                 </div>
+                              </div>
+                              <div className="bc-row bc-between border-t pt-3">
+                                <strong>Custo da mercadoria</strong>
+                                <strong>
+                                  {money(summary.productCosts?.details[r.id]?.merchandise)}
+                                </strong>
+                              </div>
+                              <div className="bc-row bc-between">
+                                <span>Embalagem</span>
+                                <strong>
+                                  {money(summary.productCosts?.details[r.id]?.packaging)}
+                                </strong>
+                              </div>
+                              <div className="bc-row bc-between">
+                                <span>Imposto pela alíquota cadastrada</span>
+                                <strong>{money(summary.productCosts?.details[r.id]?.taxes)}</strong>
+                              </div>
+                              <div className="bc-row bc-between">
+                                <span>Custo próprio Flex / Turbo</span>
+                                <strong>
+                                  {financial?.orders[r.id]?.shared
+                                    ? "Compartilhado"
+                                    : money(summary.productCosts?.details[r.id]?.flex)}
+                                </strong>
+                              </div>
+                              <div className="bc-row bc-between">
+                                <span>Resultado estimado antes de outras despesas</span>
+                                <strong>
+                                  {money(
+                                    (() => {
+                                      const d = summary.productCosts?.details[r.id]
+                                      const f = financial?.orders[r.id]
+                                      const charges = [
+                                        r.fee,
+                                        f?.freight,
+                                        d?.merchandise,
+                                        d?.packaging,
+                                        d?.taxes,
+                                        d?.flex,
+                                      ]
+                                      return r.amount != null &&
+                                        r.currency === "BRL" &&
+                                        !f?.shared &&
+                                        charges.every((v) => v != null)
+                                        ? r.amount -
+                                            charges.reduce<number>((a, b) => a + (b ?? 0), 0)
+                                        : null
+                                    })(),
+                                  )}
+                                </strong>
                               </div>
                             </div>
                           </td>

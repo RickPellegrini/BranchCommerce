@@ -25,9 +25,10 @@ export function SaleCostPanel({
     <section className="bc-panel">
       <div className="bc-row bc-between">
         <div>
-          <h2 className="font-semibold">Custos da empresa</h2>
+          <h2 className="font-semibold">Custos complementares</h2>
           <p className="bc-subtle">
-            Registre os custos das vendas entregues, sem duplicar tarifas e fretes da API.
+            Registre despesas que ainda não entraram nos custos dos produtos. Não duplique tarifas,
+            frete, embalagem ou impostos já calculados.
           </p>
         </div>
         <Button variant="outline" onClick={() => setOpen(!open)}>
@@ -87,7 +88,7 @@ export function SaleCostPanel({
             <div className="grid gap-3 sm:grid-cols-3">
               {(
                 [
-                  ["merchandise", "Mercadorias (R$)"],
+                  ["merchandise", "Mercadorias (alternativa manual, R$)"],
                   ["taxes", "Impostos (R$)"],
                   ["other", "Outras despesas / Ads (R$)"],
                 ] as const
@@ -108,7 +109,8 @@ export function SaleCostPanel({
               ))}
             </div>
             <p className="bc-subtle">
-              O total mensal prevalece sobre os registros diários. Para obter lucro por dia,
+              O custo cadastrado em Anúncios prevalece quando todos os produtos estão conciliados. O
+              total mensal manual prevalece sobre os registros diários. Para obter lucro por dia,
               registre cada dia separadamente.
             </p>
             <Button disabled={busy}>Salvar custos reais</Button>

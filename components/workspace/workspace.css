@@ -1387,3 +1387,24 @@ button.bc-market-stat[aria-pressed="true"] {
     padding-left: 0;
   }
 }
+.bc-product-cost {
+  border-top: 1px solid var(--border);
+  padding: 14px 0 0;
+  margin-top: 14px;
+}
+.bc-product-cost .bc-stat-icon {
+  flex-shrink: 0;
+}
+.bc-cost-edit {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+.bc-cost-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}

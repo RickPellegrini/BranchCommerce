@@ -34,7 +34,7 @@ export function classifyIntegrationError(stage: IntegrationStage, error: unknown
   if (stage === "provider") {
     return {
       code: "provider_unavailable",
-      message: "Não foi possível consultar a API do Mercado Livre. Verifique a conexão da conta.",
+      message: "Não foi possível consultar o Mercado Livre. Verifique a conexão da conta.",
       status: 502,
     }
   }

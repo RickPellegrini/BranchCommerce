@@ -1,6 +1,6 @@
 "use client"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
-import { ChartNoAxesCombined, Wallet } from "lucide-react"
+import { ChartNoAxesCombined, Wallet, FileSpreadsheet } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -24,7 +24,7 @@ export function WorkspaceFinance({
   organizationId: Id<"organizations">
   home: boolean
 }) {
-  const [tab, setTab] = useState<"summary" | "cash">("summary")
+  const [tab, setTab] = useState<"summary" | "cash" | "dre">("summary")
   const [month, setMonth] = useState(today().slice(0, 7))
   const [year, mm] = month.split("-").map(Number)
   const endDate = `${month}-${new Date(year, mm, 0).getDate()}`
@@ -110,14 +110,18 @@ export function WorkspaceFinance({
           <button type="button" aria-pressed={tab === "cash"} onClick={() => setTab("cash")}>
             <Wallet size={17} /> Movimentações de caixa
           </button>
+          <button type="button" aria-pressed={tab === "dre"} onClick={() => setTab("dre")}>
+            <FileSpreadsheet size={17} /> DRE
+          </button>
         </div>
       )}
-      {(home || tab === "summary") && (
+      {(home || tab === "summary" || tab === "dre") && (
         <WorkspaceRevenue
-          key={`${organizationId}:${month}`}
+          key={`${organizationId}:${month}:${tab}`}
           organizationId={organizationId}
           month={month}
           home={home}
+          dre={tab === "dre"}
         />
       )}
       {!home && tab === "cash" && (

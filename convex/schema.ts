@@ -149,6 +149,33 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"]),
 
+  productCostVersions: defineTable({
+    organizationId: v.id("organizations"),
+    itemId: v.string(),
+    sku: v.optional(v.string()),
+    validFrom: v.string(),
+    unitCost: v.number(),
+    packaging: v.optional(v.number()),
+    taxRate: v.optional(v.number()),
+    flexCost: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_org_item_date", ["organizationId", "itemId", "validFrom"]),
+  marketplaceCostDefaults: defineTable({
+    organizationId: v.id("organizations"),
+    validFrom: v.string(),
+    packaging: v.number(),
+    packagingFull: v.number(),
+    taxRate: v.number(),
+    flexCost: v.number(),
+    updatedAt: v.number(),
+  }).index("by_org_date", ["organizationId", "validFrom"]),
+  sharedProductCosts: defineTable({
+    catalogId: v.string(),
+    unitCost: v.number(),
+    organizationId: v.id("organizations"),
+    updatedAt: v.number(),
+  }).index("by_catalog", ["catalogId"]),
+
   financeSaleCosts: defineTable({
     organizationId: v.id("organizations"),
     period: v.string(),

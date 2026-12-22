@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { OrderProduct, OrderStatus, useProductImages } from "./product-image"
 import { Button } from "./primitives"
@@ -36,7 +36,13 @@ export function WorkspaceMarketplace({
   organizationId: Id<"organizations">
   managers: boolean
 }) {
-  const [tab, setTab] = useState<"orders" | "listings" | "catalog">("orders")
+  const requestedTab = useSyncExternalStore(
+    () => () => {},
+    () => new URLSearchParams(window.location.search).get("tab") === "listings",
+    () => false,
+  )
+  const [selectedTab, setTab] = useState<"orders" | "listings" | "catalog" | null>(null)
+  const tab = selectedTab ?? (requestedTab ? "listings" : "orders")
   const [offset, setOffset] = useState(0)
   const [data, setData] = useState<Orders | null>(null)
   const [loading, setLoading] = useState(true)
@@ -127,18 +133,18 @@ export function WorkspaceMarketplace({
             <h2 className="font-semibold">Pedidos</h2>
             {data && (
               <p className="text-xs text-muted-foreground">
-                Fonte: API Mercado Livre · {new Date(data.fetchedAt).toLocaleString("pt-BR")}
+                Mercado Livre · {new Date(data.fetchedAt).toLocaleString("pt-BR")}
               </p>
             )}
           </div>
           {loading ? (
-            <p className="p-6 text-muted-foreground">Consultando API…</p>
+            <p className="p-6 text-muted-foreground">Carregando pedidos…</p>
           ) : error ? (
             <p role="alert" className="p-6 text-destructive">
               {error}
             </p>
           ) : data?.results.length === 0 ? (
-            <p className="p-6 text-muted-foreground">Nenhum pedido retornado pela API.</p>
+            <p className="p-6 text-muted-foreground">Nenhum pedido encontrado.</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="bc-table">
@@ -180,7 +186,7 @@ export function WorkspaceMarketplace({
           )}
           {data && (
             <div className="flex items-center justify-between gap-2 border-t p-4 text-sm">
-              <span>{data.paging.total} pedidos informados pela API</span>
+              <span>{data.paging.total} pedidos encontrados</span>
               <div className="flex gap-2">
                 <Button
                   variant="outline"

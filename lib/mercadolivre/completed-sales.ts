@@ -1,6 +1,11 @@
 import type { summarizeSales } from "./workspace-sales-summary"
 
-export type ShipmentFacts = { status: string | null; cost: number | null }
+export type ShipmentFacts = {
+  status: string | null
+  cost: number | null
+  logisticType?: string | null
+  mode?: string | null
+}
 type Summary = ReturnType<typeof summarizeSales>
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" })
 const sum = (values: (number | null)[]) =>
@@ -60,6 +65,8 @@ export function summarizeCompleted(summary: Summary, shipments: Map<string, Ship
         {
           status: r.shipment?.status ?? null,
           freight: r.shipment?.cost ?? null,
+          logisticType: r.shipment?.logisticType ?? null,
+          mode: r.shipment?.mode ?? null,
           shared: Boolean(
             r.shipmentId && facts.filter((x) => x.shipmentId === r.shipmentId).length > 1,
           ),

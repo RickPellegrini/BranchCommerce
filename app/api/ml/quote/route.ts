@@ -106,6 +106,6 @@ export async function GET(request: Request) {
       fetchedAt: new Date().toISOString(),
     })
   } catch {
-    return jsonError("Tarifa indisponível. Confirme a conexão e os parâmetros na API oficial.", 502)
+    return jsonError("Tarifa indisponível. Confirme a conexão e os informações do anúncio.", 502)
   }
 }

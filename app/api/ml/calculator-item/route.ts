@@ -70,6 +70,6 @@ export async function GET(request: Request) {
       sold: item.sold_quantity ?? null,
     })
   } catch {
-    return jsonError("Dados do anúncio indisponíveis na API do Mercado Livre.", 502)
+    return jsonError("Dados do anúncio indisponíveis no Mercado Livre.", 502)
   }
 }

@@ -19,6 +19,7 @@ const order = z.object({
             id: z.string().nullish(),
             title: z.string().nullish(),
             seller_sku: z.string().nullish(),
+            variation_id: z.union([z.string(), z.number()]).nullish(),
           })
           .nullish(),
       }),
@@ -71,11 +72,17 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     date: string
     title: string
     items: {
-      item: { id?: string | null; title?: string | null; seller_sku?: string | null }
+      item: {
+        id?: string | null
+        title?: string | null
+        seller_sku?: string | null
+        variation_id?: string | number | null
+      }
       quantity?: number | null
       unit_price?: number | null
       sale_fee?: number | null
     }[]
+    itemsComplete?: boolean
     fee: number | null
     amount: number | null
     currency: string | null
@@ -162,6 +169,10 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
       items: (row.order_items ?? []).flatMap((line) =>
         line.item ? [{ ...line, item: line.item }] : [],
       ),
+      itemsComplete: Boolean(
+        row.order_items?.length &&
+        row.order_items.every((line) => line.item && line.quantity != null),
+      ),
       fee: orderFeeComplete ? orderFees / 100 : null,
       amount: row.total_amount ?? null,
       currency: row.currency_id ?? null,
@@ -209,5 +220,6 @@ export type WorkspaceSalesSummary = ReturnType<typeof summarizeSales> & {
   organizationId: string
   month: string
   fetchedAt: string
+  productCosts?: import("./product-costs").ProductCostSummary
   financial: import("./completed-sales").CompletedSalesSummary
 }

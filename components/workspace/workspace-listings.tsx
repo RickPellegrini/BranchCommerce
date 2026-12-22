@@ -1,5 +1,8 @@
 "use client"
 import { useEffect, useState } from "react"
+import { useQuery, useMutation } from "convex/react"
+import { api } from "@/convex/_generated/api"
+import { ListingCostEditor } from "./listing-cost-editor"
 import type { Id } from "@/convex/_generated/dataModel"
 import { normalizeItemId, mlImageUrl } from "@/lib/mercadolivre/item-images"
 import { ProductImage, useProductImages } from "./product-image"
@@ -9,7 +12,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  CheckCircle2,
   CircleHelp,
   ExternalLink,
   Layers,
@@ -48,6 +50,7 @@ type Listing = {
   permalink?: string | null
   shipping?: { logistic_type?: string | null } | null
   sku?: string | null
+  hasVariations?: boolean
 }
 type Result = {
   organizationId: string
@@ -86,7 +89,51 @@ export function WorkspaceListings({
         const j = await r.json()
         if (!r.ok || !j.ok || j.data.organizationId !== organizationId)
           throw Error(j.error ?? "Resposta inválida.")
-        if (!controller.signal.aborted) setData(j.data)
+        const first: Result = j.data
+        // For ordinary accounts, load the entire filtered list before grouping, so the
+        // catalogue and traditional listings can be on different provider pages.
+        if (
+          !catalog &&
+          offset === 0 &&
+          first.paging.total > first.paging.limit &&
+          first.paging.total <= 200
+        ) {
+          const extra: Result[] = []
+          for (
+            let start = first.paging.limit;
+            start < first.paging.total;
+            start += first.paging.limit
+          ) {
+            const pageParams = new URLSearchParams(params)
+            pageParams.set("offset", String(start))
+            const response = await fetch(`/api/ml/workspace-listings?${pageParams}`, {
+              signal: controller.signal,
+              cache: "no-store",
+            })
+            const next = await response.json()
+            if (
+              !response.ok ||
+              !next.ok ||
+              next.data.organizationId !== organizationId ||
+              next.data.paging.total !== first.paging.total ||
+              next.data.paging.offset !== start
+            )
+              break
+            extra.push(next.data)
+          }
+          const all = [first, ...extra]
+          const merged = [...new Map(all.flatMap((p) => p.listings).map((r) => [r.id, r])).values()]
+          if (merged.length === first.paging.total && all.every((p) => p.complete)) {
+            if (!controller.signal.aborted)
+              setData({
+                ...first,
+                listings: merged,
+                paging: { ...first.paging, limit: first.paging.total },
+              })
+            return
+          }
+        }
+        if (!controller.signal.aborted) setData(first)
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message)
@@ -105,6 +152,31 @@ export function WorkspaceListings({
     setRefresh((r) => r + 1)
   }
   const rows = data?.listings ?? []
+  const current = useQuery(api.organizations.getCurrent, {})
+  const canCost =
+    current?.organization._id === organizationId &&
+    ["owner", "admin", "finance"].includes(current.membership.role)
+  const costInputs = rows
+    .filter((r) => !r.hasVariations)
+    .map((r) => ({
+      itemId: r.id,
+      ...(r.sku ? { sku: r.sku } : {}),
+      ...(r.catalog_product_id ? { catalogId: r.catalog_product_id } : {}),
+    }))
+  const costs = useQuery(
+    api.finance.getListingCosts,
+    canCost && data ? { organizationId, listings: costInputs } : "skip",
+  )
+  const [pendingOnly, setPendingOnly] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importDate, setImportDate] = useState(
+    new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date()),
+  )
+  const [importError, setImportError] = useState("")
+  const [importBusy, setImportBusy] = useState(false)
+  const saveCosts = useMutation(api.finance.saveProductCosts)
+  const importable =
+    costs?.results.filter((x) => !x.current && x.legacy !== null && !x.conflict) ?? []
   const counts = Object.fromEntries(
     competitionStates.map((state) => [
       state.key,
@@ -112,6 +184,7 @@ export function WorkspaceListings({
     ]),
   )
   const visible = rows
+    .filter((row) => !pendingOnly || !costs?.results.find((c) => c.itemId === row.id)?.current)
     .filter(
       (row) =>
         !catalog ||
@@ -130,9 +203,16 @@ export function WorkspaceListings({
     })
   const groups = new Map<string, Listing[]>()
   for (const row of visible) {
+    const skuMatches =
+      row.sku && !row.hasVariations ? rows.filter((r) => r.sku === row.sku && !r.hasVariations) : []
+    const catalogs = new Set(
+      skuMatches.flatMap((r) => (r.catalog_product_id ? [r.catalog_product_id] : [])),
+    )
     const key = catalog
       ? row.competition?.catalog_product_id || row.catalog_product_id || row.id
-      : row.id
+      : row.sku && !row.hasVariations && catalogs.size <= 1
+        ? "sku:" + row.sku
+        : row.id
     groups.set(key, [...(groups.get(key) ?? []), row])
   }
   const format = (n?: number | null, currency?: string | null) =>
@@ -155,6 +235,86 @@ export function WorkspaceListings({
           <RefreshCw size={15} /> Atualizar
         </Button>
       </div>
+      {!catalog && canCost && costs && importable.length > 0 && (
+        <section className="bc-panel">
+          <div className="bc-row bc-between">
+            <div>
+              <strong>Recuperamos seus custos anteriores</strong>
+              <p className="bc-subtle">
+                {importable.length} anúncios com valor encontrado na base anterior, prontos para
+                confirmar.
+              </p>
+            </div>
+            <Button variant="outline" onClick={() => setImportOpen(!importOpen)}>
+              {importOpen ? "Fechar" : "Usar custos anteriores"}
+            </Button>
+          </div>
+          {importOpen && (
+            <form
+              className="bc-cost-edit"
+              onSubmit={async (e) => {
+                e.preventDefault()
+                setImportBusy(true)
+                setImportError("")
+                const share = new FormData(e.currentTarget).get("share") === "on"
+                try {
+                  const byPrice = new Map<number, typeof costInputs>()
+                  for (const c of importable) {
+                    const listing = costInputs.find((x) => x.itemId === c.itemId)
+                    if (listing && c.legacy !== null)
+                      byPrice.set(c.legacy, [...(byPrice.get(c.legacy) ?? []), listing])
+                  }
+                  for (const [unitCost, listings] of byPrice)
+                    for (let i = 0; i < listings.length; i += 100)
+                      await saveCosts({
+                        organizationId,
+                        listings: listings.slice(i, i + 100),
+                        validFrom: importDate,
+                        unitCost,
+                        shareReference: share,
+                      })
+                  setImportOpen(false)
+                } catch (err) {
+                  setImportError(
+                    err instanceof Error
+                      ? err.message
+                      : "Falha ao importar. Confira os custos já salvos.",
+                  )
+                } finally {
+                  setImportBusy(false)
+                }
+              }}
+            >
+              <label className="bc-field">
+                Válidos desde
+                <Input
+                  type="date"
+                  required
+                  max={new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+                    new Date(),
+                  )}
+                  value={importDate}
+                  onChange={(e) => setImportDate(e.target.value)}
+                />
+              </label>
+              <p className="bc-subtle">
+                Confira a data em que os valores realmente passaram a valer. Custos divergentes não
+                serão importados.
+              </p>
+              {costs.canShare && (
+                <label className="bc-row text-sm">
+                  <input name="share" type="checkbox" defaultChecked /> Compartilhar valores de
+                  referência para produtos de catálogo
+                </label>
+              )}
+              {importError && <p className="bc-alert error">{importError}</p>}
+              <Button disabled={importBusy} type="submit">
+                {importBusy ? "Registrando…" : "Confirmar custos anteriores"}
+              </Button>
+            </form>
+          )}
+        </section>
+      )}
       {catalog ? (
         <div className="bc-catalog-summary" aria-label="Status dos anúncios desta página">
           <button
@@ -261,7 +421,7 @@ export function WorkspaceListings({
               value={sort}
               onChange={(e) => setSort(e.target.value)}
             >
-              <option value="default">Ordem da API</option>
+              <option value="default">Ordem padrão</option>
               <option value="price">Maior preço</option>
               <option value="sales">Mais vendidos</option>
               {catalog && <option value="gap">Maior diferença</option>}
@@ -281,6 +441,16 @@ export function WorkspaceListings({
             <span>Atualizado às {new Date(data.fetchedAt).toLocaleTimeString("pt-BR")}</span>
           )}
         </div>
+        {!catalog && canCost && (
+          <label className="bc-row text-sm mt-2">
+            <input
+              type="checkbox"
+              checked={pendingOnly}
+              onChange={(e) => setPendingOnly(e.target.checked)}
+            />{" "}
+            Somente anúncios sem custo configurado
+          </label>
+        )}
         {catalog && (
           <p className="bc-market-note">
             <CircleHelp size={14} /> Os indicadores de disputa e a ordenação consideram a página
@@ -294,13 +464,13 @@ export function WorkspaceListings({
         </div>
       ) : !data ? (
         <div className="bc-panel bc-empty" role="status">
-          <RefreshCw className="animate-spin" size={24} /> Consultando a API oficial…
+          <RefreshCw className="animate-spin" size={24} /> Sincronizando anúncios…
         </div>
       ) : (
         <>
           {!data.complete && (
             <div role="status" className="bc-alert">
-              Alguns detalhes dos anúncios não foram retornados pela API.
+              Alguns detalhes dos anúncios estão indisponíveis.
             </div>
           )}
           {!groups.size ? (
@@ -335,9 +505,7 @@ export function WorkspaceListings({
                             </span>
                           )}
                           <span>
-                            {catalog && list.length > 1
-                              ? `${list.length} anúncios vinculados nesta página`
-                              : first.id}
+                            {list.length > 1 ? `${list.length} anúncios · mesmo produto` : first.id}
                           </span>
                           {first.catalog_listing && (
                             <span className="bc-chip premium">
@@ -345,7 +513,7 @@ export function WorkspaceListings({
                             </span>
                           )}
                         </div>
-                        {!catalog && (
+                        {!catalog && list.length === 1 && (
                           <div className="bc-listing-badges">
                             <ListingStatus status={first.status} />
                             <ListingType type={first.listing_type_id} />
@@ -357,7 +525,7 @@ export function WorkspaceListings({
                         {catalog && list.length === 1 && (
                           <CompetitionBadge competition={first.competition} />
                         )}
-                        {href && (
+                        {href && list.length === 1 && (
                           <a
                             href={href}
                             target="_blank"
@@ -441,14 +609,14 @@ export function WorkspaceListings({
                                   </strong>
                                 </div>
                                 <div>
-                                  <small>Preço competitivo (API)</small>
+                                  <small>Preço para competir</small>
                                   <strong>{format(c?.price_to_win, c?.currency_id)}</strong>
                                 </div>
                               </div>
                               {!c && (
                                 <p className="bc-market-note">
-                                  <CircleHelp size={14} /> A API não confirmou a posição deste
-                                  anúncio.
+                                  <CircleHelp size={14} /> O Mercado Livre não confirmou a posição
+                                  deste anúncio.
                                 </p>
                               )}
                               {c?.status === "listed" && (
@@ -462,32 +630,66 @@ export function WorkspaceListings({
                         })}
                       </div>
                     ) : (
-                      <div className="bc-listing-metrics bc-listing-metrics-plain">
-                        <div>
-                          <small>Preço atual</small>
-                          <strong>{format(first.price, first.currency_id)}</strong>
-                        </div>
-                        <div>
-                          <small>Unidades vendidas (API)</small>
-                          <strong>{first.sold_quantity?.toLocaleString("pt-BR") ?? "—"}</strong>
-                        </div>
-                        <div>
-                          <small>Identificação SKU</small>
-                          <strong className="bc-metric-text">
-                            {first.sku ? (
-                              <>
-                                <CheckCircle2 size={15} className="bc-value-positive" />
-                                Informado
-                              </>
-                            ) : (
-                              <>
-                                <CircleHelp size={15} /> Não informado
-                              </>
-                            )}
-                          </strong>
-                        </div>
+                      <div className="bc-catalog-offers">
+                        {list.map((row) => (
+                          <div className="bc-catalog-offer" key={row.id}>
+                            <div className="bc-row bc-between">
+                              <div className="bc-listing-badges">
+                                <ListingStatus status={row.status} />
+                                <ListingType type={row.listing_type_id} />
+                                <LogisticsBadge type={row.shipping?.logistic_type} />
+                                {row.catalog_listing && (
+                                  <span className="bc-chip premium">
+                                    <Layers size={13} /> Catálogo
+                                  </span>
+                                )}
+                                <span className="bc-subtle">{row.id}</span>
+                              </div>
+                              {safeListingUrl(row.permalink) && (
+                                <a
+                                  className="bc-icon-link"
+                                  href={safeListingUrl(row.permalink)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label="Abrir anúncio"
+                                >
+                                  <ExternalLink size={15} />
+                                </a>
+                              )}
+                            </div>
+                            <div className="bc-listing-metrics">
+                              <div>
+                                <small>Preço atual</small>
+                                <strong>{format(row.price, row.currency_id)}</strong>
+                              </div>
+                              <div>
+                                <small>Unidades vendidas</small>
+                                <strong>{row.sold_quantity?.toLocaleString("pt-BR") ?? "—"}</strong>
+                              </div>
+                              <div>
+                                <small>SKU</small>
+                                <strong>{row.sku ?? "Não informado"}</strong>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
+                    {canCost &&
+                      costs &&
+                      !catalog &&
+                      (list.some((r) => r.hasVariations) ? (
+                        <p className="bc-market-note">
+                          Anúncio com variações: custo por variação ainda não disponível.
+                        </p>
+                      ) : (
+                        <ListingCostEditor
+                          organizationId={organizationId}
+                          listings={costInputs.filter((r) => list.some((l) => l.id === r.itemId))}
+                          info={costs.results.filter((r) => list.some((l) => l.id === r.itemId))}
+                          canShare={costs.canShare}
+                        />
+                      ))}
                   </article>
                 )
               })}

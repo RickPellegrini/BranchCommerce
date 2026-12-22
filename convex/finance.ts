@@ -6,7 +6,13 @@ import { mutation, query } from "./_generated/server"
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
 import type { Id } from "./_generated/dataModel"
 import type { MutationCtx, QueryCtx } from "./_generated/server"
-import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } from "./tenant"
+import {
+  requireActiveOrg,
+  requireOrgPermission,
+  requireAuthenticatedUser,
+  isPlatformAdminUser,
+  type OrganizationPermission,
+} from "./tenant"
 
 type FinanceCtx = QueryCtx | MutationCtx
 type FinanceScope = {
@@ -849,7 +855,26 @@ export const getWorkspaceSummary = query({
         .reduce((total, tx) => total + Math.round(tx.amount * 100), 0)
     const income = complete ? sum("income") / 100 : null
     const expense = complete ? sum("expense") / 100 : null
+    const categoryTotals =
+      complete && categories.length <= 200
+        ? categories.flatMap((category) => {
+            const matching = transactions.filter((tx) => tx.categoryId === category._id)
+            if (!matching.length) return []
+            return [
+              {
+                id: category._id,
+                name: category.name,
+                kind: category.kind,
+                amount:
+                  matching
+                    .filter((t) => t.kind === category.kind)
+                    .reduce((n, t) => n + Math.round(t.amount * 100), 0) / 100,
+              },
+            ]
+          })
+        : []
     return {
+      categoryTotals,
       income,
       expense,
       result:
@@ -950,5 +975,246 @@ export const setSaleCosts = mutation({
         period: args.period,
         ...values,
       })
+  },
+})
+
+const listingCostInput = v.object({
+  itemId: v.string(),
+  sku: v.optional(v.string()),
+  catalogId: v.optional(v.string()),
+})
+const validItem = (s: string) => /^MLB\d+$/.test(s)
+
+export const getListingCosts = query({
+  args: { organizationId: v.id("organizations"), listings: v.array(listingCostInput) },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
+    if (args.listings.length > 500) throw new Error("Limite de produtos excedido.")
+    const legacy = await ctx.db
+      .query("stockProducts")
+      .withIndex("by_organization", (q) => q.eq("organizationId", org.organizationId))
+      .take(2001)
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    )
+    const results = await Promise.all(
+      args.listings.map(async (listing) => {
+        const current = await ctx.db
+          .query("productCostVersions")
+          .withIndex("by_org_item_date", (q) =>
+            q
+              .eq("organizationId", org.organizationId)
+              .eq("itemId", listing.itemId)
+              .lte("validFrom", today),
+          )
+          .order("desc")
+          .first()
+        const candidates =
+          legacy.length > 2000
+            ? []
+            : legacy.filter(
+                (p) =>
+                  p.unitCost > 0 &&
+                  Number.isFinite(p.unitCost) &&
+                  (p.mlItemId === listing.itemId ||
+                    p.mlItemAliases?.includes(listing.itemId) ||
+                    (listing.sku && p.sku === listing.sku)),
+              )
+        const values = [...new Set(candidates.map((p) => Math.round(p.unitCost * 100) / 100))]
+        const reference =
+          listing.catalogId && validItem(listing.catalogId)
+            ? await ctx.db
+                .query("sharedProductCosts")
+                .withIndex("by_catalog", (q) => q.eq("catalogId", listing.catalogId!))
+                .unique()
+            : null
+        return {
+          itemId: listing.itemId,
+          current: current
+            ? {
+                unitCost: current.unitCost,
+                validFrom: current.validFrom,
+                packaging: current.packaging ?? null,
+                taxRate: current.taxRate ?? null,
+                flexCost: current.flexCost ?? null,
+              }
+            : null,
+          legacy: values.length === 1 ? values[0] : null,
+          conflict: values.length > 1,
+          reference: reference?.unitCost ?? null,
+        }
+      }),
+    )
+    return {
+      results,
+      canShare: org.role === "owner" && isPlatformAdminUser(await requireAuthenticatedUser(ctx)),
+    }
+  },
+})
+
+export const saveProductCosts = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    listings: v.array(listingCostInput),
+    unitCost: v.number(),
+    validFrom: v.string(),
+    shareReference: v.boolean(),
+    packaging: v.optional(v.number()),
+    taxRate: v.optional(v.number()),
+    flexCost: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    )
+    if (
+      !/^20\d\d-\d\d-\d\d$/.test(args.validFrom) ||
+      !Number.isFinite(Date.parse(args.validFrom)) ||
+      new Date(args.validFrom).toISOString().slice(0, 10) !== args.validFrom ||
+      args.validFrom > today ||
+      !Number.isFinite(args.unitCost) ||
+      args.unitCost < 0 ||
+      args.unitCost > 1e8
+    )
+      throw new Error("Informe um custo e uma data válidos.")
+    if (
+      !args.listings.length ||
+      args.listings.length > 100 ||
+      args.listings.some((x) => !validItem(x.itemId) || (x.sku?.length ?? 0) > 128)
+    )
+      throw new Error("Produtos inválidos.")
+    if (
+      args.shareReference &&
+      (org.role !== "owner" || !isPlatformAdminUser(await requireAuthenticatedUser(ctx)))
+    )
+      throw new Error("Somente o administrador da plataforma pode publicar custos de referência.")
+    for (const [value, max] of [
+      [args.packaging, 1e8],
+      [args.taxRate, 100],
+      [args.flexCost, 1e8],
+    ] as const)
+      if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > max))
+        throw new Error("Custos complementares inválidos.")
+    const unitCost = Math.round(args.unitCost * 100) / 100
+    for (const listing of args.listings) {
+      const existing = await ctx.db
+        .query("productCostVersions")
+        .withIndex("by_org_item_date", (q) =>
+          q
+            .eq("organizationId", org.organizationId)
+            .eq("itemId", listing.itemId)
+            .eq("validFrom", args.validFrom),
+        )
+        .unique()
+      const record = {
+        organizationId: org.organizationId,
+        itemId: listing.itemId,
+        sku: listing.sku,
+        validFrom: args.validFrom,
+        unitCost,
+        packaging: args.packaging,
+        taxRate: args.taxRate,
+        flexCost: args.flexCost,
+        updatedAt: Date.now(),
+      }
+      if (existing) await ctx.db.patch(existing._id, record)
+      else await ctx.db.insert("productCostVersions", record)
+      // A shared baseline is deliberately immutable for other companies. Local changes remain private.
+      if (args.shareReference && listing.catalogId && validItem(listing.catalogId)) {
+        const baseline = await ctx.db
+          .query("sharedProductCosts")
+          .withIndex("by_catalog", (q) => q.eq("catalogId", listing.catalogId!))
+          .unique()
+        if (!baseline)
+          await ctx.db.insert("sharedProductCosts", {
+            catalogId: listing.catalogId,
+            organizationId: org.organizationId,
+            unitCost,
+            updatedAt: Date.now(),
+          })
+      }
+    }
+  },
+})
+
+export const getProductCostHistory = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "reports:view", args.organizationId)
+    const rows = await ctx.db
+      .query("productCostVersions")
+      .withIndex("by_org_item_date", (q) => q.eq("organizationId", org.organizationId))
+      .take(5001)
+    if (rows.length > 5000) return null
+    return rows.map(({ itemId, sku, validFrom, unitCost, packaging, taxRate, flexCost }) => ({
+      itemId,
+      sku,
+      validFrom,
+      unitCost,
+      packaging: packaging ?? null,
+      taxRate: taxRate ?? null,
+      flexCost: flexCost ?? null,
+    }))
+  },
+})
+
+export const getMarketplaceCostDefaults = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "reports:view", args.organizationId)
+    const entries = await ctx.db
+      .query("marketplaceCostDefaults")
+      .withIndex("by_org_date", (q) => q.eq("organizationId", org.organizationId))
+      .order("desc")
+      .take(501)
+    return entries.length > 500
+      ? null
+      : entries.map(({ validFrom, packaging, packagingFull, taxRate, flexCost }) => ({
+          validFrom,
+          packaging,
+          packagingFull,
+          taxRate,
+          flexCost,
+        }))
+  },
+})
+export const setMarketplaceCostDefaults = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    validFrom: v.string(),
+    packaging: v.number(),
+    packagingFull: v.number(),
+    taxRate: v.number(),
+    flexCost: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    )
+    if (
+      !/^20\d\d-\d\d-\d\d$/.test(args.validFrom) ||
+      !Number.isFinite(Date.parse(args.validFrom)) ||
+      new Date(args.validFrom).toISOString().slice(0, 10) !== args.validFrom ||
+      args.validFrom > today
+    )
+      throw new Error("Data inválida.")
+    if (
+      [args.packaging, args.packagingFull, args.flexCost, args.taxRate].some(
+        (v) => !Number.isFinite(v) || v < 0 || v > 1e8,
+      ) ||
+      args.taxRate > 100
+    )
+      throw new Error("Valores inválidos.")
+    const row = await ctx.db
+      .query("marketplaceCostDefaults")
+      .withIndex("by_org_date", (q) =>
+        q.eq("organizationId", org.organizationId).eq("validFrom", args.validFrom),
+      )
+      .unique()
+    const record = { ...args, updatedAt: Date.now() }
+    if (row) await ctx.db.patch(row._id, record)
+    else await ctx.db.insert("marketplaceCostDefaults", record)
   },
 })

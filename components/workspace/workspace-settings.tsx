@@ -1,12 +1,13 @@
 "use client"
 import { useMutation, useQuery } from "convex/react"
 import { useUser } from "@clerk/nextjs"
-import { UserPlus, Users, Building2, Mail, ShieldCheck } from "lucide-react"
+import { UserPlus, Users, Building2, Mail, ShieldCheck, MessageCircle, Copy } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, Section, PageHeader } from "./primitives"
 import { CompanyLogoSettings } from "./company-logo"
+import { MarketplaceCostSettings } from "./marketplace-cost-settings"
 import { IntegrationCard } from "./integration-card"
 
 type Role = "owner" | "admin" | "finance" | "stock" | "operator" | "viewer"
@@ -28,6 +29,11 @@ export function WorkspaceSettings({
   const managers = role === "owner" || role === "admin"
   const { user } = useUser()
   const current = useQuery(api.organizations.getCurrent, {})
+  const myCompanies = useQuery(api.organizations.listMine, {})
+  const platformCompanies = useQuery(
+    api.platformOrganizations.listCustomers,
+    managers ? {} : "skip",
+  )
   const members = useQuery(api.organizations.listMembers, managers ? { organizationId } : "skip")
   const invites = useQuery(
     api.organizations.listInvitations,
@@ -84,8 +90,65 @@ export function WorkspaceSettings({
         <p className="bc-subtle">{roles[role]}</p>
       </Section>
       <IntegrationCard key={organizationId} organizationId={organizationId} managers={managers} />
+      {(managers || role === "finance") && (
+        <MarketplaceCostSettings organizationId={organizationId} />
+      )}
       {managers && (
         <>
+          <Section title="Acessos da empresa" icon={<ShieldCheck size={17} />}>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <small className="bc-subtle">Pessoas ativas</small>
+                <strong className="block text-xl">
+                  {members
+                    ? new Set(
+                        members
+                          .filter((m) => m.status === "active")
+                          .map((m) => m.normalizedEmail || m.email || m._id),
+                      ).size
+                    : "—"}
+                </strong>
+              </div>
+              <div>
+                <small className="bc-subtle">Logins ativos</small>
+                <strong className="block text-xl">
+                  {members?.filter((m) => m.status === "active").length ?? "—"}
+                </strong>
+              </div>
+              <div>
+                <small className="bc-subtle">Suas empresas</small>
+                <strong className="block text-xl">{myCompanies?.length ?? "—"}</strong>
+              </div>
+            </div>
+            {myCompanies && myCompanies.length > 1 && (
+              <p className="bc-subtle">
+                Empresas vinculadas à sua conta:{" "}
+                {myCompanies.map((c) => c.organization.name).join(", ")}.
+              </p>
+            )}
+            {platformCompanies?.authorized && (
+              <p className="bc-subtle">
+                Empresas na plataforma:{" "}
+                {platformCompanies.organizations.filter((o) => o.status === "active").length}{" "}
+                ativas.{" "}
+                <a href="/admin/organizacoes" className="underline">
+                  Conferir empresas
+                </a>
+              </p>
+            )}
+            {members &&
+              members.filter((m) => m.status === "active").length >
+                new Set(
+                  members
+                    .filter((m) => m.status === "active")
+                    .map((m) => m.normalizedEmail || m.email || m._id),
+                ).size && (
+                <p className="bc-alert">
+                  Há mais de uma identidade de login associada ao mesmo e-mail. Revise os vínculos
+                  antigos antes de desativá-los.
+                </p>
+              )}
+          </Section>
           <Section
             title="Convidar membro"
             icon={<UserPlus size={17} />}
@@ -169,7 +232,8 @@ export function WorkspaceSettings({
                                   className="text-xs text-primary underline mt-1"
                                   onClick={() => setOpenGroup(openGroup === m._id ? null : m._id)}
                                 >
-                                  {group.length} vínculos · gerenciar
+                                  {group.filter((x) => x.status === "active").length} logins ativos
+                                  · revisar histórico
                                 </button>
                               </div>
                             )}
@@ -228,7 +292,9 @@ export function WorkspaceSettings({
                           group.slice(1).map((other) => (
                             <tr key={other._id}>
                               <td>
-                                <strong>Outro vínculo</strong>
+                                <strong>
+                                  Login anterior · {other.email ?? "e-mail não disponível"}
+                                </strong>
                                 <p className="bc-subtle">
                                   Criado em {new Date(other.createdAt).toLocaleDateString("pt-BR")}
                                 </p>
@@ -300,19 +366,72 @@ export function WorkspaceSettings({
                           <td>{i.normalizedEmail}</td>
                           <td>{roles[i.role]}</td>
                           <td>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={busy}
-                              onClick={() =>
-                                void run(
-                                  () => cancel({ invitationId: i._id }),
-                                  "Convite cancelado.",
-                                )
-                              }
-                            >
-                              Cancelar
-                            </Button>
+                            <div className="bc-row" style={{ flexWrap: "wrap" }}>
+                              <a
+                                className="bc-button bc-button-outline bc-button-size-sm"
+                                href={
+                                  "https://wa.me/?text=" +
+                                  encodeURIComponent(
+                                    "Você foi convidado para " +
+                                      (current?.organization.name ?? "Branch Commerce") +
+                                      ". Entre ou crie sua conta com o e-mail " +
+                                      i.normalizedEmail +
+                                      ": https://branchcommercehub.com/sign-up",
+                                  )
+                                }
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <MessageCircle size={14} /> WhatsApp
+                              </a>
+                              <a
+                                className="bc-button bc-button-outline bc-button-size-sm"
+                                href={
+                                  "mailto:" +
+                                  encodeURIComponent(i.normalizedEmail) +
+                                  "?subject=" +
+                                  encodeURIComponent(
+                                    "Convite para " +
+                                      (current?.organization.name ?? "Branch Commerce"),
+                                  ) +
+                                  "&body=" +
+                                  encodeURIComponent(
+                                    "Entre ou crie sua conta usando este e-mail para aceitar o convite: https://branchcommercehub.com/sign-up",
+                                  )
+                                }
+                              >
+                                <Mail size={14} /> E-mail
+                              </a>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                type="button"
+                                onClick={() =>
+                                  void run(
+                                    () =>
+                                      navigator.clipboard.writeText(
+                                        "https://branchcommercehub.com/sign-up",
+                                      ),
+                                    "Link copiado. Envie para o e-mail convidado.",
+                                  )
+                                }
+                              >
+                                <Copy size={14} /> Copiar link
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() =>
+                                  void run(
+                                    () => cancel({ invitationId: i._id }),
+                                    "Convite cancelado.",
+                                  )
+                                }
+                              >
+                                Cancelar
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}

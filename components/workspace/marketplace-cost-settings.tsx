@@ -1,0 +1,125 @@
+"use client"
+import { useMutation, useQuery } from "convex/react"
+import { useState } from "react"
+import { Coins } from "lucide-react"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import { Section, Button, Input } from "./primitives"
+export function MarketplaceCostSettings({
+  organizationId,
+}: {
+  organizationId: Id<"organizations">
+}) {
+  const entries = useQuery(api.finance.getMarketplaceCostDefaults, { organizationId })
+  const save = useMutation(api.finance.setMarketplaceCostDefaults)
+  const [feedback, setFeedback] = useState("")
+  const [busy, setBusy] = useState(false)
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+    new Date(),
+  )
+  const current = entries?.[0]
+  return (
+    <Section
+      title="Mercado Livre · custos padrão"
+      icon={<Coins size={17} />}
+      description="Configure uma vez. Cada SKU pode ter valores próprios em Anúncios."
+    >
+      {entries === undefined ? (
+        <p>Carregando custos…</p>
+      ) : (
+        <form
+          key={JSON.stringify(current)}
+          className="bc-stack"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            setBusy(true)
+            setFeedback("")
+            const f = new FormData(e.currentTarget)
+            try {
+              await save({
+                organizationId,
+                validFrom: String(f.get("validFrom")),
+                packaging: Number(f.get("packaging")),
+                packagingFull: Number(f.get("packagingFull")),
+                taxRate: Number(f.get("taxRate")),
+                flexCost: Number(f.get("flexCost")),
+              })
+              setFeedback("Custos padrão salvos.")
+            } catch (err) {
+              setFeedback(err instanceof Error ? err.message : "Não foi possível salvar.")
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="bc-field">
+              Embalagem por unidade (R$)
+              <Input
+                type="number"
+                name="packaging"
+                required
+                min="0"
+                step="0.01"
+                defaultValue={current?.packaging}
+                placeholder="0 se não houver"
+              />
+            </label>
+            <label className="bc-field">
+              Embalagem Full por unidade (R$)
+              <Input
+                type="number"
+                name="packagingFull"
+                required
+                min="0"
+                step="0.01"
+                defaultValue={current?.packagingFull}
+                placeholder="0 se não houver"
+              />
+            </label>
+            <label className="bc-field">
+              Imposto sobre produtos (%)
+              <Input
+                type="number"
+                name="taxRate"
+                required
+                min="0"
+                max="100"
+                step="0.01"
+                defaultValue={current?.taxRate}
+                placeholder="Alíquota definida com contador"
+              />
+            </label>
+            <label className="bc-field">
+              Custo próprio Flex/Turbo por envio (R$)
+              <Input
+                type="number"
+                name="flexCost"
+                required
+                min="0"
+                step="0.01"
+                defaultValue={current?.flexCost}
+                placeholder="0 se não houver"
+              />
+            </label>
+            <label className="bc-field">
+              Válidos desde
+              <Input type="date" name="validFrom" required max={today} defaultValue={today} />
+            </label>
+          </div>
+          <p className="bc-subtle">
+            O frete cobrado pelo Mercado Livre é separado do custo pago à sua transportadora Flex.
+            Informe apenas custos adicionais, sem duplicar valores. Impostos calculados pela
+            alíquota configurada, não substituem notas fiscais ou apuração fiscal.
+          </p>
+          <div>
+            <Button disabled={busy} type="submit">
+              Salvar custos padrão
+            </Button>
+          </div>
+          {feedback && <p role="status">{feedback}</p>}
+        </form>
+      )}
+    </Section>
+  )
+}

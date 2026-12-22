@@ -43,9 +43,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
       if (!res.ok || !json.ok || json.data.organizationId !== organizationId)
         throw new Error(json.error ?? "Tarifa indisponível.")
       setValues((v) => ({ ...v, marketplaceFee: String(json.data.saleFee) }))
-      setSource(
-        "API oficial Mercado Livre · " + new Date(json.data.fetchedAt).toLocaleString("pt-BR"),
-      )
+      setSource("Mercado Livre · " + new Date(json.data.fetchedAt).toLocaleString("pt-BR"))
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível consultar.")
       setSource("")
@@ -58,10 +56,10 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
     setValues((prev) => ({
       ...prev,
       [key]: value,
-      ...(key === "price" && source.startsWith("API") ? { marketplaceFee: "" } : {}),
+      ...(key === "price" && source.startsWith("Mercado Livre") ? { marketplaceFee: "" } : {}),
     }))
     if (key === "marketplaceFee") setSource("Valor informado manualmente")
-    if (key === "price" && source.startsWith("API")) setSource("")
+    if (key === "price" && source.startsWith("Mercado Livre")) setSource("")
   }
   return (
     <div className="space-y-6">
@@ -117,7 +115,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                   value={context[key]}
                   onChange={(e) => {
                     setContext((c) => ({ ...c, [key]: e.target.value }))
-                    if (source.startsWith("API")) {
+                    if (source.startsWith("Mercado Livre")) {
                       setSource("")
                       setValues((v) => ({ ...v, marketplaceFee: "" }))
                     }

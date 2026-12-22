@@ -9,6 +9,7 @@ import {
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 import { monthRange, salesPage, summarizeSales } from "@/lib/mercadolivre/workspace-sales-summary"
 import { z } from "zod"
+import { summarizeProductCosts } from "@/lib/mercadolivre/product-costs"
 import { summarizeCompleted, type ShipmentFacts } from "@/lib/mercadolivre/completed-sales"
 
 export const maxDuration = 60
@@ -78,7 +79,11 @@ export async function GET(request: Request) {
     const facts = new Map<string, ShipmentFacts>()
     const signal = AbortSignal.timeout(35000)
     let cursor = 0
-    const shipmentSchema = z.object({ status: z.string() })
+    const shipmentSchema = z.object({
+      status: z.string(),
+      logistic_type: z.string().nullish(),
+      mode: z.string().nullish(),
+    })
     const costsSchema = z.object({
       senders: z.array(
         z.object({
@@ -102,13 +107,23 @@ export async function GET(request: Request) {
           const sender = costs?.senders.filter((x) => String(x.user_id) === connection.mlUserId)
           facts.set(id, {
             status: shipment?.status ?? null,
+            logisticType: shipment?.logistic_type ?? null,
+            mode: shipment?.mode ?? null,
             cost: sender?.length === 1 ? (sender[0].cost ?? null) : null,
           })
         }
       }),
     )
     const financial = summarizeCompleted(summary, facts)
+    const versions = await client.query(api.finance.getProductCostHistory, {
+      organizationId: current.organization._id,
+    })
+    const defaults = await client.query(api.finance.getMarketplaceCostDefaults, {
+      organizationId: current.organization._id,
+    })
+    const productCosts = summarizeProductCosts(summary, financial, versions, defaults)
     return jsonOk({
+      productCosts,
       ...summary,
       financial,
       recent: params.get("detail") === "true" ? summary.recent : summary.recent.slice(0, 5),

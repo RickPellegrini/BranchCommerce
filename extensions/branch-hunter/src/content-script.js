@@ -180,7 +180,7 @@
       .title{font-size:13px;font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}
       </style>
       <article class="card"><header><strong>Branch Hunter</strong><small id="inlineType">Mercado Livre</small></header><div class="body">
-      <div class="metrics"><div class="metric"><small>Preço</small><strong id="inlinePrice">—</strong></div><div class="metric"><small>Vendidos (API)</small><strong id="inlineSold">—</strong></div><div class="metric"><small>Tarifa</small><strong id="inlineFee">—</strong></div><div class="metric"><small>Frete vendedor</small><strong id="inlineShipping">—</strong></div></div>
+      <div class="metrics"><div class="metric"><small>Preço</small><strong id="inlinePrice">—</strong></div><div class="metric"><small>Vendidos</small><strong id="inlineSold">—</strong></div><div class="metric"><small>Tarifa</small><strong id="inlineFee">—</strong></div><div class="metric"><small>Frete vendedor</small><strong id="inlineShipping">—</strong></div></div>
       <div class="note" id="inlineStatus" aria-live="polite">Consultando dados do anúncio…</div>
       <div class="reviews" id="inlineReviews"></div>
       <div class="actions"><button id="open">Abrir calculadora</button><button id="inlineReviewBtn" class="secondary">Ver opiniões</button></div></div></article>
@@ -192,8 +192,8 @@
       <label>Imposto (%)<input id="taxPercent" type="number" min="0" step=".01" placeholder="Informe"></label>
       <label class="wide">Outros custos por unidade (R$)<input id="otherCosts" type="number" min="0" step=".01" placeholder="0 se não houver"></label></div></div>
       <div class="section"><h3>Tarifas e envio</h3><div class="fields">
-      <label>Tarifa total (R$)<input id="marketplaceFee" type="number" min="0" step=".01" placeholder="API ou manual"></label>
-      <label>Frete do vendedor (R$)<input id="shipping" type="number" min="0" step=".01" placeholder="API ou manual"></label>
+      <label>Tarifa total (R$)<input id="marketplaceFee" type="number" min="0" step=".01" placeholder="Automático ou manual"></label>
+      <label>Frete do vendedor (R$)<input id="shipping" type="number" min="0" step=".01" placeholder="Automático ou manual"></label>
       </div><details id="shippingDetails"><summary>Parâmetros da cotação</summary><div class="fields" style="margin-top:10px">
       <label>Categoria MLB<input id="category_id"></label><label>Logística<input id="logistic_type" placeholder="fulfillment"></label>
       <label>Modalidade<input id="shipping_mode" placeholder="me2"></label>
@@ -202,7 +202,7 @@
       <label class="wide">Peso faturável (g), se conhecido<input id="billable_weight" type="number" min="1"></label>
       <label class="wide">Frete grátis ao comprador<select id="free_shipping"><option value="">Selecione</option><option value="true">Sim</option><option value="false">Não</option></select></label>
       </div><p class="note">Confirme sua logística e embalagem. Os dados do anúncio podem pertencer a outro vendedor.</p></details>
-      <button id="quote">Consultar API oficial</button><p id="message" class="note" aria-live="polite"></p></div>
+      <button id="quote">Consultar tarifas e frete</button><p id="message" class="note" aria-live="polite"></p></div>
       <div class="section"><h3>Resultado por unidade</h3><div id="result" class="result" aria-live="polite"></div><div class="line"><span>Valor após tarifas e frete</span><strong id="payout">—</strong></div></div>
       <div class="section"><h3>Opiniões e sinal de demanda</h3><button id="reviews" class="secondary">Ler opiniões recentes</button><div class="reviews" id="reviewOutput" aria-live="polite"></div></div></aside>`
     const $ = (id) => shadow.getElementById(id)
@@ -283,7 +283,7 @@
       const priorFee = $("marketplaceFee").value,
         priorShipping = $("shipping").value
       $("quote").disabled = true
-      $("message").textContent = "Consultando API oficial…"
+      $("message").textContent = "Consultando tarifas e frete…"
       try {
         const result = await chrome.runtime.sendMessage({ type: "BRANCH_V2_QUOTE", params })
         if (!result?.ok) throw new Error(result?.error || "Cotação indisponível.")
@@ -371,7 +371,7 @@
             if (value !== null && value !== undefined) $(key).value = String(value)
           }
         }
-        $("inlineStatus").textContent = "Dados do anúncio · API oficial"
+        $("inlineStatus").textContent = "Dados do anúncio · Mercado Livre"
         $("message").textContent = "Confira logística e embalagem antes de cotar para sua empresa."
         compute()
         if (!changed && $("dimensions").value && $("free_shipping").value && $("condition").value)

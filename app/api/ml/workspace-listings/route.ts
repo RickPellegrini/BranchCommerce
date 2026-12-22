@@ -38,6 +38,7 @@ const item = z.object({
   listing_type_id: z.string().nullish(),
   permalink: z.string().nullish(),
   shipping: z.object({ logistic_type: z.string().nullish() }).nullish(),
+  variations: z.array(z.unknown()).nullish(),
   seller_custom_field: z.string().nullish(),
   attributes: z
     .array(z.object({ id: z.string().nullish(), value_name: z.string().nullish() }))
@@ -94,11 +95,12 @@ export async function GET(request: Request) {
         !page.results.includes(parsed.data.id)
       )
         return []
-      const { seller_id, attributes, ...rest } = parsed.data
+      const { seller_id, attributes, variations, ...rest } = parsed.data
       void seller_id
       return [
         {
           ...rest,
+          hasVariations: Boolean(variations?.length),
           sku:
             attributes?.find((a) => a.id === "SELLER_SKU")?.value_name ??
             rest.seller_custom_field ??

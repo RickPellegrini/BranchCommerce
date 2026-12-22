@@ -51,10 +51,7 @@ export function WorkspaceSales({
     data?.results.slice(0, 5).flatMap((row) => row.order_items?.map((x) => x.item.id) ?? []) ?? [],
   )
   return (
-    <Section
-      title="Vendas no Mercado Livre"
-      description="Pedidos retornados pela API oficial, sem estimativas."
-    >
+    <Section title="Vendas no Mercado Livre" description="Pedidos da conta conectada.">
       {error ? (
         <div className="bc-empty">
           <ShoppingBag size={29} />
@@ -77,7 +74,7 @@ export function WorkspaceSales({
         <>
           <div className="bc-row bc-between mb-4">
             <div>
-              <div className="bc-subtle">Pedidos informados pela API</div>
+              <div className="bc-subtle">Pedidos encontrados</div>
               <strong className="text-3xl">{data.paging.total.toLocaleString("pt-BR")}</strong>
             </div>
             <Link className="bc-button bc-button-outline" href="/mercado-livre">
@@ -85,7 +82,7 @@ export function WorkspaceSales({
             </Link>
           </div>
           {data.results.length === 0 && (
-            <p className="bc-subtle">Nenhum pedido retornado pela API da conta conectada.</p>
+            <p className="bc-subtle">Nenhum pedido encontrado na conta conectada.</p>
           )}
           {data.results.length > 0 && (
             <div className="bc-table-wrap">
