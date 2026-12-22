@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { normalizeItemId } from "./item-images"
 
 const order = z.object({
   id: z.union([z.string(), z.number()]),
@@ -10,7 +11,15 @@ const order = z.object({
     .array(
       z.object({
         quantity: z.number().int().nonnegative().nullish(),
-        item: z.object({ id: z.string().nullish(), title: z.string().nullish() }).nullish(),
+        unit_price: z.number().finite().nonnegative().nullish(),
+        sale_fee: z.number().finite().nonnegative().nullish(),
+        item: z
+          .object({
+            id: z.string().nullish(),
+            title: z.string().nullish(),
+            seller_sku: z.string().nullish(),
+          })
+          .nullish(),
       }),
     )
     .nullish(),
@@ -59,12 +68,25 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     id: string
     date: string
     title: string
-    items: { item: { id?: string | null; title?: string | null } }[]
+    items: {
+      item: { id?: string | null; title?: string | null; seller_sku?: string | null }
+      quantity?: number | null
+      unit_price?: number | null
+      sale_fee?: number | null
+    }[]
+    fee: number | null
     amount: number | null
     currency: string | null
   }[] = []
   const products = new Map<string, { id: string; title: string; units: number }>()
   let rankingComplete = true
+  let totalFees = 0,
+    feesComplete = true,
+    abcComplete = true
+  const revenueByProduct = new Map<
+    string,
+    { id: string; title: string; sku: string | null; units: number; cents: number }
+  >()
   for (const row of unique.values()) {
     if (
       row.status !== "paid" ||
@@ -88,19 +110,41 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     if (!row.order_items?.length || row.order_items.some((x) => x.quantity == null))
       unitsComplete = false
     else units += row.order_items.reduce((sum, x) => sum + (x.quantity ?? 0), 0)
-    if (!row.order_items?.length) rankingComplete = false
+    if (!row.order_items?.length) {
+      rankingComplete = false
+      abcComplete = false
+    }
+    let orderFees = 0
+    let orderFeeComplete = row.currency_id === "BRL" && Boolean(row.order_items?.length)
     for (const line of row.order_items ?? []) {
-      if (!line.item?.id || line.quantity == null) {
+      if (line.sale_fee == null || line.quantity == null) orderFeeComplete = false
+      else orderFees += Math.round(line.sale_fee * 100) * line.quantity
+      const productId = normalizeItemId(line.item?.id)
+      if (!productId || line.quantity == null) {
         rankingComplete = false
+        abcComplete = false
         continue
       }
-      const prev = products.get(line.item.id)
-      products.set(line.item.id, {
-        id: line.item.id,
-        title: line.item.title ?? line.item.id,
+      const prev = products.get(productId)
+      products.set(productId, {
+        id: productId,
+        title: line.item?.title ?? productId,
         units: (prev?.units ?? 0) + line.quantity,
       })
+      if (row.currency_id !== "BRL" || line.unit_price == null) abcComplete = false
+      else {
+        const existing = revenueByProduct.get(productId)
+        revenueByProduct.set(productId, {
+          id: productId,
+          title: line.item?.title ?? productId,
+          sku: line.item?.seller_sku ?? existing?.sku ?? null,
+          units: (existing?.units ?? 0) + line.quantity,
+          cents: (existing?.cents ?? 0) + Math.round(line.unit_price * 100) * line.quantity,
+        })
+      }
     }
+    if (orderFeeComplete) totalFees += orderFees
+    else feesComplete = false
     recent.push({
       id: String(row.id),
       date: row.date_created,
@@ -109,12 +153,37 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
           ?.map((x) => x.item?.title)
           .filter(Boolean)
           .join(", ") || "Pedido",
-      items: (row.order_items ?? []).flatMap((line) => (line.item ? [{ item: line.item }] : [])),
+      items: (row.order_items ?? []).flatMap((line) =>
+        line.item ? [{ ...line, item: line.item }] : [],
+      ),
+      fee: orderFeeComplete ? orderFees / 100 : null,
       amount: row.total_amount ?? null,
       currency: row.currency_id ?? null,
     })
   }
+  const abcTotal = [...revenueByProduct.values()].reduce((sum, p) => sum + p.cents, 0)
+  let cumulative = 0
+  const abc =
+    complete && abcComplete && abcTotal > 0
+      ? [...revenueByProduct.values()]
+          .sort((a, b) => b.cents - a.cents)
+          .map((p) => {
+            const before = cumulative / abcTotal
+            cumulative += p.cents
+            return {
+              id: p.id,
+              title: p.title,
+              sku: p.sku,
+              units: p.units,
+              revenue: p.cents / 100,
+              share: (p.cents / abcTotal) * 100,
+              group: before < 0.8 ? "A" : before < 0.95 ? "B" : "C",
+            }
+          })
+      : []
   return {
+    fees: complete && feesComplete ? totalFees / 100 : null,
+    abc,
     complete,
     monetaryComplete: complete && monetaryComplete,
     paid: complete ? paid : null,

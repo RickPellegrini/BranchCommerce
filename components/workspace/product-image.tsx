@@ -1,14 +1,13 @@
 "use client"
 import { useEffect, useState } from "react"
+import { normalizeItemId, mlImageUrl } from "@/lib/mercadolivre/item-images"
 import { Package } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 export function useProductImages(
   organizationId: Id<"organizations">,
   items: (string | null | undefined)[],
 ) {
-  const ids = [
-    ...new Set(items.filter((id): id is string => Boolean(id) && /^ML[A-Z]\d+$/.test(id!))),
-  ]
+  const ids = [...new Set(items.map(normalizeItemId).filter((id): id is string => id !== null))]
     .slice(0, 40)
     .sort()
     .join(",")
@@ -36,19 +35,12 @@ export function useProductImages(
 }
 export function ProductImage({ src }: { src?: string | null }) {
   const [failed, setFailed] = useState<string | null>(null)
-  let valid = false
-  if (src)
-    try {
-      const url = new URL(src)
-      valid =
-        url.protocol === "https:" &&
-        (url.hostname === "mlstatic.com" || url.hostname.endsWith(".mlstatic.com"))
-    } catch {}
+  const valid = mlImageUrl(src)
   return (
     <span className="bc-product-image">
       {src && valid && failed !== src ? (
         // Product thumbnail comes from the official Mercado Livre API.
-        <img src={src} alt="" loading="lazy" onError={() => setFailed(src)} />
+        <img src={valid} alt="" loading="lazy" onError={() => setFailed(src)} />
       ) : (
         <Package size={21} aria-hidden="true" />
       )}
@@ -77,7 +69,7 @@ export function OrderProduct({
         <ProductCell
           key={i}
           title={line.item.title ?? "Produto não informado"}
-          src={line.item.id ? images[line.item.id] : null}
+          src={line.item.id ? images[normalizeItemId(line.item.id) ?? ""] : null}
         />
       ))}
     </div>

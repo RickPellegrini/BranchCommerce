@@ -1,7 +1,8 @@
 "use client"
 import { useEffect, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
-import { ProductCell } from "./product-image"
+import { normalizeItemId, mlImageUrl } from "@/lib/mercadolivre/item-images"
+import { ProductCell, useProductImages } from "./product-image"
 import { Button, Input, Section } from "./primitives"
 type Listing = {
   id: string
@@ -59,6 +60,10 @@ export function WorkspaceListings({
       })
     return () => controller.abort()
   }, [organizationId, status, offset, catalog, q, refresh])
+  const images = useProductImages(
+    organizationId,
+    data?.listings.filter((row) => !mlImageUrl(row.secure_thumbnail)).map((row) => row.id) ?? [],
+  )
   function reset() {
     setData(null)
     setError("")
@@ -138,7 +143,13 @@ export function WorkspaceListings({
                   {data.listings.map((row) => (
                     <tr key={row.id}>
                       <td>
-                        <ProductCell title={row.title} src={row.secure_thumbnail} />
+                        <ProductCell
+                          title={row.title}
+                          src={
+                            mlImageUrl(row.secure_thumbnail) ??
+                            images[normalizeItemId(row.id) ?? ""]
+                          }
+                        />
                         <div className="bc-subtle">
                           {row.id}
                           {row.sku ? ` · SKU ${row.sku}` : ""}

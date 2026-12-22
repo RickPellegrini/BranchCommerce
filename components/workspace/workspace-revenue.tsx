@@ -1,9 +1,18 @@
 "use client"
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import Link from "next/link"
-import { RefreshCw, TrendingUp, ShoppingBag, Package, Receipt } from "lucide-react"
+import {
+  RefreshCw,
+  TrendingUp,
+  ShoppingBag,
+  Package,
+  Receipt,
+  ChevronDown,
+  ChevronRight,
+} from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
+import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input, Section } from "./primitives"
 import { money } from "./workspace-finance"
@@ -22,6 +31,8 @@ export function WorkspaceRevenue({
   const [attempt, setAttempt] = useState(0)
   const [filter, setFilter] = useState("")
   const [page, setPage] = useState(0)
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const [rankingMode, setRankingMode] = useState<"units" | "abc">("units")
   useEffect(() => {
     const controller = new AbortController()
     fetch(
@@ -47,10 +58,16 @@ export function WorkspaceRevenue({
   }, [organizationId, month, attempt, home])
   const summary = data?.month === month ? data : null
   const sales =
-    summary?.recent.filter((r) => r.title.toLowerCase().includes(filter.toLowerCase())) ?? []
+    summary?.recent.filter((r) =>
+      `${r.title} ${r.items.map((x) => x.item.seller_sku ?? "").join(" ")}`
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
+    ) ?? []
   const images = useProductImages(organizationId, [
     ...sales.slice(page * 20, page * 20 + 20).flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
-    ...(summary?.ranking.slice(0, home ? 1 : 10).map((r) => r.id) ?? []),
+    ...((rankingMode === "abc" ? summary?.abc : summary?.ranking)
+      ?.slice(0, home ? 1 : 10)
+      .map((r) => r.id) ?? []),
   ])
   const max = Math.max(0, ...(summary?.days.map((d) => d.amount) ?? []))
   const stats = [
@@ -131,6 +148,17 @@ export function WorkspaceRevenue({
               </div>
             ))}
           </div>
+          {!home && (
+            <div className="bc-row bc-between rounded-xl border bg-background p-4">
+              <div>
+                <strong>Tarifas de venda dos itens</strong>
+                <p className="bc-subtle">
+                  Comissão unitária × quantidade, informada pelo Mercado Livre.
+                </p>
+              </div>
+              <strong className="text-lg tabular-nums">{money(summary.fees)}</strong>
+            </div>
+          )}
           {(!summary.complete || !summary.monetaryComplete) && (
             <p className="bc-alert" role="status">
               A API retornou dados incompletos ou excedeu o limite de consulta. Os totais
@@ -186,20 +214,89 @@ export function WorkspaceRevenue({
           )}
           {summary.ranking.length > 0 && (
             <div className="rounded-xl border bg-background p-4">
-              <h3 className="font-semibold">
-                {home ? "Produto destaque" : "Ranking de produtos mais vendidos"}
-              </h3>
-              <div className="mt-3 space-y-3">
-                {summary.ranking.slice(0, home ? 1 : 10).map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex items-center justify-between gap-4 border-b pb-2 text-sm"
-                  >
-                    <ProductCell title={r.title} src={images[r.id]} />
-                    <strong className="shrink-0">{r.units} un.</strong>
+              <div className="bc-row bc-between">
+                <h3 className="font-semibold">
+                  {home ? "Produto destaque" : "Ranking de produtos"}
+                </h3>
+                {!home && (
+                  <div className="bc-row">
+                    <Button
+                      size="sm"
+                      variant={rankingMode === "units" ? "default" : "outline"}
+                      onClick={() => setRankingMode("units")}
+                    >
+                      Unidades
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={rankingMode === "abc" ? "default" : "outline"}
+                      onClick={() => setRankingMode("abc")}
+                    >
+                      Curva ABC
+                    </Button>
                   </div>
-                ))}
+                )}
               </div>
+              {rankingMode === "abc" && !home ? (
+                <div className="bc-table-wrap mt-4">
+                  <p className="bc-subtle">
+                    Classes por receita dos produtos: A até 80%, B até 95%, C restante.
+                    Classificação considera o período completo.
+                  </p>
+                  {summary.abc.length === 0 ? (
+                    <p className="bc-alert">
+                      Valores unitários completos não disponíveis para classificar os produtos.
+                    </p>
+                  ) : (
+                    <table className="bc-table">
+                      <thead>
+                        <tr>
+                          <th>Produto / SKU</th>
+                          <th>Classe</th>
+                          <th>Unidades</th>
+                          <th>Receita dos itens</th>
+                          <th>Participação</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.abc.slice(0, 10).map((r) => (
+                          <tr key={r.id}>
+                            <td>
+                              <ProductCell
+                                title={r.title}
+                                src={images[normalizeItemId(r.id) ?? ""]}
+                              />
+                              {r.sku && <span className="bc-subtle">{r.sku}</span>}
+                            </td>
+                            <td>
+                              <span
+                                className={`bc-tag ${r.group === "A" ? "good" : r.group === "B" ? "warn" : ""}`}
+                              >
+                                {r.group}
+                              </span>
+                            </td>
+                            <td>{r.units}</td>
+                            <td>{money(r.revenue)}</td>
+                            <td>{r.share.toFixed(1)}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  {summary.ranking.slice(0, home ? 1 : 10).map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-4 border-b pb-2 text-sm"
+                    >
+                      <ProductCell title={r.title} src={images[normalizeItemId(r.id) ?? ""]} />
+                      <strong className="shrink-0">{r.units} un.</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {!home && summary.recent.length > 0 && (
@@ -212,7 +309,7 @@ export function WorkspaceRevenue({
                     setFilter(e.target.value)
                     setPage(0)
                   }}
-                  placeholder="Buscar produto"
+                  placeholder="Buscar produto ou SKU"
                   aria-label="Buscar vendas"
                 />
                 <span className="bc-subtle">{sales.length} pedidos encontrados</span>
@@ -220,30 +317,103 @@ export function WorkspaceRevenue({
               <table className="bc-table">
                 <thead>
                   <tr>
+                    <th aria-label="Detalhar venda" />
                     <th>Produto</th>
                     <th>Data</th>
+                    <th>Tarifa</th>
                     <th>Valor bruto</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sales.slice(page * 20, page * 20 + 20).map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        <OrderProduct items={r.items} images={images} />
-                      </td>
-                      <td>
-                        {new Date(r.date).toLocaleDateString("pt-BR", {
-                          timeZone: "America/Sao_Paulo",
-                        })}
-                      </td>
-                      <td>
-                        {r.currency === "BRL"
-                          ? money(r.amount)
-                          : r.amount == null
-                            ? "Indisponível"
-                            : `${r.currency ?? ""} ${r.amount}`}
-                      </td>
-                    </tr>
+                    <Fragment key={r.id}>
+                      <tr>
+                        <td>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label="Detalhes da venda"
+                            aria-expanded={expanded === r.id}
+                            onClick={() => setExpanded(expanded === r.id ? null : r.id)}
+                          >
+                            {expanded === r.id ? (
+                              <ChevronDown size={16} />
+                            ) : (
+                              <ChevronRight size={16} />
+                            )}
+                          </Button>
+                        </td>
+                        <td>
+                          <OrderProduct items={r.items} images={images} />
+                        </td>
+                        <td>
+                          {new Date(r.date).toLocaleDateString("pt-BR", {
+                            timeZone: "America/Sao_Paulo",
+                          })}
+                        </td>
+                        <td>{money(r.fee)}</td>
+                        <td>
+                          {r.currency === "BRL"
+                            ? money(r.amount)
+                            : r.amount == null
+                              ? "Indisponível"
+                              : `${r.currency ?? ""} ${r.amount}`}
+                        </td>
+                      </tr>
+                      {expanded === r.id && (
+                        <tr>
+                          <td colSpan={5}>
+                            <div className="rounded-xl border bg-background p-4 space-y-4">
+                              <div className="bc-row bc-between">
+                                <strong>Itens da venda</strong>
+                                <span className="bc-tag good">Pago</span>
+                              </div>
+                              {r.items.map((line, i) => (
+                                <div key={i} className="bc-row bc-between border-b pb-3">
+                                  <div>
+                                    <ProductCell
+                                      title={line.item.title ?? "Produto"}
+                                      src={images[normalizeItemId(line.item.id) ?? ""]}
+                                    />
+                                    {line.item.seller_sku && (
+                                      <p className="bc-subtle">SKU: {line.item.seller_sku}</p>
+                                    )}
+                                  </div>
+                                  <div className="text-right">
+                                    <p>
+                                      {line.quantity ?? "—"} un. ×{" "}
+                                      {r.currency === "BRL"
+                                        ? money(line.unit_price)
+                                        : "Indisponível"}
+                                    </p>
+                                    <p className="bc-subtle">
+                                      Tarifa unitária:{" "}
+                                      {r.currency === "BRL" ? money(line.sale_fee) : "Indisponível"}
+                                    </p>
+                                  </div>
+                                </div>
+                              ))}
+                              <div className="grid gap-3 sm:grid-cols-3">
+                                <div className="bc-kpi tone-green">
+                                  <p className="bc-subtle">Valor do pedido</p>
+                                  <strong>
+                                    {r.currency === "BRL" ? money(r.amount) : "Indisponível"}
+                                  </strong>
+                                </div>
+                                <div className="bc-kpi tone-amber">
+                                  <p className="bc-subtle">Tarifas dos itens</p>
+                                  <strong>{money(r.fee)}</strong>
+                                </div>
+                                <div className="bc-kpi tone-teal">
+                                  <p className="bc-subtle">Frete, custo e lucro líquido</p>
+                                  <strong className="!text-sm">Sem conciliação</strong>
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
