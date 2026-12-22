@@ -261,3 +261,17 @@ describe("Titular da plataforma", () => {
     expect(await t.run((ctx) => ctx.db.query("platformSupportLog").collect())).toHaveLength(1)
   })
 })
+it("isola créditos por empresa e envio e distingue zero de ausência", async () => {
+  const { a, b, orgA, orgB } = await fixture()
+  const data = { organizationId: orgA, shipmentId: "17", credit: 1 }
+  const read = { organizationId: orgA, shipmentIds: ["17", "17"] }
+  await a.mutation(api.finance.saveFlexCredit, data)
+  expect(await a.query(api.finance.flexCredits, read)).toEqual([{ shipmentId: "17", credit: 1 }])
+  await expect(b.mutation(api.finance.saveFlexCredit, data)).rejects.toThrow()
+  await expect(b.query(api.finance.flexCredits, read)).rejects.toThrow()
+  expect(await b.query(api.finance.flexCredits, { ...read, organizationId: orgB })).toEqual([])
+  await a.mutation(api.finance.saveFlexCredit, { ...data, credit: 0 })
+  expect(await a.query(api.finance.flexCredits, read)).toEqual([{ shipmentId: "17", credit: 0 }])
+  await a.mutation(api.finance.saveFlexCredit, { ...data, credit: null })
+  expect(await a.query(api.finance.flexCredits, read)).toEqual([])
+})

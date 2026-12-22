@@ -23,6 +23,7 @@ const itemSchema = z.object({
       logistic_type: z.string().nullish(),
       dimensions: z.string().nullish(),
       free_shipping: z.boolean().nullish(),
+      tags: z.array(z.string()).nullish(),
     })
     .nullish(),
 })
@@ -66,6 +67,7 @@ export async function GET(request: Request) {
       logistics: item.shipping?.logistic_type ?? null,
       mode: item.shipping?.mode ?? null,
       freeShipping: item.shipping?.free_shipping ?? null,
+      mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
       dimensions: item.shipping?.dimensions ?? null,
       sold: item.sold_quantity ?? null,
     })

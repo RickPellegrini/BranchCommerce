@@ -38,3 +38,19 @@ describe("shared profit calculation", () => {
     ).toMatchObject({ netProfit: -10, roi: null })
   })
 })
+it("separa crédito Flex, embalagem e custos adicionais sem duplicar a tarifa fixa", () => {
+  const input = {
+    price: 100,
+    productCost: 0,
+    marketplaceFee: 0,
+    shipping: 12.9,
+    credit: 1,
+    packaging: 2,
+    tax: 4,
+    otherCosts: 0,
+  }
+  expect(calculateProfit(input)?.netProfit).toBe(82.1)
+  expect(calculateProfit({ ...input, credit: 0, full: 3 })?.netProfit).toBe(78.1)
+  expect(calculateProfit({ ...input, credit: -1 })).toBeNull()
+  expect(calculateProfit({ ...input, credit: NaN })).toBeNull()
+})

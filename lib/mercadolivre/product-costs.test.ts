@@ -69,6 +69,7 @@ it("applies the default rules and SKU overrides without multiplying Flex by item
     summarizeCompleted(s, facts),
     [{ ...versions[0], packaging: 3 }, versions[1]],
     [{ validFrom: "2026-12-01", packaging: 1, packagingFull: 0.5, taxRate: 4, flexCost: 8 }],
+    [{ shipmentId: "1", credit: 0 }],
   )
   expect(result).toMatchObject({
     total: 44,

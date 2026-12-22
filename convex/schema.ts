@@ -58,6 +58,13 @@ const storeShippingRuleStatusValidator = v.union(v.literal("active"), v.literal(
 const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 
 export default defineSchema({
+  shipmentCredits: defineTable({
+    organizationId: v.id("organizations"),
+    shipmentId: v.string(),
+    credit: v.number(),
+    updatedBy: v.string(),
+    updatedAt: v.number(),
+  }).index("by_org_shipment", ["organizationId", "shipmentId"]),
   platformOwner: defineTable({ authUserId: v.string(), boundAt: v.number() }),
   platformSupportLog: defineTable({
     authUserId: v.string(),

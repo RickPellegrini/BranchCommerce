@@ -57,7 +57,7 @@
    .join("")}</div></div>
  <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
  ${toggle("free", "Frete grátis")}${toggle("custom", "Frete personalizado")}
- <div id="manual" hidden>${field("shipping", "Frete")}</div>
+ <div id="manual" hidden>${field("shipping", "Frete")}<small>Para Flex, use o custo contratado antes do crédito.</small>${field("credit", "Crédito Flex confirmado", "R$", "0")}</div>
  <div class="box" aria-live="polite">Lucro líquido estimado<strong id="profit">—</strong><div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div></div>
  <div>${Object.entries({
    freight: "Frete",
@@ -70,6 +70,8 @@
  <div id="message" role="status"></div>
  <div id="fallback" hidden>${field("percent", "Comissão estimada do tipo selecionado", "%")}</div>
  <details id="options"><summary>Outros custos e dados da cotação</summary>
+ ${field("packaging", "Embalagem por unidade", "R$", "0")}
+ ${field("full", "Full por unidade · armazenagem e operação", "R$", "0")}
  ${field("other", "Outros custos por unidade", "R$", "0")}
  <label>Categoria<input id="category_id" placeholder="MLB…"></label>
  <div class="pair"><label>Logística<input id="logistic_type" placeholder="fulfillment"></label><label>Modalidade<input id="shipping_mode" placeholder="me2"></label></div>
@@ -105,6 +107,7 @@
         q = quotes[plan],
         custom = $("custom").checked
       const shipping = custom ? value("shipping") : q?.shippingCost
+      const credit = custom ? value("credit") : 0
       const fee = q?.fee ?? (price * value("percent")) / 100
       const tax = (price * value("tax")) / 100
       $("manual").hidden = !custom
@@ -112,7 +115,9 @@
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
         $("rate_" + key).textContent = quotes[key]
-          ? pct((100 * quotes[key].fee) / price)
+          ? Number.isFinite(quotes[key].commissionPercent)
+            ? pct(quotes[key].commissionPercent)
+            : money(quotes[key].fee)
           : rates[key]
             ? pct(Number(rates[key].replace(",", "."))) + " est."
             : "—"
@@ -124,17 +129,25 @@
         shipping,
         tax,
         otherCosts: value("other"),
+        packaging: value("packaging"),
+        full: value("full"),
+        credit,
       })
       $("profit").textContent = money(result?.netProfit)
       $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
-      $("freight").textContent = money(shipping)
+      $("freight").textContent = money(shipping - credit)
       $("fee").textContent = money(fee)
       $("taxValue").textContent = money(tax)
-      $("payout").textContent = Number.isFinite(shipping) ? money(price - fee - shipping) : "—"
+      $("payout").textContent = Number.isFinite(shipping)
+        ? money(price - fee - shipping + credit)
+        : "—"
       $("message").textContent = [
-        q ? "Tarifa efetiva · " + q.company : status,
+        q ? "Cotação · " + q.company : status,
+        $("free").disabled ? "Frete grátis obrigatório no anúncio." : "",
+        credit > 0 ? "Crédito Flex descontado uma vez no frete." : "",
+        q?.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída na tarifa ML." : "",
         !q && Number.isFinite(fee) ? "Simulação por percentual, sem tarifas fixas." : "",
         !timer && !Number.isFinite(shipping)
           ? custom
@@ -228,7 +241,8 @@
         }
         written.add(el.id)
         if (el.id === "percent") rates[plan] = el.value
-        if (el.id === "price" && !written.has("free")) $("free").checked = value("price") >= 79
+        if (el.id === "price" && !$("free").disabled && !written.has("free"))
+          $("free").checked = value("price") >= 79
         if (keys.includes(el.id) || ["price", "free"].includes(el.id)) refresh(450)
         else render()
       })
@@ -247,7 +261,14 @@
         if (!written.has("price") && !Number.isFinite(value("price"))) setPrice(item.price)
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
         $("percent").value = rates[plan]
-        if (!written.has("free") && !written.has("price") && typeof item.freeShipping === "boolean")
+        if (item.mandatoryFreeShipping) {
+          $("free").checked = true
+          $("free").disabled = true
+        } else if (
+          !written.has("free") &&
+          !written.has("price") &&
+          typeof item.freeShipping === "boolean"
+        )
           $("free").checked = item.freeShipping
         for (const [key, v] of Object.entries({
           category_id: item.category,

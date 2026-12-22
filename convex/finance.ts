@@ -1221,3 +1221,60 @@ export const setMarketplaceCostDefaults = mutation({
     else await ctx.db.insert("marketplaceCostDefaults", record)
   },
 })
+
+export const flexCredits = query({
+  args: { organizationId: v.id("organizations"), shipmentIds: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const org = await requireOrgPermission(ctx, "reports:view", args.organizationId)
+    if (args.shipmentIds.length > 300) throw new Error("Limite de envios excedido.")
+    const rows = await Promise.all(
+      [...new Set(args.shipmentIds)].map((id) =>
+        ctx.db
+          .query("shipmentCredits")
+          .withIndex("by_org_shipment", (q) =>
+            q.eq("organizationId", org.organizationId).eq("shipmentId", id),
+          )
+          .unique(),
+      ),
+    )
+    return rows.flatMap((r) => (r ? [{ shipmentId: r.shipmentId, credit: r.credit }] : []))
+  },
+})
+export const saveFlexCredit = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    shipmentId: v.string(),
+    credit: v.union(v.number(), v.null()),
+  },
+  handler: async (ctx, { organizationId, shipmentId, credit }) => {
+    const org = await requireOrgPermission(ctx, "finance:manage", organizationId)
+    if (
+      !/^\d{1,30}$/.test(shipmentId) ||
+      (credit !== null &&
+        (!Number.isFinite(credit) ||
+          credit < 0 ||
+          credit > 1e6 ||
+          Math.round(credit * 100) / 100 !== credit))
+    )
+      throw new Error("Crédito ou envio inválido.")
+    const prev = await ctx.db
+      .query("shipmentCredits")
+      .withIndex("by_org_shipment", (q) =>
+        q.eq("organizationId", org.organizationId).eq("shipmentId", shipmentId),
+      )
+      .unique()
+    if (credit === null) {
+      if (prev) await ctx.db.delete(prev._id)
+      return
+    }
+    const data = {
+      organizationId: org.organizationId,
+      shipmentId,
+      credit,
+      updatedBy: org.authUserId,
+      updatedAt: Date.now(),
+    }
+    if (prev) await ctx.db.patch(prev._id, data)
+    else await ctx.db.insert("shipmentCredits", data)
+  },
+})

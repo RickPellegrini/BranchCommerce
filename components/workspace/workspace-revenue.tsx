@@ -17,7 +17,7 @@ import {
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
-import { useQuery } from "convex/react"
+import { useMutation, useQuery } from "convex/react"
 import { api } from "@/convex/_generated/api"
 import { SaleCostPanel } from "./sale-cost-panel"
 import { normalizeItemId } from "@/lib/mercadolivre/item-images"
@@ -37,6 +37,8 @@ export function WorkspaceRevenue({
   home: boolean
   dre?: boolean
 }) {
+  const saveCredit = useMutation(api.finance.saveFlexCredit)
+  const [creditStatus, setCreditStatus] = useState("")
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
@@ -943,6 +945,65 @@ export function WorkspaceRevenue({
                                     : money(summary.productCosts?.details[r.id]?.flex)}
                                 </strong>
                               </div>
+                              {financial?.orders[r.id]?.logisticType === "self_service" &&
+                                r.shipmentId &&
+                                (summary.flexCreditsAvailable ? (
+                                  <form
+                                    key={
+                                      r.shipmentId +
+                                      String(summary.productCosts?.details[r.id]?.credit)
+                                    }
+                                    className="grid gap-2"
+                                    onSubmit={async (e) => {
+                                      e.preventDefault()
+                                      if (!r.shipmentId) return
+                                      const raw = String(
+                                        new FormData(e.currentTarget).get("credit") ?? "",
+                                      ).trim()
+                                      setCreditStatus("Salvando…")
+                                      try {
+                                        await saveCredit({
+                                          organizationId,
+                                          shipmentId: r.shipmentId,
+                                          credit: raw === "" ? null : Number(raw),
+                                        })
+                                        setCreditStatus("Crédito atualizado. Recalculando…")
+                                        setAttempt((n) => n + 1)
+                                        setCreditStatus("")
+                                      } catch {
+                                        setCreditStatus(
+                                          "Não foi possível salvar. Confira o valor e a permissão financeira.",
+                                        )
+                                      }
+                                    }}
+                                  >
+                                    <label>
+                                      Crédito Flex confirmado por envio (R$)
+                                      <Input
+                                        type="number"
+                                        min="0"
+                                        max="1000000"
+                                        step="0.01"
+                                        name="credit"
+                                        defaultValue={
+                                          summary.productCosts?.details[r.id]?.credit ?? ""
+                                        }
+                                      />
+                                    </label>
+                                    <small>
+                                      Contrato bruto ·{" "}
+                                      {money(summary.productCosts?.details[r.id]?.contract)}.
+                                      Informe 0 se não houve crédito. Em branco mantém pendente.
+                                      Aplica-se uma vez ao envio inteiro.
+                                    </small>
+                                    <Button type="submit" size="sm">
+                                      Salvar crédito
+                                    </Button>
+                                    <span role="status">{creditStatus}</span>
+                                  </form>
+                                ) : (
+                                  <p>Consulta de crédito Flex indisponível. Resultado pendente.</p>
+                                ))}
                               <div className="bc-row bc-between">
                                 <span>Resultado estimado antes de outras despesas</span>
                                 <strong>

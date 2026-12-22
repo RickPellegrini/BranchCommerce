@@ -121,9 +121,25 @@ export async function GET(request: Request) {
     const defaults = await client.query(api.finance.getMarketplaceCostDefaults, {
       organizationId: current.organization._id,
     })
-    const productCosts = summarizeProductCosts(summary, financial, versions, defaults)
+    const flexIds = ids.filter((id) => facts.get(id)?.logisticType === "self_service")
+    const credits = flexIds.length
+      ? await client
+          .query(api.finance.flexCredits, {
+            organizationId: current.organization._id,
+            shipmentIds: flexIds,
+          })
+          .catch(() => null)
+      : []
+    const productCosts = summarizeProductCosts(
+      summary,
+      financial,
+      versions,
+      defaults,
+      credits ?? [],
+    )
     return jsonOk({
       productCosts,
+      flexCreditsAvailable: credits !== null,
       ...summary,
       financial,
       recent: params.get("detail") === "true" ? summary.recent : summary.recent.slice(0, 5),

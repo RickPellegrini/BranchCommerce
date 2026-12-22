@@ -27,6 +27,13 @@ const feeSchema = z.object({
   currency_id: z.literal("BRL"),
   listing_type_id: z.string(),
   sale_fee_amount: z.number().finite().nonnegative(),
+  sale_fee_details: z
+    .object({
+      percentage_fee: z.number().finite().nonnegative().nullish(),
+      fixed_fee: z.number().finite().nonnegative().nullish(),
+    })
+    .nullish()
+    .catch(null),
 })
 
 export async function GET(request: Request) {
@@ -100,12 +107,14 @@ export async function GET(request: Request) {
     return jsonOk({
       organizationId,
       saleFee: fee.sale_fee_amount,
+      commissionPercent: fee.sale_fee_details?.percentage_fee ?? null,
+      fixedFee: fee.sale_fee_details?.fixed_fee ?? null,
       shippingCost,
       billableWeight,
       currency: fee.currency_id,
       fetchedAt: new Date().toISOString(),
     })
   } catch {
-    return jsonError("Tarifa indisponível. Confirme a conexão e os informações do anúncio.", 502)
+    return jsonError("Tarifa indisponível. Confirme a conexão e as informações do anúncio.", 502)
   }
 }

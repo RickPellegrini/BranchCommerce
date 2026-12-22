@@ -27,7 +27,9 @@ export function summarizeProductCosts(
   financial: CompletedSalesSummary,
   versions: CostVersion[] | null,
   defaults: CostDefaults[] | null = null,
+  adjustments: { shipmentId: string; credit?: number; contract?: number }[] = [],
 ) {
+  const edits = new Map(adjustments.map((a) => [a.shipmentId, a]))
   const byItem = new Map<string, CostVersion[]>()
   for (const v of versions ?? []) byItem.set(v.itemId, [...(byItem.get(v.itemId) ?? []), v])
   for (const records of byItem.values())
@@ -39,6 +41,9 @@ export function summarizeProductCosts(
       merchandise: number | null
       packaging: number | null
       taxes: number | null
+      contract: number | null
+      override: number | null
+      credit: number | null
       flex: number | null
     }
   > = {}
@@ -82,11 +87,18 @@ export function summarizeProductCosts(
       flexCosts.push(flex ? (price?.flexCost ?? rule?.flexCost ?? null) : logistics ? 0 : null)
     }
     const uniqueFlex = [...new Set(flexCosts)]
+    const adjustment = row.shipmentId ? edits.get(row.shipmentId) : undefined
+    const override = flex ? (adjustment?.contract ?? null) : null
+    const contract = valid ? (override ?? (uniqueFlex.length === 1 ? uniqueFlex[0] : null)) : null
+    const credit = logistics === "self_service" ? (adjustment?.credit ?? null) : 0
     const detail = {
       merchandise: valid && versions !== null ? sum(merchandise) : null,
       packaging: valid ? sum(packaging) : null,
       taxes: valid ? sum(taxes) : null,
-      flex: valid && uniqueFlex.length === 1 ? uniqueFlex[0] : null,
+      contract,
+      override,
+      credit,
+      flex: contract != null && credit != null ? cents(contract - credit) : null,
     }
     details[row.id] = detail
     if (financial.orders[row.id]?.status === "delivered") {

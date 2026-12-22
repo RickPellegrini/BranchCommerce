@@ -14,7 +14,10 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
     marketplaceFee: "",
     shipping: "",
     tax: "",
-    otherCosts: "",
+    packaging: "0",
+    full: "0",
+    credit: "0",
+    otherCosts: "0",
   })
   const [context, setContext] = useState({
     category_id: "",
@@ -28,6 +31,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
   })
   const [shippingReference, setShippingReference] = useState(false)
   const [shippingApi, setShippingApi] = useState(false)
+  const [fixedFee, setFixedFee] = useState<number | null>(null)
   const [source, setSource] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
@@ -39,31 +43,52 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
       ]),
     ) as Parameters<typeof calculateProfit>[0],
   )
-  async function quote() {
+  async function quote(listingType = context.listing_type_id) {
     setBusy(true)
     setError("")
     try {
-      const params = new URLSearchParams({ ...context, organizationId, price: values.price })
+      const params = new URLSearchParams({
+        ...context,
+        listing_type_id: listingType,
+        organizationId,
+        price: values.price,
+      })
       if (!context.dimensions) params.delete("dimensions")
       const res = await fetch(`/api/ml/quote?${params}`, { cache: "no-store" })
       const json = await res.json()
       if (!res.ok || !json.ok || json.data.organizationId !== organizationId)
         throw new Error(json.error ?? "Tarifa indisponível.")
+      setFixedFee(json.data.fixedFee ?? null)
       const shipping = json.data.shippingCost
       const validShipping =
         typeof shipping === "number" && Number.isFinite(shipping) && shipping >= 0
       setValues((v) => ({
         ...v,
         marketplaceFee: String(json.data.saleFee),
-        ...(validShipping ? { shipping: String(shipping) } : shippingApi ? { shipping: "" } : {}),
+        ...(validShipping
+          ? { shipping: String(shipping) }
+          : shippingApi || (shippingReference && json.data.fixedFee > 0)
+            ? { shipping: "" }
+            : {}),
       }))
       setShippingApi(validShipping)
-      if (validShipping) setShippingReference(false)
+      if (validShipping || json.data.fixedFee > 0) setShippingReference(false)
       if (context.dimensions && !validShipping)
         setError(
           "Tarifa consultada, mas o frete não foi retornado. Use a referência oficial ou informe o custo.",
         )
-      setSource("Mercado Livre · " + new Date(json.data.fetchedAt).toLocaleString("pt-BR"))
+      setSource(
+        [
+          "Mercado Livre",
+          typeof json.data.commissionPercent === "number"
+            ? json.data.commissionPercent.toLocaleString("pt-BR") + "%"
+            : "",
+          json.data.fixedFee > 0 ? "Parcela fixa já incluída de " + money(json.data.fixedFee) : "",
+          new Date(json.data.fetchedAt).toLocaleString("pt-BR"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível consultar.")
       setSource("")
@@ -102,10 +127,13 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
             [
               ["price", "Preço de venda"],
               ["productCost", "Custo de aquisição"],
-              ["marketplaceFee", "Tarifa total de venda"],
+
               ["shipping", "Frete"],
               ["tax", "Impostos"],
-              ["otherCosts", "Outros custos (embalagem, Ads etc.)"],
+              ["packaging", "Embalagem por unidade"],
+              ["full", "Full por unidade (armazenagem e operação)"],
+              ["credit", "Crédito Flex confirmado, se ainda não descontado"],
+              ["otherCosts", "Outros custos (Ads etc.)"],
             ] as const
           ).map(([key, label]) => (
             <label key={key} className="grid gap-1 text-sm">
@@ -121,6 +149,49 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
               />
             </label>
           ))}
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Tipo de anúncio">
+            {[
+              ["gold_special", "Clássico"],
+              ["gold_pro", "Premium"],
+            ].map(([key, title]) => (
+              <Button
+                key={key}
+                type="button"
+                disabled={busy}
+                aria-pressed={key === context.listing_type_id}
+                variant={key === context.listing_type_id ? "default" : "outline"}
+                onClick={() => {
+                  setContext((c) => ({ ...c, listing_type_id: key }))
+                  setSource("")
+                  setValues((v) => ({
+                    ...v,
+                    marketplaceFee: "",
+                    ...(shippingApi ? { shipping: "" } : {}),
+                  }))
+                  setShippingApi(false)
+                  if (
+                    values.price &&
+                    context.category_id &&
+                    context.logistic_type &&
+                    context.shipping_mode &&
+                    (context.billable_weight || context.dimensions)
+                  )
+                    void quote(key)
+                  else setError("Preencha preço e dados da cotação para consultar a tarifa.")
+                }}
+              >
+                {title}
+              </Button>
+            ))}
+          </div>
+          <p className="text-sm">
+            Tarifa ML ·{" "}
+            <strong>
+              {values.marketplaceFee !== ""
+                ? money(Number(values.marketplaceFee))
+                : "Aguardando cotação"}
+            </strong>
+          </p>
           {source && <p className="text-xs text-muted-foreground">{source}</p>}
         </section>
         <div className="space-y-4">
@@ -147,13 +218,18 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                   placeholder={key === "dimensions" ? "Ex.: 10x20x30,1000" : undefined}
                   value={context[key]}
                   onChange={(e) => {
-                    setContext((c) => ({ ...c, [key]: e.target.value }))
+                    const next = e.target.value
+                    setContext((c) => ({ ...c, [key]: next }))
+                    if (shippingReference) {
+                      setValues((v) => ({ ...v, shipping: "" }))
+                      setShippingReference(false)
+                    }
                     if (source.startsWith("Mercado Livre")) {
                       setSource("")
                       setValues((v) => ({
                         ...v,
                         marketplaceFee: "",
-                        ...(shippingApi ? { shipping: "" } : {}),
+                        ...(shippingApi || shippingReference ? { shipping: "" } : {}),
                       }))
                       setShippingApi(false)
                     }
@@ -161,27 +237,6 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                 />
               </label>
             ))}
-            <label className="grid gap-1 text-sm">
-              Tipo do anúncio
-              <select
-                className="rounded-lg border bg-background p-2"
-                disabled={busy}
-                value={context.listing_type_id}
-                onChange={(e) => {
-                  setContext((c) => ({ ...c, listing_type_id: e.target.value }))
-                  setValues((v) => ({
-                    ...v,
-                    marketplaceFee: "",
-                    ...(shippingApi ? { shipping: "" } : {}),
-                  }))
-                  setShippingApi(false)
-                  setSource("")
-                }}
-              >
-                <option value="gold_special">Clássico</option>
-                <option value="gold_pro">Premium</option>
-              </select>
-            </label>
             <label className="grid gap-1 text-sm">
               Frete grátis
               <select
@@ -193,9 +248,10 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                   setValues((v) => ({
                     ...v,
                     marketplaceFee: "",
-                    ...(shippingApi ? { shipping: "" } : {}),
+                    ...(shippingApi || shippingReference ? { shipping: "" } : {}),
                   }))
                   setShippingApi(false)
+                  setShippingReference(false)
                   setSource("")
                 }}
               >
@@ -214,9 +270,10 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                   setValues((v) => ({
                     ...v,
                     marketplaceFee: "",
-                    ...(shippingApi ? { shipping: "" } : {}),
+                    ...(shippingApi || shippingReference ? { shipping: "" } : {}),
                   }))
                   setShippingApi(false)
+                  setShippingReference(false)
                   setSource("")
                 }}
               >
@@ -233,14 +290,23 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
               </p>
             )}
           </section>
-          <ShippingReference
-            price={values.price}
-            onApply={(amount) => {
-              setValues((v) => ({ ...v, shipping: String(amount) }))
-              setShippingReference(true)
-              setShippingApi(false)
-            }}
-          />
+          {source && fixedFee != null && fixedFee > 0 && (
+            <p className="text-sm">
+              Já há uma tarifa fixa na cotação. Confira o frete na API para evitar duplicidade.
+            </p>
+          )}
+          {!(source && fixedFee != null && fixedFee > 0) &&
+            context.condition === "new" &&
+            !["self_service", "turbo"].includes(context.logistic_type) && (
+              <ShippingReference
+                price={values.price}
+                onApply={(amount) => {
+                  setValues((v) => ({ ...v, shipping: String(amount) }))
+                  setShippingReference(true)
+                  setShippingApi(false)
+                }}
+              />
+            )}
           {shippingApi && (
             <p className="bc-subtle">
               Frete cotado pela API do Mercado Livre; não é cobrança confirmada.
@@ -261,12 +327,25 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                 <p>
                   Margem
                   <br />
-                  <strong>{calculated.margin.toFixed(2)}%</strong>
+                  <strong>
+                    {calculated.margin.toLocaleString("pt-BR", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                    %
+                  </strong>
                 </p>
                 <p>
                   ROI sobre aquisição
                   <br />
-                  <strong>{calculated.roi === null ? "—" : calculated.roi.toFixed(2) + "%"}</strong>
+                  <strong>
+                    {calculated.roi === null
+                      ? "—"
+                      : calculated.roi.toLocaleString("pt-BR", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        }) + "%"}
+                  </strong>
                 </p>
                 <p>
                   Total de custos

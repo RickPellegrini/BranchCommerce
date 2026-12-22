@@ -1,4 +1,7 @@
 export type ProfitInput = {
+  packaging?: number
+  credit?: number
+  full?: number
   price: number
   productCost: number
   marketplaceFee: number
