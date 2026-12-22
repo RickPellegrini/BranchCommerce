@@ -1,6 +1,7 @@
 "use client"
 import { useEffect, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
+import { OrderProduct, OrderStatus, useProductImages } from "./product-image"
 import { Button } from "./primitives"
 import { WorkspaceListings } from "./workspace-listings"
 
@@ -10,7 +11,7 @@ type Order = {
   date_created?: string | null
   total_amount?: number | null
   currency_id?: string | null
-  order_items?: { item: { title?: string | null } }[] | null
+  order_items?: { item: { id?: string | null; title?: string | null } }[] | null
 }
 type Orders = {
   organizationId: string
@@ -56,6 +57,12 @@ export function WorkspaceMarketplace({
       })
     return () => controller.abort()
   }, [organizationId, offset, refresh])
+  const images = useProductImages(
+    organizationId,
+    tab === "orders"
+      ? (data?.results.flatMap((row) => row.order_items?.map((x) => x.item.id) ?? []) ?? [])
+      : [],
+  )
   function go(next: number) {
     setLoading(true)
     setError("")
@@ -124,7 +131,6 @@ export function WorkspaceMarketplace({
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="text-muted-foreground">
-                    <th className="p-4">Pedido</th>
                     <th>Produto</th>
                     <th>Status</th>
                     <th>Data</th>
@@ -134,14 +140,12 @@ export function WorkspaceMarketplace({
                 <tbody>
                   {data?.results.map((order) => (
                     <tr key={String(order.id)} className="border-t">
-                      <td className="p-4 whitespace-nowrap">{order.id}</td>
-                      <td className="min-w-36">
-                        {order.order_items
-                          ?.map((x) => x.item.title)
-                          .filter(Boolean)
-                          .join(", ") || "Não informado"}
+                      <td className="p-4">
+                        <OrderProduct items={order.order_items} images={images} />
                       </td>
-                      <td>{order.status ?? "Não informado"}</td>
+                      <td>
+                        <OrderStatus status={order.status} />
+                      </td>
                       <td className="whitespace-nowrap">
                         {order.date_created
                           ? new Date(order.date_created).toLocaleDateString("pt-BR")

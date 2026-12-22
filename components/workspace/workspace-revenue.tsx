@@ -4,6 +4,7 @@ import Link from "next/link"
 import { RefreshCw, TrendingUp, ShoppingBag, Package, Receipt } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
+import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input, Section } from "./primitives"
 import { money } from "./workspace-finance"
 
@@ -46,23 +47,37 @@ export function WorkspaceRevenue({
   }, [organizationId, month, attempt, home])
   const summary = data?.month === month ? data : null
   const sales =
-    summary?.recent.filter((r) =>
-      r.title.toLowerCase().includes(filter.toLowerCase()),
-    ) ?? []
+    summary?.recent.filter((r) => r.title.toLowerCase().includes(filter.toLowerCase())) ?? []
+  const images = useProductImages(organizationId, [
+    ...sales.slice(page * 20, page * 20 + 20).flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
+    ...(summary?.ranking.slice(0, home ? 1 : 10).map((r) => r.id) ?? []),
+  ])
   const max = Math.max(0, ...(summary?.days.map((d) => d.amount) ?? []))
   const stats = [
-    { title: "Faturamento bruto", value: money(summary?.gross), tone: "text-emerald-700 dark:text-emerald-400", icon: TrendingUp },
+    {
+      title: "Faturamento bruto",
+      value: money(summary?.gross),
+      tone: "text-emerald-700 dark:text-emerald-400",
+      icon: TrendingUp,
+    },
     {
       title: "Pedidos pagos",
       value: summary?.paid?.toLocaleString("pt-BR") ?? "Indisponível",
-      tone: "text-violet-700 dark:text-violet-400", icon: ShoppingBag,
+      tone: "text-violet-700 dark:text-violet-400",
+      icon: ShoppingBag,
     },
     {
       title: "Unidades vendidas",
       value: summary?.units?.toLocaleString("pt-BR") ?? "Indisponível",
-      tone: "text-amber-700 dark:text-amber-400", icon: Package,
+      tone: "text-amber-700 dark:text-amber-400",
+      icon: Package,
     },
-    { title: "Ticket médio", value: money(summary?.average), tone: "text-teal-700 dark:text-teal-400", icon: Receipt },
+    {
+      title: "Ticket médio",
+      value: money(summary?.average),
+      tone: "text-teal-700 dark:text-teal-400",
+      icon: Receipt,
+    },
   ]
   return (
     <Section
@@ -101,13 +116,18 @@ export function WorkspaceRevenue({
       ) : (
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {stats.map((stat) => (
-              <div key={stat.title} className="rounded-xl border bg-background p-4">
+            {stats.map((stat, index) => (
+              <div
+                key={stat.title}
+                className={`bc-kpi tone-${["green", "teal", "purple", "amber"][index]}`}
+              >
                 <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
                   {stat.title}
-                  <stat.icon size={19} className={stat.tone} />
+                  <span className="bc-kpi-icon">
+                    <stat.icon size={19} />
+                  </span>
                 </div>
-                <p className="mt-3 text-xl font-semibold tabular-nums">{stat.value}</p>
+                <strong className="mt-3 block tabular-nums">{stat.value}</strong>
               </div>
             ))}
           </div>
@@ -175,7 +195,7 @@ export function WorkspaceRevenue({
                     key={r.id}
                     className="flex items-center justify-between gap-4 border-b pb-2 text-sm"
                   >
-                    <span>{r.title}</span>
+                    <ProductCell title={r.title} src={images[r.id]} />
                     <strong className="shrink-0">{r.units} un.</strong>
                   </div>
                 ))}
@@ -209,7 +229,7 @@ export function WorkspaceRevenue({
                   {sales.slice(page * 20, page * 20 + 20).map((r) => (
                     <tr key={r.id}>
                       <td>
-                        <strong>{r.title}</strong>
+                        <OrderProduct items={r.items} images={images} />
                       </td>
                       <td>
                         {new Date(r.date).toLocaleDateString("pt-BR", {

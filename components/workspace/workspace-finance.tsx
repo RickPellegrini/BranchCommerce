@@ -120,8 +120,11 @@ export function WorkspaceFinance({
               ["Entradas registradas", data.income],
               ["Despesas registradas", data.expense],
               ["Resultado registrado", data.result],
-            ].map(([name, value]) => (
-              <section key={String(name)} className="rounded-2xl border bg-card p-5">
+            ].map(([name, value], index) => (
+              <section
+                key={String(name)}
+                className={`bc-kpi tone-${["green", "rose", "teal"][index]}`}
+              >
                 <p className="text-sm text-muted-foreground">{name}</p>
                 <p
                   className={`mt-3 text-2xl font-semibold tabular-nums ${name === "Resultado registrado" && typeof value === "number" && value >= 0 ? "text-emerald-700" : ""}`}
@@ -143,7 +146,7 @@ export function WorkspaceFinance({
               {data.complete &&
                 [
                   ["Entradas", data.income, "bg-emerald-600"],
-                  ["Despesas", data.expense, "bg-slate-500"],
+                  ["Despesas", data.expense, "bg-rose-500"],
                 ].map(([label, value, color]) => {
                   const max = Math.max(data.income ?? 0, data.expense ?? 0)
                   return (

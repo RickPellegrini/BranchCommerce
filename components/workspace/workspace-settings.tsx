@@ -1,11 +1,12 @@
 "use client"
 import { useMutation, useQuery } from "convex/react"
 import { useUser } from "@clerk/nextjs"
-import { Building2, UserPlus, Users } from "lucide-react"
+import { UserPlus, Users } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, Section, PageHeader } from "./primitives"
+import { CompanyLogoSettings } from "./company-logo"
 import { IntegrationCard } from "./integration-card"
 
 type Role = "owner" | "admin" | "finance" | "stock" | "operator" | "viewer"
@@ -69,13 +70,13 @@ export function WorkspaceSettings({
       />
       <div className="bc-grid bc-grid-two">
         <Section title="Empresa ativa">
-          <div className="bc-row">
-            <Building2 size={24} />
-            <div>
-              <strong>{current?.organization.name}</strong>
-              <p className="bc-subtle">{roles[role]}</p>
-            </div>
-          </div>
+          <CompanyLogoSettings
+            organizationId={organizationId}
+            name={current?.organization.name ?? ""}
+            logo={current?.organization.logoDataUrl}
+            managers={managers}
+          />
+          <p className="bc-subtle">{roles[role]}</p>
         </Section>
         <Section title="Nova empresa">
           <form className="bc-row" onSubmit={createCompany}>

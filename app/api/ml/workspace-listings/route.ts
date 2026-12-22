@@ -21,6 +21,7 @@ const item = z.object({
   id: z.string(),
   seller_id: z.union([z.number(), z.string()]),
   title: z.string(),
+  secure_thumbnail: z.string().nullish(),
   price: z.number().finite().nullish(),
   currency_id: z.string().nullish(),
   status: z.string().nullish(),

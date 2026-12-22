@@ -59,6 +59,7 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     id: string
     date: string
     title: string
+    items: { item: { id?: string | null; title?: string | null } }[]
     amount: number | null
     currency: string | null
   }[] = []
@@ -108,6 +109,7 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
           ?.map((x) => x.item?.title)
           .filter(Boolean)
           .join(", ") || "Pedido",
+      items: (row.order_items ?? []).flatMap((line) => (line.item ? [{ item: line.item }] : [])),
       amount: row.total_amount ?? null,
       currency: row.currency_id ?? null,
     })

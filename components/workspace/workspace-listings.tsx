@@ -1,10 +1,12 @@
 "use client"
 import { useEffect, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
+import { ProductCell } from "./product-image"
 import { Button, Input, Section } from "./primitives"
 type Listing = {
   id: string
   title: string
+  secure_thumbnail?: string | null
   price?: number | null
   currency_id?: string | null
   status?: string | null
@@ -136,7 +138,7 @@ export function WorkspaceListings({
                   {data.listings.map((row) => (
                     <tr key={row.id}>
                       <td>
-                        <strong>{row.title}</strong>
+                        <ProductCell title={row.title} src={row.secure_thumbnail} />
                         <div className="bc-subtle">
                           {row.id}
                           {row.sku ? ` · SKU ${row.sku}` : ""}

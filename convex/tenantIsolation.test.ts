@@ -63,6 +63,76 @@ describe("SaaS tenant isolation", () => {
       }),
     ).rejects.toThrow()
   })
+  it("keeps custom folders and logos private to each organization", async () => {
+    const { t, a, b, orgA, orgB } = await fixture()
+    await a.mutation(api.administrativeDocuments.createFolder, {
+      organizationId: orgA,
+      name: "Notas fiscais",
+    })
+    expect(
+      (await a.query(api.organizations.getCurrent, {}))?.organization.customDocumentFolders,
+    ).toEqual(["Notas fiscais"])
+    expect(
+      (await b.query(api.organizations.getCurrent, {}))?.organization.customDocumentFolders,
+    ).toBeUndefined()
+    await expect(
+      b.mutation(api.administrativeDocuments.createFolder, {
+        organizationId: orgA,
+        name: "Invasão",
+      }),
+    ).rejects.toThrow()
+    await expect(
+      a.mutation(api.administrativeDocuments.createFolder, {
+        organizationId: orgA,
+        name: "notas FISCAIS",
+      }),
+    ).rejects.toThrow()
+    await expect(
+      a.mutation(api.administrativeDocuments.createFolder, {
+        organizationId: orgA,
+        name: "Contratos",
+      }),
+    ).rejects.toThrow()
+    const logo = "data:image/png;base64,iVBORw0KGgo="
+    await a.mutation(api.organizations.setLogo, { organizationId: orgA, logoDataUrl: logo })
+    expect((await a.query(api.organizations.getCurrent, {}))?.organization.logoDataUrl).toBe(logo)
+    expect(
+      (await b.query(api.organizations.getCurrent, {}))?.organization.logoDataUrl,
+    ).toBeUndefined()
+    await expect(
+      b.mutation(api.organizations.setLogo, { organizationId: orgA, logoDataUrl: null }),
+    ).rejects.toThrow()
+    await expect(
+      a.mutation(api.organizations.setLogo, {
+        organizationId: orgA,
+        logoDataUrl: "data:image/svg+xml;base64,PHN2Zz4=",
+      }),
+    ).rejects.toThrow()
+    const storageId = await t.run(async (ctx) =>
+      ctx.storage.store(new Blob(["test"], { type: "application/pdf" })),
+    )
+    const args = {
+      title: "Nota",
+      category: "Notas fiscais",
+      fileName: "nota.pdf",
+      fileType: "application/pdf",
+      fileSize: 4,
+      storageId,
+    }
+    await a.mutation(api.administrativeDocuments.registerDocument, {
+      organizationId: orgA,
+      ...args,
+    })
+    await expect(
+      b.mutation(api.administrativeDocuments.registerDocument, { organizationId: orgB, ...args }),
+    ).rejects.toThrow("Pasta")
+    const docs = await a.query(api.administrativeDocuments.listDocuments, { organizationId: orgA })
+    expect(docs[0].category).toBe("Notas fiscais")
+    await a.mutation(api.organizations.setLogo, { organizationId: orgA, logoDataUrl: null })
+    expect(
+      (await a.query(api.organizations.getCurrent, {}))?.organization.logoDataUrl,
+    ).toBeUndefined()
+  })
   it("does not infer access from matching email or unverified invitations", async () => {
     const { t, a, orgA } = await fixture()
     const impostor = t.withIdentity(identity("impostor", "a@example.test"))

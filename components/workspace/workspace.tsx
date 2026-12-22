@@ -1,7 +1,7 @@
 "use client"
 import { UserButton } from "@clerk/nextjs"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
-import { Building2, Download, Home, Wallet, Briefcase, Store, Settings, Lock } from "lucide-react"
+import { Download, Home, Wallet, Briefcase, Store, Settings, Lock } from "lucide-react"
 import Link from "next/link"
 import { useState, type ReactNode } from "react"
 import { api } from "@/convex/_generated/api"
@@ -14,6 +14,7 @@ import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { WorkspaceSales } from "./workspace-sales"
 import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
+import { CompanyAvatar } from "./company-logo"
 import { Button } from "./primitives"
 import { useTheme } from "next-themes"
 import { SunMoon } from "lucide-react"
@@ -121,7 +122,7 @@ export function Workspace({ module, administrativeCategory }: Props) {
           <span className="bc-brand-mark">b.</span>branch.
         </Link>
         <div className="bc-company">
-          <Building2 size={18} />
+          <CompanyAvatar name={current.organization.name} logo={current.organization.logoDataUrl} />
           <select
             aria-label="Empresa ativa"
             value={organizationId}

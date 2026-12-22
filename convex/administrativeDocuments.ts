@@ -6,18 +6,63 @@ import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } f
 
 const MAX_ADMIN_DOCUMENT_BYTES = 10 * 1024 * 1024
 
-const categoryValidator = v.union(
-  v.literal("Contratos"),
-  v.literal("Sociedade"),
-  v.literal("CCMEI"),
-  v.literal("Certificados"),
-  v.literal("Compliance"),
-  v.literal("Financeiro"),
-  v.literal("Comprovantes"),
-  v.literal("Fornecedores"),
-  v.literal("Políticas"),
-  v.literal("Outros"),
-)
+const defaultFolders = [
+  "Contratos",
+  "Sociedade",
+  "CCMEI",
+  "Certificados",
+  "Compliance",
+  "Financeiro",
+  "Comprovantes",
+  "Fornecedores",
+  "Políticas",
+  "Outros",
+] as const
+const categoryValidator = v.string()
+function folderKey(name: string) {
+  return name.trim().normalize("NFKC").toLocaleLowerCase("pt-BR")
+}
+async function validateFolder(
+  ctx: MutationCtx,
+  organizationId: Id<"organizations">,
+  category: string,
+) {
+  const organization = await ctx.db.get(organizationId)
+  if (
+    !organization ||
+    ![...defaultFolders, ...(organization.customDocumentFolders ?? [])].includes(category)
+  ) {
+    throw new Error("Pasta não encontrada nesta empresa.")
+  }
+}
+
+export const createFolder = mutation({
+  args: { organizationId: v.id("organizations"), name: v.string() },
+  handler: async (ctx, args) => {
+    const scope = await requireOrgPermission(ctx, "documents:manage", args.organizationId)
+    const org = await ctx.db.get(scope.organizationId)
+    if (!org) throw new Error("Empresa não encontrada.")
+    const name = args.name.trim().normalize("NFKC")
+    if (
+      !name ||
+      name.length > 60 ||
+      [...name].some((char) => char.charCodeAt(0) < 32) ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      folderKey(name) === "all"
+    )
+      throw new Error("Informe um nome válido de até 60 caracteres, sem barras.")
+    const existing = org.customDocumentFolders ?? []
+    if ([...defaultFolders, ...existing].some((folder) => folderKey(folder) === folderKey(name)))
+      throw new Error("Já existe uma pasta com esse nome.")
+    if (existing.length >= 80) throw new Error("Limite de 80 pastas personalizadas atingido.")
+    await ctx.db.patch(org._id, {
+      customDocumentFolders: [...existing, name],
+      updatedAt: Date.now(),
+    })
+    return name
+  },
+})
 
 const statusValidator = v.union(v.literal("active"), v.literal("archived"))
 
@@ -167,6 +212,7 @@ export const registerDocument = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
+    await validateFolder(ctx, scope.organizationId, args.category)
     const title = args.title.trim()
     const fileName = args.fileName.trim()
 
@@ -209,6 +255,7 @@ export const updateDocumentMetadata = mutation({
   handler: async (ctx, args) => {
     const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     await getOwnedDocument(ctx, args.documentId, scope)
+    await validateFolder(ctx, scope.organizationId, args.category)
     const title = args.title.trim()
     if (!title) throw new Error("Informe um titulo para o documento.")
 

@@ -14,7 +14,9 @@ const order = z.object({
   date_created: z.string().nullish(),
   total_amount: z.number().finite().nullish(),
   currency_id: z.string().nullish(),
-  order_items: z.array(z.object({ item: z.object({ title: z.string().nullish() }) })).nullish(),
+  order_items: z
+    .array(z.object({ item: z.object({ id: z.string().nullish(), title: z.string().nullish() }) }))
+    .nullish(),
 })
 const response = z.object({
   paging: z.object({

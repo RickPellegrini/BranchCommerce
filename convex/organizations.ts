@@ -114,8 +114,10 @@ export const listMine = query({
     for (const membership of memberships) {
       const organization = await ctx.db.get(membership.organizationId)
       if (!organization || organization.status !== "active") continue
+      const { logoDataUrl: _logoDataUrl, ...summary } = organization
+      void _logoDataUrl
       rows.push({
-        organization,
+        organization: summary,
         membership,
         isActive: current?.organization._id === organization._id,
       })
@@ -478,5 +480,25 @@ export const disableMember = mutation({
     await ensureNotLastOwner(ctx, membership)
     await ctx.db.patch(membership._id, { status: "disabled", updatedAt: Date.now() })
     return membership._id
+  },
+})
+
+/** A compact raster logo, stored with the company rather than a user's profile. */
+export const setLogo = mutation({
+  args: { organizationId: v.id("organizations"), logoDataUrl: v.union(v.string(), v.null()) },
+  handler: async (ctx, args) => {
+    const scope = await requireOrgPermission(ctx, "members:manage", args.organizationId)
+    const logo = args.logoDataUrl
+    // Client converts to a small raster PNG or WebP. SVG, remote URLs and arbitrary HTML are not accepted.
+    if (
+      logo !== null &&
+      (logo.length > 48000 || !/^data:image\/(png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo))
+    ) {
+      throw new Error("Logo inválido ou muito grande.")
+    }
+    await ctx.db.patch(scope.organizationId, {
+      logoDataUrl: logo ?? undefined,
+      updatedAt: Date.now(),
+    })
   },
 })

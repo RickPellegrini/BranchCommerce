@@ -2,13 +2,12 @@
 import { useUser } from "@clerk/nextjs"
 import { useConvex, useMutation, useQuery } from "convex/react"
 import Link from "next/link"
-import { FileText, Upload, Folder, ChevronRight, ArrowLeft } from "lucide-react"
+import { FileText, Upload, Folder, ChevronRight, ArrowLeft, FolderPlus } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import {
   ADMIN_DOCUMENT_CATEGORIES,
-  adminDocumentCategoryToSlug,
   ADMIN_DOCUMENT_ACCEPT_ATTR,
   MAX_ADMIN_DOCUMENT_BYTES,
   isAcceptedAdminDocument,
@@ -16,8 +15,9 @@ import {
   formatDocumentFileSize,
   type AdminDocumentCategory,
 } from "@/lib/administrativo/documents"
-import type { AdministrativeDocument } from "@/components/administrativo/types"
+import type { AdministrativeDocument as BaseDocument } from "@/components/administrativo/types"
 import { Button, Input, PageHeader, Section } from "./primitives"
+type AdministrativeDocument = Omit<BaseDocument, "category"> & { category: string }
 export function WorkspaceDocuments({
   organizationId,
   initialCategory,
@@ -32,18 +32,28 @@ export function WorkspaceDocuments({
       api.administrativeDocuments.listDocuments,
       userId ? { userId, organizationId, status: "active" } : "skip",
     ) as AdministrativeDocument[] | undefined
+  const current = useQuery(api.organizations.getCurrent, {})
+  const customFolders =
+    current?.organization._id === organizationId
+      ? (current.organization.customDocumentFolders ?? [])
+      : []
+  const folders = [...ADMIN_DOCUMENT_CATEGORIES, ...customFolders]
+  const createFolder = useMutation(api.administrativeDocuments.createFolder)
+  const [newFolder, setNewFolder] = useState(false)
+  const [folderName, setFolderName] = useState("")
+  const [folderBusy, setFolderBusy] = useState(false)
   const upload = useMutation(api.administrativeDocuments.generateUploadUrl),
     register = useMutation(api.administrativeDocuments.registerDocument),
     update = useMutation(api.administrativeDocuments.updateDocumentMetadata),
     archive = useMutation(api.administrativeDocuments.archiveDocument)
-  const [filter, setFilter] = useState<AdminDocumentCategory | "all">(initialCategory ?? "all"),
+  const [filter, setFilter] = useState<string>(initialCategory ?? "all"),
     [search, setSearch] = useState(""),
     [editing, setEditing] = useState<AdministrativeDocument | null>(null),
     [show, setShow] = useState(false),
     [file, setFile] = useState<File | null>(null),
     [title, setTitle] = useState(""),
     [description, setDescription] = useState(""),
-    [category, setCategory] = useState<AdminDocumentCategory>("Contratos"),
+    [category, setCategory] = useState<string>("Contratos"),
     [tags, setTags] = useState(""),
     [busy, setBusy] = useState(false),
     [feedback, setFeedback] = useState("")
@@ -146,22 +156,76 @@ export function WorkspaceDocuments({
   return (
     <div className="bc-stack">
       <PageHeader
-        title={initialCategory ?? "Administrativo"}
+        title={initialCategory ?? (filter !== "all" ? filter : "Administrativo")}
         description={
           initialCategory
             ? "Documentos desta pasta."
             : "Organize os documentos privados da empresa por pasta."
         }
         action={
-          <Button onClick={() => open()}>
-            <Upload size={16} /> Enviar documento
-          </Button>
+          <div className="bc-row">
+            {!initialCategory && (
+              <Button variant="outline" onClick={() => setNewFolder((v) => !v)}>
+                <FolderPlus size={17} /> Nova pasta
+              </Button>
+            )}
+            <Button onClick={() => open()}>
+              <Upload size={16} /> Enviar documento
+            </Button>
+          </div>
         }
       />
+      {newFolder && (
+        <Section title="Criar pasta">
+          <form
+            className="bc-row"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setFolderBusy(true)
+              setFeedback("")
+              try {
+                const name = await createFolder({ organizationId, name: folderName })
+                setFilter(name)
+                setFolderName("")
+                setNewFolder(false)
+                setFeedback("Pasta criada com sucesso.")
+              } catch (e) {
+                setFeedback(e instanceof Error ? e.message : "Não foi possível criar a pasta.")
+              } finally {
+                setFolderBusy(false)
+              }
+            }}
+          >
+            <Input
+              aria-label="Nome da pasta"
+              value={folderName}
+              onChange={(e) => setFolderName(e.target.value)}
+              required
+              maxLength={60}
+              placeholder="Ex.: Notas fiscais"
+            />
+            <Button disabled={folderBusy || !folderName.trim()}>Criar pasta</Button>
+            <Button variant="outline" type="button" onClick={() => setNewFolder(false)}>
+              Cancelar
+            </Button>
+          </form>
+        </Section>
+      )}
       {initialCategory ? (
         <Link href="/administrativo" className="bc-button bc-button-outline self-start">
           <ArrowLeft size={16} /> Todas as pastas
         </Link>
+      ) : filter !== "all" ? (
+        <Button
+          variant="outline"
+          className="self-start"
+          onClick={() => {
+            setFilter("all")
+            setSearch("")
+          }}
+        >
+          <ArrowLeft size={16} /> Todas as pastas
+        </Button>
       ) : (
         <Section
           title="Pastas de documentos"
@@ -172,15 +236,21 @@ export function WorkspaceDocuments({
           }
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {ADMIN_DOCUMENT_CATEGORIES.map((name) => {
+            {folders.map((name, index) => {
               const files = docs?.filter((d) => d.category === name)
               return (
-                <Link
+                <button
+                  type="button"
                   key={name}
-                  href={`/administrativo/${adminDocumentCategoryToSlug(name)}`}
-                  className="group flex items-center gap-3 rounded-xl border bg-background p-4 transition-colors hover:border-primary hover:bg-muted/50"
+                  onClick={() => {
+                    setFilter(name)
+                    setSearch("")
+                  }}
+                  className="bc-folder-card"
                 >
-                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                  <span
+                    className={`bc-folder-icon tone-${["amber", "green", "purple", "teal", "rose"][index % 5]}`}
+                  >
                     <Folder size={25} />
                   </span>
                   <div className="min-w-0 flex-1">
@@ -192,7 +262,7 @@ export function WorkspaceDocuments({
                     </span>
                   </div>
                   <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
-                </Link>
+                </button>
               )
             })}
           </div>
@@ -208,11 +278,8 @@ export function WorkspaceDocuments({
               </label>
               <label className="bc-field">
                 Categoria
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as AdminDocumentCategory)}
-                >
-                  {ADMIN_DOCUMENT_CATEGORIES.map((c) => (
+                <select value={category} onChange={(e) => setCategory(e.target.value)}>
+                  {folders.map((c) => (
                     <option key={c}>{c}</option>
                   ))}
                 </select>
@@ -250,7 +317,7 @@ export function WorkspaceDocuments({
           </form>
         </Section>
       )}
-      <Section title={initialCategory ? `Arquivos · ${initialCategory}` : "Todos os arquivos"}>
+      <Section title={filter !== "all" ? `Arquivos · ${filter}` : "Todos os arquivos"}>
         <div className="bc-row mb-4">
           <Input
             placeholder="Buscar documentos"
@@ -262,10 +329,10 @@ export function WorkspaceDocuments({
             <select
               aria-label="Categoria"
               value={filter}
-              onChange={(e) => setFilter(e.target.value as AdminDocumentCategory | "all")}
+              onChange={(e) => setFilter(e.target.value)}
             >
               <option value="all">Todas as categorias</option>
-              {ADMIN_DOCUMENT_CATEGORIES.map((c) => (
+              {folders.map((c) => (
                 <option key={c}>{c}</option>
               ))}
             </select>

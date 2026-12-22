@@ -63,6 +63,8 @@ export default defineSchema({
     slug: v.string(),
     status: v.union(v.literal("active"), v.literal("suspended"), v.literal("archived")),
     isPlatform: v.optional(v.boolean()),
+    logoDataUrl: v.optional(v.string()),
+    customDocumentFolders: v.optional(v.array(v.string())),
     createdByUserId: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),

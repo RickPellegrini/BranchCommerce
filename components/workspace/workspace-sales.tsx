@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { ShoppingBag, ArrowUpRight } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
+import { OrderProduct, OrderStatus, useProductImages } from "./product-image"
 import { Section } from "./primitives"
 type Sales = {
   organizationId: string
@@ -14,6 +15,7 @@ type Sales = {
     date_created?: string | null
     total_amount?: number | null
     currency_id?: string | null
+    order_items?: { item: { id?: string | null; title?: string | null } }[] | null
   }[]
 }
 export function WorkspaceSales({
@@ -44,6 +46,10 @@ export function WorkspaceSales({
       })
     return () => controller.abort()
   }, [organizationId])
+  const images = useProductImages(
+    organizationId,
+    data?.results.slice(0, 5).flatMap((row) => row.order_items?.map((x) => x.item.id) ?? []) ?? [],
+  )
   return (
     <Section
       title="Vendas no Mercado Livre"
@@ -86,7 +92,7 @@ export function WorkspaceSales({
               <table className="bc-table">
                 <thead>
                   <tr>
-                    <th>Pedido</th>
+                    <th>Produto</th>
                     <th>Status</th>
                     <th>Total</th>
                   </tr>
@@ -94,8 +100,12 @@ export function WorkspaceSales({
                 <tbody>
                   {data.results.slice(0, 5).map((r) => (
                     <tr key={r.id}>
-                      <td>{r.id}</td>
-                      <td>{r.status ?? "—"}</td>
+                      <td>
+                        <OrderProduct items={r.order_items} images={images} />
+                      </td>
+                      <td>
+                        <OrderStatus status={r.status} />
+                      </td>
                       <td>
                         {r.total_amount != null && r.currency_id
                           ? r.total_amount.toLocaleString("pt-BR", {
