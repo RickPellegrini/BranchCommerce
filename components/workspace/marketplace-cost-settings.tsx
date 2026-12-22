@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Coins } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
+import { ShippingReference } from "./shipping-reference"
 import { Section, Button, Input } from "./primitives"
 export function MarketplaceCostSettings({
   organizationId,
@@ -24,6 +25,7 @@ export function MarketplaceCostSettings({
       icon={<Coins size={17} />}
       description="Configure uma vez. Cada SKU pode ter valores próprios em Anúncios."
     >
+      <ShippingReference />
       {entries === undefined ? (
         <p>Carregando custos…</p>
       ) : (
@@ -108,9 +110,10 @@ export function MarketplaceCostSettings({
             </label>
           </div>
           <p className="bc-subtle">
-            O frete cobrado pelo Mercado Livre é separado do custo pago à sua transportadora Flex.
-            Informe apenas custos adicionais, sem duplicar valores. Impostos calculados pela
-            alíquota configurada, não substituem notas fiscais ou apuração fiscal.
+            Se o custo já era válido em vendas anteriores, informe a data de vigência
+            correspondente. O frete cobrado pelo Mercado Livre é separado do custo pago à sua
+            transportadora Flex. Informe apenas custos adicionais, sem duplicar valores. Impostos
+            calculados pela alíquota configurada, não substituem notas fiscais ou apuração fiscal.
           </p>
           <div>
             <Button disabled={busy} type="submit">
