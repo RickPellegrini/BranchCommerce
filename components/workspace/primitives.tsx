@@ -1,4 +1,5 @@
 "use client"
+import { LocalizedNumberInput } from "@/components/ui/localized-number-input"
 import {
   cloneElement,
   isValidElement,
@@ -33,6 +34,8 @@ export function Button({
   )
 }
 export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  if (props.type === "number")
+    return <LocalizedNumberInput className={`bc-input ${className}`} {...props} />
   return <input className={`bc-input ${className}`} {...props} />
 }
 export function Section({
