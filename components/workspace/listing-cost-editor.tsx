@@ -202,8 +202,9 @@ export function ListingCostEditor({
             </label>
           )}
           <p className="bc-subtle">
-            Novas alterações não modificam os custos de outras empresas. Datas anteriores à vigência
-            não serão recalculadas.
+            Para apurar vendas já realizadas, escolha uma vigência igual ou anterior à data da
+            venda, somente se o custo informado era válido naquela data. Alterações não modificam
+            outras empresas.
           </p>
           {error && (
             <p role="alert" className="bc-alert error">
