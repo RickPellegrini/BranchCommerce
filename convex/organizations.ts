@@ -270,6 +270,16 @@ export const createOwned = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireAuthenticatedUser(ctx)
+    const membership = await ctx.db
+      .query("organizationMembers")
+      .withIndex("by_auth_user_status", (q) =>
+        q.eq("authUserId", user.authUserId).eq("status", "active"),
+      )
+      .first()
+    if (membership)
+      throw new Error(
+        "Você já possui acesso a uma empresa. A criação está disponível apenas no cadastro inicial.",
+      )
     const name = args.name.trim()
     const slug = slugify(args.slug ?? name)
     if (!name || !slug) throw new Error("Organizacao invalida.")

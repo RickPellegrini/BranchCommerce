@@ -2,7 +2,7 @@
 import { useMutation, useQuery } from "convex/react"
 import { useUser } from "@clerk/nextjs"
 import { UserPlus, Users } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { Fragment, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, Section, PageHeader } from "./primitives"
@@ -33,13 +33,11 @@ export function WorkspaceSettings({
     api.organizations.listInvitations,
     managers ? { organizationId } : "skip",
   )
-  const create = useMutation(api.organizations.createOwned),
-    invite = useMutation(api.organizations.inviteMember),
+  const invite = useMutation(api.organizations.inviteMember),
     update = useMutation(api.organizations.updateMemberRole),
     disable = useMutation(api.organizations.disableMember),
     cancel = useMutation(api.organizations.cancelInvitation)
-  const [name, setName] = useState(""),
-    [email, setEmail] = useState(""),
+  const [email, setEmail] = useState(""),
     [nextRole, setNextRole] = useState<Role>("viewer"),
     [feedback, setFeedback] = useState(""),
     [busy, setBusy] = useState(false)
@@ -55,45 +53,36 @@ export function WorkspaceSettings({
       setBusy(false)
     }
   }
-  async function createCompany(e: FormEvent) {
-    e.preventDefault()
-    await run(async () => {
-      await create({ name: name.trim() })
-      window.location.reload()
-    }, "Empresa criada.")
+  // Keep separate identities visible to managers without showing duplicate email rows.
+  const grouped = new Map<string, NonNullable<typeof members>>()
+  for (const member of members ?? []) {
+    const key = member.normalizedEmail || member.email?.trim().toLowerCase() || member._id
+    grouped.set(key, [...(grouped.get(key) ?? []), member])
   }
+  const groups = [...grouped.values()].map((group) =>
+    group.sort(
+      (a, b) =>
+        Number(b._id === current?.membership._id) - Number(a._id === current?.membership._id) ||
+        Number(b.status === "active") - Number(a.status === "active") ||
+        b.updatedAt - a.updatedAt,
+    ),
+  )
+  const [openGroup, setOpenGroup] = useState<string | null>(null)
   return (
     <div className="bc-stack">
       <PageHeader
         title="Configurações"
         description="Gerencie a empresa, suas integrações e o acesso da equipe."
       />
-      <div className="bc-grid bc-grid-two">
-        <Section title="Empresa ativa">
-          <CompanyLogoSettings
-            organizationId={organizationId}
-            name={current?.organization.name ?? ""}
-            logo={current?.organization.logoDataUrl}
-            managers={managers}
-          />
-          <p className="bc-subtle">{roles[role]}</p>
-        </Section>
-        <Section title="Nova empresa">
-          <form className="bc-row" onSubmit={createCompany}>
-            <Input
-              aria-label="Nome da empresa"
-              required
-              maxLength={120}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Nome da empresa"
-            />
-            <Button disabled={busy || !name.trim()} type="submit">
-              Criar empresa
-            </Button>
-          </form>
-        </Section>
-      </div>
+      <Section title="Empresa ativa">
+        <CompanyLogoSettings
+          organizationId={organizationId}
+          name={current?.organization.name ?? ""}
+          logo={current?.organization.logoDataUrl}
+          managers={managers}
+        />
+        <p className="bc-subtle">{roles[role]}</p>
+      </Section>
       <IntegrationCard key={organizationId} organizationId={organizationId} managers={managers} />
       {managers && (
         <>
@@ -154,67 +143,127 @@ export function WorkspaceSettings({
                   </tr>
                 </thead>
                 <tbody>
-                  {members?.map((m) => {
-                    const own = m.clerkUserId === user?.id
+                  {groups.map((group) => {
+                    const m = group[0]
+                    const own = m._id === current?.membership._id
                     const manageable =
                       !own && (role === "owner" || !["owner", "admin"].includes(m.role))
                     return (
-                      <tr key={m._id}>
-                        <td>
-                          {m.email ??
-                            (own
-                              ? user?.primaryEmailAddress?.emailAddress
-                              : "E-mail não disponível") ??
-                            "Sua conta"}
-                          {own && <small className="bc-subtle"> · você</small>}
-                        </td>
-                        <td>
-                          <select
-                            aria-label="Permissão do membro"
-                            disabled={!manageable || busy}
-                            value={m.role}
-                            onChange={(e) =>
-                              void run(
-                                () => update({ memberId: m._id, role: e.target.value as Role }),
-                                "Permissão atualizada.",
-                              )
-                            }
-                          >
-                            {(Object.keys(roles) as Role[])
-                              .filter(
-                                (r) =>
-                                  r === m.role ||
-                                  (r !== "stock" &&
-                                    (role === "owner" || !["admin", "owner"].includes(r))),
-                              )
-                              .map((r) => (
-                                <option key={r} value={r}>
-                                  {roles[r]}
-                                </option>
-                              ))}
-                          </select>
-                        </td>
-                        <td>
-                          <span className={`bc-tag ${m.status === "active" ? "good" : ""}`}>
-                            {m.status === "active" ? "Ativo" : "Desativado"}
-                          </span>
-                        </td>
-                        <td>
-                          {manageable && m.status === "active" && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => {
-                                if (window.confirm("Desativar o acesso deste membro?"))
-                                  void run(() => disable({ memberId: m._id }), "Acesso desativado.")
-                              }}
+                      <Fragment key={m._id}>
+                        <tr>
+                          <td>
+                            {m.email ??
+                              (own
+                                ? user?.primaryEmailAddress?.emailAddress
+                                : "E-mail não disponível") ??
+                              "Sua conta"}
+                            {own && <small className="bc-subtle"> · você</small>}
+                            {group.length > 1 && (
+                              <div>
+                                <button
+                                  className="text-xs text-primary underline mt-1"
+                                  onClick={() => setOpenGroup(openGroup === m._id ? null : m._id)}
+                                >
+                                  {group.length} vínculos · gerenciar
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <select
+                              aria-label="Permissão do membro"
+                              disabled={!manageable || busy}
+                              value={m.role}
+                              onChange={(e) =>
+                                void run(
+                                  () => update({ memberId: m._id, role: e.target.value as Role }),
+                                  "Permissão atualizada.",
+                                )
+                              }
                             >
-                              Desativar
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
+                              {(Object.keys(roles) as Role[])
+                                .filter(
+                                  (r) =>
+                                    r === m.role ||
+                                    (r !== "stock" &&
+                                      (role === "owner" || !["admin", "owner"].includes(r))),
+                                )
+                                .map((r) => (
+                                  <option key={r} value={r}>
+                                    {roles[r]}
+                                  </option>
+                                ))}
+                            </select>
+                          </td>
+                          <td>
+                            <span className={`bc-tag ${m.status === "active" ? "good" : ""}`}>
+                              {m.status === "active" ? "Ativo" : "Desativado"}
+                            </span>
+                          </td>
+                          <td>
+                            {manageable && m.status === "active" && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (window.confirm("Desativar o acesso deste membro?"))
+                                    void run(
+                                      () => disable({ memberId: m._id }),
+                                      "Acesso desativado.",
+                                    )
+                                }}
+                              >
+                                Desativar
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                        {openGroup === m._id &&
+                          group.slice(1).map((other) => (
+                            <tr key={other._id}>
+                              <td>
+                                <strong>Outro vínculo</strong>
+                                <p className="bc-subtle">
+                                  Criado em {new Date(other.createdAt).toLocaleDateString("pt-BR")}
+                                </p>
+                              </td>
+                              <td>{roles[other.role]}</td>
+                              <td>
+                                <span
+                                  className={`bc-tag ${other.status === "active" ? "warn" : ""}`}
+                                >
+                                  {other.status === "active" ? "Ativo" : "Desativado"}
+                                </span>
+                              </td>
+                              <td>
+                                {other.status === "active" &&
+                                  other._id !== current?.membership._id &&
+                                  (role === "owner" ||
+                                    !["owner", "admin"].includes(other.role)) && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        if (
+                                          window.confirm(
+                                            "Desativar este outro vínculo? A sua sessão atual não será alterada.",
+                                          )
+                                        )
+                                          void run(
+                                            () => disable({ memberId: other._id }),
+                                            "Vínculo desativado.",
+                                          )
+                                      }}
+                                    >
+                                      Desativar vínculo
+                                    </Button>
+                                  )}
+                              </td>
+                            </tr>
+                          ))}
+                      </Fragment>
                     )
                   })}
                 </tbody>
@@ -305,19 +354,21 @@ export function Onboarding() {
           title="Crie seu espaço de trabalho"
           description="Configure a empresa para acessar os seus dados e conectar o Mercado Livre."
         />
-        <form className="bc-stack" onSubmit={submit}>
-          <label className="bc-field">
-            Nome da empresa
-            <Input
-              required
-              maxLength={120}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Sua empresa"
-            />
-          </label>
-          <Button disabled={busy || !name.trim()}>{busy ? "Criando…" : "Criar empresa"}</Button>
-        </form>
+        {list?.length === 0 && (
+          <form className="bc-stack" onSubmit={submit}>
+            <label className="bc-field">
+              Nome da empresa
+              <Input
+                required
+                maxLength={120}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Sua empresa"
+              />
+            </label>
+            <Button disabled={busy || !name.trim()}>{busy ? "Criando…" : "Criar empresa"}</Button>
+          </form>
+        )}
         {list?.map((row) => (
           <Button
             key={row.organization._id}

@@ -24,6 +24,11 @@ async function fixture() {
 afterEach(() => vi.unstubAllEnvs())
 
 describe("SaaS tenant isolation", () => {
+  it("only creates an owned company during onboarding", async () => {
+    const { a } = await fixture()
+    await expect(a.mutation(api.organizations.createOwned, { name: "Extra" })).rejects.toThrow()
+    expect(await a.query(api.organizations.listMine, {})).toHaveLength(1)
+  })
   it("isolates finance, documents, memberships, and active company", async () => {
     const { a, b, orgA, orgB } = await fixture()
     const cat = await a.mutation(api.finance.addCategory, {

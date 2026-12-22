@@ -21,7 +21,7 @@ export function Button({
   children,
   ...props
 }: ButtonProps) {
-  const classes = `bc-button bc-button-${variant} bc-button-${size} ${className}`
+  const classes = `bc-button bc-button-${variant} bc-button-size-${size} ${className}`
   if (asChild && isValidElement(children)) {
     const child = children as ReactElement<{ className?: string }>
     return cloneElement(child, { className: `${classes} ${child.props.className ?? ""}` })

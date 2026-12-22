@@ -1,5 +1,9 @@
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== "BRANCH_V2_QUOTE") return false
+  if (
+    sender.id !== chrome.runtime.id ||
+    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message?.type)
+  )
+    return false
   let url
   try {
     url = new URL(sender.url)
@@ -19,7 +23,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           "Deixe uma única aba do BranchCommerce aberta, com a empresa correta selecionada.",
         )
       const result = await chrome.tabs.sendMessage(tabs[0].id, {
-        type: "BRANCH_V2_QUOTE",
+        type: message.type,
         params: message.params,
       })
       respond(result ?? { ok: false, error: "Atualize a aba do BranchCommerce." })

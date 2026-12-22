@@ -70,11 +70,22 @@ export function Workspace({ module, administrativeCategory }: Props) {
   else if (module === "home")
     content = (
       <div className="bc-stack">
-        <div className="bc-page-heading">
+        <div className="bc-welcome">
           <div>
+            <span className="bc-welcome-date">
+              {new Intl.DateTimeFormat("pt-BR", {
+                dateStyle: "full",
+                timeZone: "America/Sao_Paulo",
+              }).format(new Date())}
+            </span>
             <h1>Olá, {current.organization.name}</h1>
-            <p>Acompanhe a operação da empresa.</p>
+            <p>Veja como sua operação está se saindo.</p>
           </div>
+          <CompanyAvatar
+            name={current.organization.name}
+            logo={current.organization.logoDataUrl}
+            large
+          />
         </div>
         {canFinance && (
           <WorkspaceFinance key={organizationId} organizationId={organizationId} home />

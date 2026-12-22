@@ -1,6 +1,10 @@
 // Runs only on the trusted BranchCommerce origin. Never forwards a session token.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== "BRANCH_V2_QUOTE") return false
+  if (
+    sender.id !== chrome.runtime.id ||
+    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message?.type)
+  )
+    return false
   ;(async () => {
     try {
       const contextResponse = await fetch("/api/workspace/context", {
@@ -10,24 +14,36 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const context = await contextResponse.json()
       if (!contextResponse.ok || !context.ok)
         throw new Error("Entre no BranchCommerce e selecione a empresa.")
-      const allowed = [
-        "price",
-        "category_id",
-        "listing_type_id",
-        "logistic_type",
-        "shipping_mode",
-        "billable_weight",
-      ]
+      const item = message.type === "BRANCH_ITEM"
+      const allowed = item
+        ? ["id", "catalog"]
+        : [
+            "price",
+            "category_id",
+            "listing_type_id",
+            "logistic_type",
+            "shipping_mode",
+            "billable_weight",
+            "dimensions",
+            "condition",
+            "free_shipping",
+          ]
       const params = new URLSearchParams({ organizationId: context.data.organizationId })
-      for (const key of allowed) params.set(key, String(message.params?.[key] ?? ""))
-      const response = await fetch("/api/ml/quote?" + params, {
-        credentials: "same-origin",
-        cache: "no-store",
-      })
+      for (const key of allowed) {
+        const value = message.params?.[key]
+        if (value !== undefined && value !== "") params.set(key, String(value))
+      }
+      const response = await fetch(
+        (item ? "/api/ml/calculator-item?" : "/api/ml/quote?") + params,
+        {
+          credentials: "same-origin",
+          cache: "no-store",
+        },
+      )
       const result = await response.json()
       if (!response.ok || !result.ok || result.data.organizationId !== context.data.organizationId)
         throw new Error(result.error || "Tarifa indisponível.")
-      respond({ ok: true, fee: result.data.saleFee, company: context.data.name })
+      respond({ ok: true, ...result.data, fee: result.data.saleFee, company: context.data.name })
     } catch (error) {
       respond({
         ok: false,

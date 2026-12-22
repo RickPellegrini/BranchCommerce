@@ -12,9 +12,10 @@ import {
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
+import { RevenueTrend } from "./revenue-trend"
 import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
-import { Button, Input, Section } from "./primitives"
+import { Button, Input } from "./primitives"
 import { money } from "./workspace-finance"
 
 export function WorkspaceRevenue({
@@ -32,6 +33,7 @@ export function WorkspaceRevenue({
   const [filter, setFilter] = useState("")
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [view, setView] = useState<"sales" | "ranking">("sales")
   const [rankingMode, setRankingMode] = useState<"units" | "abc">("units")
   useEffect(() => {
     const controller = new AbortController()
@@ -69,7 +71,6 @@ export function WorkspaceRevenue({
       ?.slice(0, home ? 1 : 10)
       .map((r) => r.id) ?? []),
   ])
-  const max = Math.max(0, ...(summary?.days.map((d) => d.amount) ?? []))
   const stats = [
     {
       title: "Faturamento bruto",
@@ -97,11 +98,8 @@ export function WorkspaceRevenue({
     },
   ]
   return (
-    <Section
-      title="Receita de vendas · Mercado Livre"
-      description="Pedidos com status pago, por data de criação no período. Antes de tarifas, fretes e impostos."
-    >
-      <div className="bc-row bc-between mb-4">
+    <div className="bc-stack">
+      <div className="bc-row bc-between">
         <p className="bc-subtle">
           {summary
             ? `API Mercado Livre · atualizado ${new Date(summary.fetchedAt).toLocaleString("pt-BR")}`
@@ -132,11 +130,11 @@ export function WorkspaceRevenue({
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>
       ) : (
         <div className="space-y-5">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="bc-revenue-kpis">
             {stats.map((stat, index) => (
               <div
                 key={stat.title}
-                className={`bc-kpi tone-${["green", "teal", "purple", "amber"][index]}`}
+                className={`bc-kpi bc-overview-kpi tone-${["green", "teal", "purple", "amber"][index]}`}
               >
                 <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
                   {stat.title}
@@ -147,18 +145,16 @@ export function WorkspaceRevenue({
                 <strong className="mt-3 block tabular-nums">{stat.value}</strong>
               </div>
             ))}
-          </div>
-          {!home && (
-            <div className="bc-row bc-between rounded-xl border bg-background p-4">
-              <div>
-                <strong>Tarifas de venda dos itens</strong>
-                <p className="bc-subtle">
-                  Comissão unitária × quantidade, informada pelo Mercado Livre.
-                </p>
+            <div className="bc-kpi bc-overview-kpi tone-rose">
+              <div className="bc-row bc-between text-sm text-muted-foreground">
+                Tarifas de venda
+                <span className="bc-kpi-icon">
+                  <Receipt size={18} />
+                </span>
               </div>
-              <strong className="text-lg tabular-nums">{money(summary.fees)}</strong>
+              <strong className="mt-3 block tabular-nums">{money(summary.fees)}</strong>
             </div>
-          )}
+          </div>
           {(!summary.complete || !summary.monetaryComplete) && (
             <p className="bc-alert" role="status">
               A API retornou dados incompletos ou excedeu o limite de consulta. Os totais
@@ -171,49 +167,71 @@ export function WorkspaceRevenue({
               conectada.
             </p>
           )}
-          {summary.days.length > 0 && (
-            <div className="rounded-xl border bg-background p-4">
-              <h3 className="font-semibold">Faturamento por dia</h3>
-              <div
-                className="mt-5 flex h-36 items-end gap-1"
-                role="img"
-                aria-label="Gráfico de faturamento diário; valores disponíveis na lista abaixo"
-              >
-                {summary.days.map((d) => (
-                  <div
-                    key={d.date}
-                    className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
-                    title={`${d.date}: ${money(d.amount)} · ${d.orders} pedidos`}
-                  >
+          <div className="bc-overview-grid">
+            {summary.days.length > 0 ? (
+              <RevenueTrend days={summary.days} />
+            ) : (
+              <div className="bc-panel bc-empty">Evolução indisponível para este período.</div>
+            )}
+            <section className="bc-panel bc-cost-card">
+              <div className="bc-panel-title">
+                <h2>Custos e resultado</h2>
+                <p>Dados disponíveis das vendas no período</p>
+              </div>
+              <div className="bc-cost-list">
+                <div>
+                  <div className="bc-row bc-between">
+                    <strong>Tarifas Mercado Livre</strong>
+                    <strong>{money(summary.fees)}</strong>
+                  </div>
+                  <div className="bc-cost-track">
                     <div
-                      className="w-full rounded-t bg-emerald-600"
-                      style={{ height: max ? `${(d.amount / max) * 88}%` : 0 }}
+                      style={{
+                        width: `${summary.fees != null && summary.gross ? Math.min(100, (summary.fees / summary.gross) * 100) : 0}%`,
+                      }}
                     />
-                    <span className="text-[10px] text-muted-foreground">
-                      {Number(d.date.slice(-2)) % 5 === 0 || d.date.endsWith("-01")
-                        ? d.date.slice(-2)
-                        : " "}
-                    </span>
+                  </div>
+                  {summary.fees != null && summary.gross ? (
+                    <p className="bc-subtle">
+                      {((summary.fees / summary.gross) * 100).toFixed(1)}% da receita de pedidos
+                      pagos
+                    </p>
+                  ) : null}
+                </div>
+                {["Mercadorias", "Frete", "Impostos"].map((label) => (
+                  <div className="bc-row bc-between bc-cost-missing" key={label}>
+                    <span>{label}</span>
+                    <span className="bc-subtle">Não conciliado</span>
                   </div>
                 ))}
-              </div>
-              <details className="mt-2 text-sm">
-                <summary className="cursor-pointer text-muted-foreground">
-                  Ver valores diários
-                </summary>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {summary.days.map((d) => (
-                    <div className="flex justify-between gap-2 border-b py-1" key={d.date}>
-                      <span>{d.date.split("-").reverse().join("/")}</span>
-                      <span>{money(d.amount)}</span>
-                    </div>
-                  ))}
+                <div className="bc-cost-result">
+                  <span>Lucro líquido</span>
+                  <strong>Indisponível</strong>
+                  <p className="bc-subtle">Requer custos e recebimentos conciliados.</p>
                 </div>
-              </details>
+              </div>
+            </section>
+          </div>
+          {!home && (
+            <div className="bc-tabs">
+              <button
+                type="button"
+                aria-pressed={view === "sales"}
+                onClick={() => setView("sales")}
+              >
+                <ShoppingBag size={17} /> Vendas detalhadas
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "ranking"}
+                onClick={() => setView("ranking")}
+              >
+                <TrendingUp size={17} /> Ranking e Curva ABC
+              </button>
             </div>
           )}
-          {summary.ranking.length > 0 && (
-            <div className="rounded-xl border bg-background p-4">
+          {(home || view === "ranking") && (
+            <div className="bc-panel">
               <div className="bc-row bc-between">
                 <h3 className="font-semibold">
                   {home ? "Produto destaque" : "Ranking de produtos"}
@@ -286,6 +304,9 @@ export function WorkspaceRevenue({
                 </div>
               ) : (
                 <div className="mt-3 space-y-3">
+                  {summary.ranking.length === 0 && (
+                    <p className="bc-subtle">Nenhum produto vendido no período.</p>
+                  )}
                   {summary.ranking.slice(0, home ? 1 : 10).map((r) => (
                     <div
                       key={r.id}
@@ -299,8 +320,8 @@ export function WorkspaceRevenue({
               )}
             </div>
           )}
-          {!home && summary.recent.length > 0 && (
-            <div className="bc-table-wrap">
+          {!home && view === "sales" && (
+            <div className="bc-panel bc-table-wrap">
               <h3 className="mb-3 font-semibold">Vendas pagas do período</h3>
               <div className="bc-row mb-3">
                 <Input
@@ -325,6 +346,13 @@ export function WorkspaceRevenue({
                   </tr>
                 </thead>
                 <tbody>
+                  {sales.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-center">
+                        Nenhuma venda encontrada.
+                      </td>
+                    </tr>
+                  )}
                   {sales.slice(page * 20, page * 20 + 20).map((r) => (
                     <Fragment key={r.id}>
                       <tr>
@@ -440,6 +468,6 @@ export function WorkspaceRevenue({
           </Link>
         </div>
       )}
-    </Section>
+    </div>
   )
 }

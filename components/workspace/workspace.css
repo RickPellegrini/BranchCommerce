@@ -1,13 +1,13 @@
 .bc-app,
 .bc-onboarding,
 .bc-auth {
-  --bc-bg: #f3f6ef;
+  --bc-bg: #f6f7f5;
   --bc-panel: #fff;
-  --bc-text: #252e24;
-  --bc-muted: #687469;
-  --bc-line: #dce5d7;
-  --bc-accent: #42751c;
-  --bc-soft: #e8f2db;
+  --bc-text: #242d29;
+  --bc-muted: #58665f;
+  --bc-line: #dfe4df;
+  --bc-accent: #3c6e30;
+  --bc-soft: #eaf1e6;
   --bc-danger: #b52e42;
   --background: var(--bc-bg);
   --foreground: var(--bc-text);
@@ -215,7 +215,7 @@
 .bc-button-destructive {
   background: var(--bc-danger);
 }
-.bc-button-sm {
+.bc-button-size-sm {
   min-height: 32px;
   padding: 5px 10px;
   font-size: 12px;
@@ -453,11 +453,11 @@
   border-color: var(--bc-accent);
 }
 .bc-sidebar {
-  background: linear-gradient(165deg, #233e2b 0%, #15271e 78%);
+  background: #23372c;
 }
 .bc-nav a[aria-current="page"] {
   font-weight: 750;
-  box-shadow: 0 4px 14px #0d201b30;
+  box-shadow: none;
 }
 .bc-header {
   height: 72px;
@@ -466,8 +466,8 @@
   max-width: 1600px;
 }
 .bc-panel {
-  border-radius: 16px;
-  box-shadow: 0 3px 13px #183c2310;
+  border-radius: 11px;
+  box-shadow: 0 1px 3px #183c2308;
 }
 .bc-company-avatar {
   display: grid;
@@ -641,4 +641,192 @@
   .bc-folder-card {
     padding: 12px;
   }
+}
+
+/* Compact analytical workspace; panels are peers instead of nested dashboards. */
+.bc-revenue-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.bc-overview-kpi {
+  min-height: 113px;
+  padding: 15px;
+  border-top-width: 1px;
+  border-left: 3px solid var(--tone);
+}
+.bc-overview-kpi strong {
+  font-size: clamp(17px, 1.65vw, 25px);
+  color: var(--bc-text);
+  overflow-wrap: anywhere;
+}
+.bc-overview-kpi .bc-kpi-icon {
+  width: 30px;
+  height: 30px;
+}
+.bc-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+.bc-trend-card,
+.bc-cost-card {
+  min-height: 345px;
+}
+.bc-trend-canvas {
+  display: block;
+  width: 100%;
+  height: 220px;
+  max-width: 100%;
+}
+.bc-chart-legend {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  color: var(--bc-muted);
+  font-size: 12px;
+  margin-top: 12px;
+}
+.bc-chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bc-chart-legend i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.bc-chart-tooltip {
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--bc-muted);
+  text-align: center;
+  padding: 4px 0;
+}
+.bc-cost-list {
+  display: grid;
+  gap: 15px;
+}
+.bc-cost-track {
+  height: 9px;
+  border-radius: 8px;
+  background: var(--bc-soft);
+  overflow: hidden;
+  margin-top: 10px;
+}
+.bc-cost-track div {
+  height: 100%;
+  background: #c38f30;
+  border-radius: 8px;
+}
+.bc-cost-missing {
+  border-bottom: 1px solid var(--bc-line);
+  padding-bottom: 11px;
+}
+.bc-cost-missing .bc-subtle {
+  margin: 0;
+  font-size: 12px;
+}
+.bc-cost-result {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bc-soft);
+  display: grid;
+  gap: 4px;
+}
+.bc-cost-result strong {
+  font-size: 19px;
+  color: var(--bc-accent);
+}
+.bc-tabs {
+  display: flex;
+  gap: 5px;
+  border-bottom: 1px solid var(--bc-line);
+  overflow-x: auto;
+}
+.bc-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 17px;
+  color: var(--bc-muted);
+  font-weight: 600;
+  border-bottom: 3px solid transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bc-tabs button[aria-pressed="true"] {
+  border-color: var(--bc-accent);
+  color: var(--bc-accent);
+}
+.bc-welcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  border-radius: 16px;
+  padding: 24px 28px;
+  background: #294b34;
+  color: #fff;
+}
+.bc-welcome h1 {
+  margin: 6px 0;
+  font-size: clamp(24px, 3vw, 32px);
+}
+.bc-welcome p,
+.bc-welcome-date {
+  color: #dcefd1;
+}
+.bc-welcome-date {
+  font-size: 12px;
+  text-transform: capitalize;
+}
+.bc-app .bc-button-outline {
+  color: var(--bc-text);
+  background: var(--bc-panel);
+}
+.bc-app .bc-button-ghost {
+  color: var(--bc-text);
+}
+@media (max-width: 1150px) {
+  .bc-revenue-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .bc-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 600px) {
+  .bc-revenue-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bc-welcome {
+    padding: 18px;
+  }
+  .bc-overview-kpi {
+    padding: 12px;
+  }
+  .bc-trend-canvas {
+    height: 200px;
+  }
+}
+
+/* Shared controls remain readable in both themes. */
+.dark .bc-button-destructive {
+  color: #38121a;
+}
+.dark .bc-button-default {
+  color: #162512;
+}
+.bc-table th {
+  background: var(--bc-bg);
+}
+.bc-table tbody tr:hover {
+  background: color-mix(in srgb, var(--bc-soft) 60%, var(--bc-panel));
+}
+.bc-overview-kpi {
+  border-left-width: 2px;
 }
