@@ -167,6 +167,7 @@ export function WorkspaceRevenue({
     },
   ]
   const known = breakdown.reduce((n, d) => n + (d.value ?? 0), 0)
+  const missingCosts = breakdown.filter((d) => d.value == null)
   const total = breakdown.every((d) => d.value != null) ? known : null
   const profit = total != null && financial?.gross != null ? financial.gross - total : null
   const margin = profit != null && financial?.gross ? (profit / financial.gross) * 100 : null
@@ -216,7 +217,11 @@ export function WorkspaceRevenue({
       value: margin == null ? "Indisponível" : margin.toFixed(1) + "%",
       icon: TrendingUp,
     },
-    { title: "Custos totais", value: money(total), icon: Receipt },
+    {
+      title: total == null ? "Custos conhecidos (parcial)" : "Custos totais",
+      value: breakdown.some((d) => d.value != null) ? money(total ?? known) : "Indisponível",
+      icon: Receipt,
+    },
     {
       title: "Pedidos completos",
       value: financial?.completed?.toLocaleString("pt-BR") ?? "Indisponível",
@@ -401,14 +406,25 @@ export function WorkspaceRevenue({
         </Button>
       </div>
       {!home && (
-        <div className="bc-panel bc-row bc-between">
-          <div>
+        <div className="bc-panel flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
             <strong>Custos dos produtos</strong>
             <p className="bc-subtle">
               {summary?.productCosts
                 ? `${summary.productCosts.covered} de ${summary.productCosts.delivered} pedidos entregues com custo cadastrado.`
                 : "Cadastre o custo unitário dos produtos para calcular seu resultado."}
             </p>
+            {summary && missingCosts.length > 0 && (
+              <div className="mt-3 space-y-1 text-sm">
+                <strong>Apuração pendente: {missingCosts.map((d) => d.label).join(", ")}.</strong>
+                <p className="bc-subtle">
+                  Cadastre custos com vigência desde a data real da venda. Registre despesas
+                  adicionais abaixo (zero somente se não houve despesa) e configure embalagens,
+                  impostos e logística em Configurações. Tarifas e frete dependem da confirmação do
+                  Mercado Livre.
+                </p>
+              </div>
+            )}
           </div>
           <Link className="bc-button bc-button-default" href="/mercado-livre?tab=listings">
             Configurar custos em Anúncios <ChevronRight size={15} />
