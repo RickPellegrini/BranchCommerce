@@ -1,11 +1,13 @@
+import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
+import { load } from "cheerio"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import manifest from "@/extensions/branch-hunter/manifest.json"
 
 const origin = "https://branchcommercehub.com"
 const sender = { id: "hunter", url: "https://www.mercadolivre.com.br/p/MLB123", frameId: 0 }
 const company = { organizationId: "org-A" }
-const item = { type: "BRANCH_ITEM", params: { id: "MLB123", catalog: true } }
+const item = { type: "BRANCH_ITEM", params: { item_id: "MLB456", title: "Ferro Arno" } }
 const quote = {
   type: "BRANCH_V2_QUOTE",
   params: { ...company, item_id: "MLB456", price: "410", listing_type_id: "gold_special" },
@@ -62,7 +64,21 @@ describe("Conexão da calculadora com a aba da empresa", () => {
       world: "ISOLATED",
     })
     expect(fetchApp.mock.calls[1][0]).toBe(
-      "/api/ml/calculator-item?organizationId=org-A&id=MLB123&catalog=true",
+      "/api/ml/calculator-item?organizationId=org-A&item_id=MLB456&title=Ferro+Arno",
+    )
+  })
+
+  it("envia só o título se a página não identificar a oferta", async () => {
+    fetchApp
+      .mockResolvedValueOnce(ok(company))
+      .mockResolvedValueOnce(
+        ok({ ...company, itemId: null, category: "MLB789", categorySource: "suggestion" }),
+      )
+    await expect(
+      request({ type: item.type, params: { title: "Ferro Arno", id: "MLB123", catalog: "true" } }),
+    ).resolves.toMatchObject({ ok: true, itemId: null, categorySource: "suggestion" })
+    expect(fetchApp.mock.calls[1][0]).toBe(
+      "/api/ml/calculator-item?organizationId=org-A&title=Ferro+Arno",
     )
   })
 
@@ -160,5 +176,51 @@ describe("Conexão da calculadora com a aba da empresa", () => {
       ok: false,
       error: expect.stringContaining("Confira se a aba"),
     })
+  })
+})
+
+describe("Leitura da oferta aberta na calculadora", () => {
+  const source = readFileSync("extensions/branch-hunter/src/ml-page-utils.js", "utf8")
+  const path = "/ferro-arno/p/MLB68773047"
+  const title = "Ferro Arno"
+  function page(link: string) {
+    const $ = load(
+      '<h1 class="ui-pdp-title">Ferro Arno</h1><aside><a href="/MLB-9999999999-outro">Outro vendedor</a></aside>',
+    )
+    const querySelectorAll = (selector: string) =>
+      $(selector)
+        .toArray()
+        .map((el) => ({
+          value: $(el).val(),
+          textContent: $(el).text(),
+          content: $(el).attr("content"),
+        }))
+    const readOffer = runInNewContext(source + "\nBranchHunterPageUtils.readOffer", {
+      URL,
+      URLSearchParams,
+      location: { href: "https://www.mercadolivre.com.br" + link },
+      document: { querySelectorAll, querySelector: (s: string) => querySelectorAll(s)[0] },
+    })
+    return { $, readOffer }
+  }
+
+  it.each([
+    ["/MLB-1234567890-ferro-arno", "MLB1234567890"],
+    [path + "?pdp_filters=item_id%3AMLB1234567890", "MLB1234567890"],
+    [path + "#origin=share&wid=MLB1234567890", "MLB1234567890"],
+    [path + "?wid=MLB68773047", undefined],
+    [path + "?wid=MLB1234567890&item_id=MLB5555555555", undefined],
+  ])("distingue oferta de produto em %s", (link, item_id) => {
+    expect(page(link).readOffer()).toEqual({ item_id, category_id: undefined, title })
+  })
+
+  it("relê a oferta quando o anúncio aparece depois do título e ignora recomendações", () => {
+    const { $, readOffer } = page(path)
+    expect(readOffer().item_id).toBeUndefined()
+    $("body").append('<div class="ui-pdp-actions__item">Anúncio #1234567890</div>')
+    expect(readOffer().item_id).toBe("MLB1234567890")
+    $("head").append('<meta name="category_id" content="MLB789">')
+    $("body").append('<form action="/checkout"><input name="item_id" value="MLB456"></form>')
+    expect(readOffer()).toEqual({ item_id: "MLB456", category_id: "MLB789", title })
   })
 })

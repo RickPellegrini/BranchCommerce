@@ -1,4 +1,4 @@
-# Branch Hunter 0.4.3
+# Branch Hunter 0.4.4
 
 Baixe e extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Se já usa a extensão, substitua os arquivos na pasta instalada e clique em **Recarregar**. Recarregue o anúncio. A extensão consulta a aba da BranchCommerce mesmo que ela já estivesse aberta antes da atualização.
 
@@ -10,4 +10,4 @@ Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extens
 - Selecione **Frete grátis** para usar a cotação de frete do vendedor ou **Frete personalizado** para informar o custo final. O cálculo considera apenas o valor da opção selecionada.
 - **Margem** usa o preço de venda como base. **ROI** usa o custo do produto e fica em branco quando esse custo é zero.
 
-Confira o preço na tela, especialmente em anúncios com desconto condicionado ao pagamento. A cotação usa o anúncio ou suas dimensões. Se faltarem dados, a tarifa pode aparecer como referência. O traço indica dado indisponível. A simulação não altera anúncios nem registros financeiros.
+Confira o preço na tela, especialmente em anúncios com desconto condicionado ao pagamento. A cotação usa a oferta aberta. Se os dados da oferta não estiverem disponíveis, a calculadora tenta obter as tarifas por categoria e preço. Quando a categoria é sugerida pelo Mercado Livre a partir do título, o valor aparece como referência. Se faltar o frete, selecione **Frete personalizado** e informe o custo final para calcular o payout e o lucro. O traço indica dado indisponível. A simulação não altera anúncios nem registros financeiros.

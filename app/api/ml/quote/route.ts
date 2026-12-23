@@ -48,14 +48,18 @@ const feeSchema = z.object({
 
 export async function GET(request: Request) {
   const parsed = quoteInput.safeParse(Object.fromEntries(new URL(request.url).searchParams))
-  if (
-    !parsed.success ||
-    (!parsed.data.item_id && !(parsed.data.shipping_mode && parsed.data.logistic_type))
-  )
-    return jsonError(
-      "Informe preço, categoria, tipo do anúncio, logística, modalidade e peso faturável.",
-      400,
-    )
+  if (!parsed.success) return jsonError("Confira o preço e os dados do anúncio.", 400)
+  const input = parsed.data
+  // With no shipping context, listing_prices can quote the fee independently.
+  // Keep validation for callers that submit a manual shipping simulation.
+  const feeOnly =
+    !input.item_id &&
+    !input.dimensions &&
+    !input.billable_weight &&
+    !input.shipping_mode &&
+    !input.logistic_type
+  if (!feeOnly && !input.item_id && !(input.shipping_mode && input.logistic_type))
+    return jsonError("Confira os dados de envio para cotar o frete.", 400)
   try {
     const userId = await requireAuthenticatedAppUserId()
     const { organizationId, dimensions, free_shipping, condition, item_id, ...siteParams } =
@@ -113,7 +117,7 @@ export async function GET(request: Request) {
           // An unavailable shipping quote is unknown, not zero.
         }
       }
-    if (!billableWeight && !item_id)
+    if (!billableWeight && !item_id && !feeOnly)
       return jsonError("Informe o peso faturável real ou dimensões válidas para cotar.", 400)
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries({
@@ -127,7 +131,10 @@ export async function GET(request: Request) {
       `/sites/MLB/listing_prices?${params}`,
       connection.accessToken,
     )
-    const candidates = z.array(feeSchema).parse(Array.isArray(raw) ? raw : [raw])
+    const candidates = (Array.isArray(raw) ? raw : [raw]).flatMap((entry) => {
+      const parsedFee = feeSchema.safeParse(entry)
+      return parsedFee.success ? [parsedFee.data] : []
+    })
     const fee = candidates.find((x) => x.listing_type_id === siteParams.listing_type_id)
     if (!fee) return jsonError("O Mercado Livre não retornou a tarifa solicitada.", 502)
     return jsonOk({

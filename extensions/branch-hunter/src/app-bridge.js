@@ -27,7 +27,7 @@ export async function queryBranch(origin, type, fields) {
     if (!context.ok || !organizationId) return { ok: false, error: context.error || login }
     if (!item && fields.organizationId !== organizationId) return { ok: false, error: changed }
     const allowed = item
-      ? ["id", "catalog"]
+      ? ["item_id", "category_id", "title"]
       : [
           "item_id",
           "price",

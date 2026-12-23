@@ -5,18 +5,19 @@ import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 
-const id = z.string().regex(/^MLB\d+$/)
-const itemSchema = z.object({
-  id: id.optional(),
+const id = z.string().regex(/^MLB\d{1,18}$/)
+const input = z.object({
   item_id: id.optional(),
-  seller_id: z.union([z.string(), z.number()]),
+  category_id: id.optional(),
+  title: z.string().trim().min(3).max(200).optional(),
+})
+const itemSchema = z.object({
+  id,
   category_id: id,
-  price: z.number().positive(),
+  price: z.number().positive().nullish(),
   currency_id: z.literal("BRL"),
-  listing_type_id: z.string(),
+  listing_type_id: z.string().nullish(),
   condition: z.string().nullish(),
-  status: z.string().nullish(),
-  sold_quantity: z.number().nonnegative().nullish(),
   shipping: z
     .object({
       mode: z.string().nullish(),
@@ -27,51 +28,99 @@ const itemSchema = z.object({
     })
     .nullish(),
 })
+const suggestion = z.object({
+  category_id: id,
+  category_name: z.string().nullish(),
+})
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams
-  const listingId = id.safeParse(params.get("id"))
-  if (!listingId.success) return jsonError("Identificador inválido.", 400)
+  // Older extensions sent an ambiguous "id". Accept it only on an explicit
+  // offer permalink, never as the product ID from a /p/ page.
+  if (!params.has("item_id") && params.get("catalog") === "false" && params.has("id"))
+    params.set("item_id", params.get("id")!)
+  const parsed = input.safeParse(Object.fromEntries(params))
+  if (!parsed.success) return jsonError("Dados do anúncio inválidos.", 400)
+  const { item_id, category_id, title } = parsed.data
+  if (!item_id && !category_id && !title) {
+    return jsonError(
+      params.has("id")
+        ? "Atualize a extensão Branch Hunter e recarregue o anúncio."
+        : "Aguarde o anúncio carregar e tente novamente.",
+      400,
+    )
+  }
   try {
     const userId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== params.get("organizationId"))
       return jsonError("Empresa não selecionada.", 403)
-    const connection = await getValidMlConnection(userId, current.organization._id)
-    const token = connection.accessToken
-    let raw: unknown
-    if (params.get("catalog") === "true") {
-      const product = z
-        .object({ buy_box_winner: z.object({ item_id: id }).passthrough().nullish() })
-        .parse(await fetchMlApi<unknown>(`/products/${listingId.data}`, token))
-      if (!product.buy_box_winner) return jsonError("Catálogo sem anúncio ganhador.", 404)
-      const winner = product.buy_box_winner.item_id
-      try {
-        raw = await fetchMlApi<unknown>(`/items/${winner}`, token)
-      } catch {
-        raw = product.buy_box_winner
+    const organizationId = current.organization._id
+    const { accessToken } = await getValidMlConnection(userId, organizationId)
+
+    // Only the offer the user has opened can supply its price and shipping.
+    // Other sellers' offers may be inaccessible even with a valid connection.
+    if (item_id) {
+      const raw = await fetchMlApi<unknown>(
+        `/items/${item_id}`,
+        accessToken,
+        AbortSignal.timeout(5500),
+      ).catch(() => null)
+      const listing = itemSchema.safeParse(raw)
+      if (listing.success && listing.data.id === item_id) {
+        const item = listing.data
+        return jsonOk({
+          organizationId,
+          itemId: item.id,
+          category: item.category_id,
+          categorySource: "listing",
+          price: item.price ?? null,
+          listingType: item.listing_type_id ?? null,
+          condition: item.condition ?? null,
+          logistics: item.shipping?.logistic_type ?? null,
+          mode: item.shipping?.mode ?? null,
+          freeShipping: item.shipping?.free_shipping ?? null,
+          mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
+          dimensions: item.shipping?.dimensions ?? null,
+        })
       }
-    } else {
-      raw = await fetchMlApi<unknown>(`/items/${listingId.data}`, token)
+      if (raw && typeof raw === "object" && "id" in raw && raw.id !== item_id)
+        return jsonError("O anúncio mudou. Recarregue a página.", 409)
     }
-    const item = itemSchema.parse(raw)
-    return jsonOk({
-      organizationId: current.organization._id,
-      itemId: item.id ?? item.item_id,
-      ownItem: String(item.seller_id) === connection.mlUserId && item.status === "active",
-      category: item.category_id,
-      price: item.price,
-      listingType: item.listing_type_id,
-      condition: item.condition ?? null,
-      logistics: item.shipping?.logistic_type ?? null,
-      mode: item.shipping?.mode ?? null,
-      freeShipping: item.shipping?.free_shipping ?? null,
-      mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
-      dimensions: item.shipping?.dimensions ?? null,
-      sold: item.sold_quantity ?? null,
-    })
+
+    // The fee simulator also accepts a category and price without an item.
+    // Never fabricate a listing, shipping details or a percentage.
+    if (category_id) {
+      return jsonOk({
+        organizationId,
+        itemId: item_id ?? null,
+        category: category_id,
+        categorySource: "page",
+      })
+    }
+    if (title) {
+      const query = new URLSearchParams({ q: title, limit: "1" })
+      const matches = await fetchMlApi<unknown>(
+        `/sites/MLB/domain_discovery/search?${query}`,
+        accessToken,
+        AbortSignal.timeout(6500),
+      )
+      const first = suggestion.safeParse(Array.isArray(matches) ? matches[0] : null)
+      if (first.success)
+        return jsonOk({
+          organizationId,
+          itemId: item_id ?? null,
+          category: first.data.category_id,
+          categorySource: "suggestion",
+          categoryName: first.data.category_name ?? null,
+        })
+    }
+    return jsonError("O Mercado Livre não identificou a categoria para cotar as tarifas.", 422)
   } catch {
-    return jsonError("Dados do anúncio indisponíveis no Mercado Livre.", 502)
+    return jsonError(
+      "Não foi possível consultar o anúncio. Confira a conexão com o Mercado Livre.",
+      502,
+    )
   }
 }

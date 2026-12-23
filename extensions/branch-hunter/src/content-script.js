@@ -12,19 +12,17 @@
     }
   }
   let activeUrl = "",
-    dispose = () => {}
+    dispose = () => {},
+    checkOffer = () => {}
   function mount() {
-    const path = location.pathname,
-      catalog = path.match(/\/p\/(MLB\d+)/i)
-    const id = (catalog?.[1] || path.match(/MLB-?\d+/i)?.[0])?.toUpperCase().replace("-", "")
     const existing = document.getElementById(hostId)
-    if (activeUrl === location.href && existing) return
+    if (activeUrl === location.href && existing) return checkOffer()
     dispose()
     existing?.remove()
     const anchor =
       document.querySelector(".ui-pdp-price") ||
       document.querySelector("h1.ui-pdp-title, [data-testid='product-title']")
-    if (!anchor || !id) return
+    if (!anchor || !/MLB(?:U|-)?\d+/i.test(location.pathname)) return
     const url = (activeUrl = location.href)
     const host = document.createElement("section")
     host.id = hostId
@@ -134,6 +132,7 @@
     let plan = "gold_special",
       quotes = {},
       errors = {},
+      offerKey,
       timer,
       revision = 0,
       busy = true,
@@ -141,6 +140,7 @@
       item
     dispose = () => {
       clearTimeout(timer)
+      checkOffer = () => {}
       revision++
     }
     const alive = () => host.isConnected && url === location.href
@@ -154,7 +154,7 @@
         $("price").value = n.toFixed(2).replace(".", ",")
       }
     }
-    setPrice(globalThis.BranchHunterPageUtils.extractPriceFromPage())
+    const page = globalThis.BranchHunterPageUtils
     // A manual seller cost does not change the buyer's shipping benefit.
     const freeForBuyer = () =>
       $("free").checked || !!item?.mandatoryFreeShipping || !!item?.freeShipping
@@ -203,11 +203,16 @@
       $("retry").hidden =
         busy ||
         (!!item && !(price > 0)) ||
-        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)) && !q?.partial)
+        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)))
       $("message").textContent = !q
         ? errors[plan] || status || "Tarifa indisponível para este tipo de anúncio."
         : [
-            q.partial ? "Tarifa de referência. Faltam dados para confirmar a cotação." : "",
+            item.categorySource === "suggestion"
+              ? "Tarifa de referência para a categoria sugerida pelo Mercado Livre" +
+                (item.categoryName ? " (" + item.categoryName + ")." : ".")
+              : q.partial
+                ? "Tarifa de referência. Faltam dados de envio para confirmar a cotação."
+                : "",
             !Number.isFinite(shipping)
               ? custom
                 ? "Informe o valor do frete."
@@ -306,7 +311,12 @@
         }
         written.add(el.id)
         if (el.id === "price") refresh(350)
-        else if (el.type === "radio" && !item?.mandatoryFreeShipping && !item?.freeShipping)
+        else if (
+          el.type === "radio" &&
+          item?.itemId &&
+          !item.mandatoryFreeShipping &&
+          !item.freeShipping
+        )
           refresh()
         else render()
       })
@@ -318,6 +328,11 @@
     })
     async function loadItem() {
       clearTimeout(timer)
+      const offer = page.readOffer()
+      offerKey = JSON.stringify(offer)
+      const pagePrice = page.extractPriceFromPage()
+      if (!written.has("price")) $("price").value = ""
+      setPrice(pagePrice)
       const seq = ++revision
       item = null
       quotes = {}
@@ -326,7 +341,9 @@
       busy = true
       render()
       try {
-        const data = await request("BRANCH_ITEM", { id, catalog: !!catalog })
+        if (!offer.item_id && !offer.title && !offer.category_id)
+          throw new Error("Aguarde o anúncio carregar e tente novamente.")
+        const data = await request("BRANCH_ITEM", offer)
         if (!alive() || seq !== revision) return
         if (!data?.ok || !data.category || !data.organizationId)
           throw new Error(data?.error || "Dados do anúncio indisponíveis.")
@@ -336,7 +353,9 @@
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
         if (!written.has("free") && !written.has("custom")) {
           const mode =
-            !item.mandatoryFreeShipping && item.freeShipping === false ? "custom" : "free"
+            !item.itemId || (!item.mandatoryFreeShipping && item.freeShipping === false)
+              ? "custom"
+              : "free"
           $(mode).checked = true
         }
         refresh()
@@ -349,6 +368,13 @@
       }
     }
     $("retry").onclick = loadItem
+    checkOffer = () => {
+      if (JSON.stringify(page.readOffer()) !== offerKey) void loadItem()
+      else if (!written.has("price") && !Number.isFinite(value("price"))) {
+        setPrice(page.extractPriceFromPage())
+        if (value("price") > 0) refresh()
+      }
+    }
     void loadItem()
   }
   mount()
@@ -362,7 +388,7 @@
   })
   let queued = false
   new MutationObserver(() => {
-    if (!queued && (location.href !== activeUrl || !document.getElementById(hostId))) {
+    if (!queued && (activeUrl || /MLB(?:U|-)?\d+/i.test(location.pathname))) {
       queued = true
       setTimeout(() => {
         queued = false
