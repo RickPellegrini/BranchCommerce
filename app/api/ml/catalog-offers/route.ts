@@ -90,7 +90,14 @@ const offer = z.object({
     .nullish()
     .catch(null),
 })
-const user = z.object({ id: numeric, nickname: z.string().trim().min(1).max(128) })
+const user = z.object({
+  seller_reputation: z
+    .object({ level_id: z.enum(["1_red", "2_orange", "3_yellow", "4_light_green", "5_green"]) })
+    .nullish()
+    .catch(null),
+  id: numeric,
+  nickname: z.string().trim().min(1).max(128),
+})
 const entry = z
   .object({
     status_code: z.literal(200).optional(),
@@ -167,7 +174,14 @@ export async function GET(request: Request) {
     if (result?.paging?.offset != null && result.paging.offset !== offset)
       return jsonError(changed, 409)
     const page = result ?? { results: [], paging: null }
-    const winner = info?.buy_box_winner
+    const candidate = info?.buy_box_winner
+    const winner =
+      candidate &&
+      (!candidate.catalog_product_id || candidate.catalog_product_id === catalog) &&
+      (!candidate.site_id || candidate.site_id === "MLB") &&
+      (!candidate.status || candidate.status === "active")
+        ? candidate
+        : null
     const seen = new Set<string>()
     const rows = page.results.flatMap((raw) => {
       const row = offer.safeParse(raw).data
@@ -263,7 +277,7 @@ export async function GET(request: Request) {
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     stage = "profiles"
     const ids = [...new Set(rows.map((r) => r.seller_id))]
-    const names = new Map<string, string>()
+    const profiles = new Map<string, z.infer<typeof user>>()
     // Profile access is optional. Only expose a nickname matched by seller ID.
     const batches = Array.from({ length: Math.ceil(ids.length / 20) }, (_, i) =>
       ids.slice(i * 20, i * 20 + 20),
@@ -279,7 +293,7 @@ export async function GET(request: Request) {
             (!profile.id || profile.id === profile.body.id) &&
             batch.includes(profile.body.id)
           )
-            names.set(profile.body.id, profile.body.nickname)
+            profiles.set(profile.body.id, profile.body)
         }
       }),
     )
@@ -288,7 +302,8 @@ export async function GET(request: Request) {
     const offers = rows.map((r) => ({
       itemId: r.item_id,
       sellerId: r.seller_id,
-      nickname: names.get(r.seller_id) ?? null,
+      nickname: profiles.get(r.seller_id)?.nickname ?? null,
+      reputation: profiles.get(r.seller_id)?.seller_reputation?.level_id ?? null,
       price: r.price,
       plan: r.listing_type_id ?? null,
       logistics: r.shipping?.logistic_type ?? null,

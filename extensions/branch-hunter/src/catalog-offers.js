@@ -27,7 +27,10 @@
  #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#eff3f6;color:#465d68;padding:3px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
  #offers .fulfillment{color:#007349;background:#daf6e8;font-weight:800;font-style:italic}
  #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
- #offers .gold_pro{background:#f4edfe;color:#654498}
+ #offers a{color:#09654b;text-decoration:underline;text-underline-offset:3px}
+ #offers .official,#offers .level{display:block;font-size:11px;color:#1465aa}
+ #offers .level{color:#465d68} #offers td:nth-child(3){color:var(--muted);font-size:12px}
+ #offers [hidden]{display:none!important}
  #moreOffers{margin:12px auto}
  @media(max-width:540px){
  #offers .top{padding:14px;gap:8px} #offers .top>.ico{display:none}
@@ -46,7 +49,119 @@
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a>
  </dialog>`
-  const plans = { gold_special: "Clássico", gold_pro: "Premium", free: "Grátis" }
+
+  const origin = "https://www.mercadolivre.com.br"
+  const levels = {
+    "1_red": "Vermelha",
+    "2_orange": "Laranja",
+    "3_yellow": "Amarela",
+    "4_light_green": "Verde-clara",
+    "5_green": "Verde",
+  }
+  function readPublic(doc) {
+    const found = new Map(),
+      conflicts = new Set()
+    for (const card of doc.querySelectorAll(".ui-pdp-s-table__row")) {
+      const links = card.querySelectorAll(".ui-pdp-s-table__seller a.ui-pdp-seller__link")
+      if (links.length !== 1 || card.closest("[hidden],[aria-hidden=true]")) continue
+      const a = links[0],
+        nickname = a.textContent.trim().replace(/\s+/g, " ")
+      let url
+      try {
+        url = new URL(a.getAttribute("href"), origin)
+      } catch {
+        continue
+      }
+      const itemId = url.searchParams.get("item_id")
+      if (
+        !nickname ||
+        nickname.length > 128 ||
+        url.username ||
+        url.password ||
+        !/^MLB\d+$/.test(itemId) ||
+        url.searchParams.getAll("item_id").length !== 1
+      )
+        continue
+      const path = url.pathname.replace(/\/$/, "")
+      const account =
+        url.origin === "https://lista.mercadolivre.com.br" && path.match(/^\/_CustId_(\d+)$/)
+      if (!account && !(url.origin === origin && /^\/(loja|pagina)\/[\w-]+$/.test(path))) continue
+      const amounts = card.querySelectorAll(
+        ".ui-pdp-price__second-line .andes-money-amount:not(.andes-money-amount--previous)",
+      )
+      if (amounts.length !== 1) continue
+      const amount = amounts[0]
+      const reais = amount.querySelector(".andes-money-amount__fraction")?.textContent.trim()
+      const cents = amount.querySelector(".andes-money-amount__cents")?.textContent.trim() ?? "00"
+      if (
+        amount.querySelector(".andes-money-amount__currency-symbol")?.textContent.trim() !== "R$" ||
+        !/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(reais) ||
+        !/^\d{2}$/.test(cents)
+      )
+        continue
+      const value = Number(reais.replaceAll(".", "") + cents)
+      if (!Number.isSafeInteger(value) || value <= 0) continue
+      const row = {
+        itemId,
+        nickname,
+        price: value / 100,
+        store: url.origin + path,
+        sellerId: account ? account[1] : null,
+        official:
+          path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
+        logistics: card.querySelector(".ui-pdp-shipping .ui-pdp-icon--full") ? "fulfillment" : null,
+      }
+      if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
+        conflicts.add(itemId)
+      found.set(itemId, row)
+    }
+    for (const id of conflicts) found.delete(id)
+    return found
+  }
+  async function publicPage(product) {
+    const empty = new Map()
+    if (location.origin !== origin || !/^MLB\d+$/.test(product)) return empty
+    const suffix = "/p/" + product + "/s"
+    try {
+      if (location.pathname.replace(/\/$/, "").endsWith(suffix)) return readPublic(document)
+      const res = await fetch(origin + suffix, {
+        mode: "same-origin",
+        cache: "no-store",
+        signal: AbortSignal.timeout(5500),
+      })
+      if (!res.ok || !res.headers.get("content-type")?.includes("text/html")) return empty
+      const target = new URL(res.url)
+      if (target.origin !== origin || !target.pathname.replace(/\/$/, "").endsWith(suffix))
+        return empty
+      const template = document.createElement("template")
+      template.innerHTML = await res.text()
+      return readPublic(template.content)
+    } catch {
+      return empty
+    }
+  }
+  function combine(rows, visible) {
+    const merged = new Map(visible)
+    const stores = new Map()
+    for (const row of rows.values()) {
+      const card = visible.get(row.itemId)
+      if (!card || (card.sellerId && card.sellerId !== row.sellerId)) {
+        merged.set(row.itemId, row)
+        continue
+      }
+      stores.set(card.store, row.sellerId)
+      merged.set(row.itemId, {
+        ...row,
+        store: card.store,
+        official: card.official,
+        nickname: card.nickname,
+        logistics: row.logistics || card.logistics,
+      })
+    }
+    const sorted = [...merged.values()].sort((a, b) => a.price - b.price)
+    const n = new Set(sorted.map((r) => r.sellerId || stores.get(r.store) || r.store)).size
+    return { sorted, n }
+  }
   const modes = {
     fulfillment: "FULL",
     self_service: "Flex",
@@ -103,6 +218,7 @@
       let org = company(),
         product = product_id,
         winnerId,
+        visible = new Map(),
         offset = 0,
         partial = false,
         busy = false
@@ -115,6 +231,7 @@
         busy = true
         more.disabled = true
         more.textContent = "Carregando…"
+        const reading = offset === 0 && product ? publicPage(product) : null
         const result = await request("BRANCH_CATALOG", {
           item_id,
           variation_id,
@@ -123,6 +240,8 @@
           organizationId: org,
           offset,
         })
+        if (offset === 0 && result?.ok && result.productId)
+          visible = await (reading ?? publicPage(result.productId))
         if (seq !== generation || !modal.open || !alive()) return
         const now = read()
         if (
@@ -152,7 +271,7 @@
           more.hidden = true
           return
         }
-        if (result.partial && /^MLB\d+$/.test(result.productId)) {
+        if ((result.partial || visible.size) && /^MLB\d+$/.test(result.productId)) {
           const page = new URL(location.href)
           const own =
             page.hostname.endsWith(".mercadolivre.com.br") &&
@@ -174,19 +293,26 @@
         partial ||= result.partial || (offset > 0 && rows.size === count)
         more.hidden = !(result.nextOffset > offset && (offset === 0 || rows.size > count))
         offset = result.nextOffset
-        const sorted = [...rows.values()].sort((a, b) => a.price - b.price)
-        const n = new Set(sorted.map((r) => r.sellerId)).size
-        status.textContent = rows.size
-          ? n +
-            (n === 1 ? " vendedor" : " vendedores") +
-            " · " +
-            rows.size +
-            (rows.size === 1 ? " oferta" : " ofertas") +
-            (!more.hidden || partial ? " · Lista parcial" : "")
-          : partial || !more.hidden
-            ? "Nenhuma oferta confirmada nesta página."
-            : "Nenhuma oferta no catálogo."
-        if (!rows.size && result.partial && result.productName) {
+        const { sorted, n } = combine(rows, visible)
+        $("offersTitle").textContent = result.productName || "Concorrentes do catálogo"
+        status.textContent =
+          product +
+          " · " +
+          (sorted.length
+            ? n +
+              (n === 1 ? " loja" : " lojas") +
+              " · " +
+              sorted.length +
+              (sorted.length === 1 ? " anúncio exibido" : " anúncios exibidos") +
+              (visible.size
+                ? " · Página pública"
+                : !more.hidden || partial
+                  ? " · Lista parcial"
+                  : "")
+            : partial || !more.hidden
+              ? "Nenhuma oferta confirmada nesta página."
+              : "Nenhuma oferta no catálogo.")
+        if (!sorted.length && result.partial && result.productName) {
           $("offersTitle").textContent = result.productName
           status.textContent = result.restricted
             ? "O Mercado Livre restringiu a lista de vendedores."
@@ -197,12 +323,25 @@
           const tr = add(body, "tr", "", row.winner ? "winner" : "")
           const seller = add(tr, "td", row.nickname || "ID " + row.sellerId)
           seller.title = row.itemId
-          if (row.winner) add(seller, "small", "Oferta vencedora")
-          add(tr, "td", money(row.price))
-          badge(tr, plans, row.plan)
+          if (row.store) {
+            seller.textContent = ""
+            const anchor = add(seller, "a", row.nickname + " ↗")
+            anchor.href = row.store
+            anchor.target = "_blank"
+            anchor.rel = "noopener noreferrer"
+          }
+          if (row.official) add(seller, "small", "Loja oficial", "official")
+          if (Object.hasOwn(levels, row.reputation))
+            add(seller, "small", "Reputação " + levels[row.reputation].toLowerCase(), "level")
+          if (row.winner || (!rows.has(row.itemId) && winnerId === row.itemId))
+            add(seller, "small", "Oferta vencedora")
+          add(tr, "td", money(row.price)).title = rows.has(row.itemId)
+            ? "Preço do catálogo"
+            : "Preço na página de ofertas"
+          add(tr, "td", row.itemId)
           badge(tr, modes, row.logistics)
         }
-        $("offerTable").hidden = !rows.size
+        $("offerTable").hidden = !sorted.length
       }
       more.onclick = load
       return load()

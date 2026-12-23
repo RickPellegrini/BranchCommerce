@@ -44,7 +44,16 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
       page([row, { ...row, item_id: "MLB112", price: 120, listing_type_id: "gold_pro" }]),
     )
     .mockResolvedValueOnce([
-      { status_code: 200, id: "42", body: { id: 42, nickname: "Loja", email: "private" } },
+      {
+        status_code: 200,
+        id: "42",
+        body: {
+          id: 42,
+          nickname: "Loja",
+          seller_reputation: { level_id: "5_green" },
+          email: "private",
+        },
+      },
     ])
   const res = await query()
   expect(res.headers.get("cache-control")).toContain("no-store")
@@ -54,6 +63,7 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
       itemId: "MLB111",
       price: 259.99,
       nickname: "Loja",
+      reputation: "5_green",
       sellerId: "42",
       logistics: "fulfillment",
       plan: "gold_special",
@@ -63,6 +73,7 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
       itemId: "MLB112",
       price: 120,
       nickname: "Loja",
+      reputation: "5_green",
       sellerId: "42",
       logistics: "fulfillment",
       plan: "gold_pro",
