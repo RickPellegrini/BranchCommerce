@@ -147,7 +147,6 @@ it("preserves a verified winner if both offer requests fail", async () => {
   ml.fetchMlApi
     .mockResolvedValueOnce({ id: meta.id, buy_box_winner: row })
     .mockRejectedValueOnce({ status: 403 })
-    .mockRejectedValueOnce({ status: 403 })
     .mockResolvedValueOnce([])
   const { data } = await (await query()).json()
   expect(data).toMatchObject({
@@ -173,4 +172,45 @@ it("accepts the original first page without optional pagination", async () => {
   const { data } = await (await query()).json()
   expect(ml.fetchMlApi.mock.calls[2][0]).toBe("/products/MLB100/items")
   expect(data).toMatchObject({ partial: false, offers: [{ winner: true }] })
+})
+it("validates only explicitly linked active listings if the catalog is restricted", async () => {
+  const body = {
+    ...row,
+    id: row.item_id,
+    catalog_product_id: meta.id,
+    catalog_listing: true,
+    status: "active",
+    site_id: "MLB",
+  }
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, name: "Ferro" })
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce(
+      [
+        body,
+        { ...body, id: "MLB222", catalog_product_id: "MLB456" },
+        { ...body, id: "MLB333", catalog_listing: false },
+        { ...body, id: "MLB444", status: "paused" },
+        { ...body, id: "MLB555" },
+      ].map((b) => ({ status_code: 200, body: b })),
+    )
+    .mockResolvedValueOnce([])
+  const { data } = await (
+    await query("product_id=MLB100&candidate_ids=MLB111,MLB222,MLB333,MLB444")
+  ).json()
+  expect(data).toMatchObject({
+    productName: "Ferro",
+    partial: true,
+    restricted: true,
+    offers: [{ itemId: "MLB111", winner: false, price: 259.99 }],
+  })
+  expect(ml.fetchMlApi.mock.calls[2][0]).toBe("/items/bulk?ids=MLB111%2CMLB222%2CMLB333%2CMLB444")
+})
+it("returns only verified product metadata when seller access is restricted", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, name: "Ferro" })
+    .mockRejectedValueOnce({ status: 403 })
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({ productName: "Ferro", partial: true, restricted: true, offers: [] })
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(2)
 })

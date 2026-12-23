@@ -13,6 +13,12 @@ const query = z
   .object({
     organizationId: z.string().min(1).max(128),
     product_id: id.optional(),
+    candidate_ids: z
+      .string()
+      .max(440)
+      .transform((v) => v.split(","))
+      .pipe(z.array(id).min(1).max(20))
+      .optional(),
     item_id: id.optional(),
     variation_id: z
       .string()
@@ -33,6 +39,7 @@ const listing = z.object({
 const product = z.object({
   id,
   site_id: z.literal("MLB").optional(),
+  name: z.string().trim().min(1).max(500).nullish().catch(null),
   buy_box_winner: z
     .object({
       item_id: id,
@@ -135,12 +142,14 @@ export async function GET(request: Request) {
     if (!catalog || catalog === item_id) return jsonError("Catálogo não identificado.", 422)
     const path = "/products/" + catalog
     stage = "catalog"
+    let denied = false
     const read = async (url: string, source: string) => {
       try {
         return await get(url, 4100)
       } catch (error) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
+        if (source === "offers" && code === 403) denied = true
         console.warn("[catalog-offers]", source, code || "network")
         return null
       }
@@ -152,7 +161,7 @@ export async function GET(request: Request) {
     const info = product.safeParse(meta).data
     if (info && info.id !== catalog) return jsonError(changed, 409)
     let result = pageSchema.safeParse(data).data
-    if (!result && offset === 0 && !end.aborted) {
+    if (!result && !denied && offset === 0 && !end.aborted) {
       result = pageSchema.safeParse(await read(path + "/items", "first-page")).data
     }
     if (result?.paging?.offset != null && result.paging.offset !== offset)
@@ -172,6 +181,58 @@ export async function GET(request: Request) {
       seen.add(row.item_id)
       return [row]
     })
+    // The page supplies only candidate identifiers. Never trust its price, seller,
+    // item status or catalog relation. A bulk match must confirm all four.
+    const candidates = [
+      ...new Set([...(item_id ? [item_id] : []), ...(input.data.candidate_ids ?? [])]),
+    ]
+      .filter((x) => x !== catalog)
+      .slice(0, 20)
+    let recovered = false
+    if (!rows.length && !offset && info && candidates.length && !end.aborted) {
+      const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
+      const members = z.array(z.unknown()).safeParse(bulk).data ?? []
+      const codes = new Set<number>()
+      for (const raw of members) {
+        const entry = z
+          .object({ status_code: z.number().int(), id: id.optional(), body: z.unknown() })
+          .safeParse(raw).data
+        if (!entry) continue
+        codes.add(entry.status_code)
+        if (entry.status_code !== 200) continue
+        const body = z
+          .object({
+            id,
+            site_id: z.literal("MLB"),
+            catalog_product_id: z.literal(catalog),
+            catalog_listing: z.literal(true),
+            status: z.literal("active"),
+          })
+          .passthrough()
+          .safeParse(entry.body).data
+        if (
+          !body ||
+          (entry.id && entry.id !== body.id) ||
+          !candidates.includes(body.id) ||
+          seen.has(body.id)
+        )
+          continue
+        const row = offer.safeParse({ ...body, item_id: body.id }).data
+        if (!row) continue
+        seen.add(body.id)
+        recovered = true
+        rows.push(row)
+      }
+      console.info(
+        "[catalog-offers] validation",
+        JSON.stringify({
+          candidates: candidates.length,
+          entries: members.length,
+          codes: [...codes],
+          confirmed: rows.length,
+        }),
+      )
+    }
     let winnerOnly = false
     if (!rows.length && offset === 0) {
       const first = offer.safeParse(winner).data
@@ -189,6 +250,7 @@ export async function GET(request: Request) {
         "[catalog-offers] coverage",
         JSON.stringify({
           product: !!info,
+          restricted: denied,
           winner: !!winner,
           winnerOnly,
           page: !!result,
@@ -197,7 +259,7 @@ export async function GET(request: Request) {
         }),
       )
     }
-    if (!result && !rows.length)
+    if (!result && !rows.length && !info?.name)
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     stage = "profiles"
     const ids = [...new Set(rows.map((r) => r.seller_id))]
@@ -239,9 +301,12 @@ export async function GET(request: Request) {
     return jsonOk({
       organizationId,
       productId: catalog,
+      productName: info?.name ?? null,
+      restricted: denied && !result,
       winnerId: winner?.item_id ?? null,
       offers,
       partial:
+        recovered ||
         winnerOnly ||
         !info ||
         total == null ||

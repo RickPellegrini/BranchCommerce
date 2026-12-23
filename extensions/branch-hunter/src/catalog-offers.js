@@ -15,6 +15,7 @@
  #offerStatus{color:var(--muted);font-size:12px;margin-top:3px}
  #closeOffers{margin-left:auto;flex:none;border:0;border-radius:50%;cursor:pointer;width:34px;height:34px;background:var(--light);font-size:20px}
  #closeOffers:hover{background:#e1eae6}
+ #offerLink{display:block;text-align:center;background:#f4faf6;color:var(--primary);font-weight:600;padding:14px 16px}
  #offers .scroll{overflow:auto;overscroll-behavior:contain}
  #offers table{width:100%;border-spacing:0;font:inherit}
  #offers th,#offers td{padding:12px 16px;text-align:left;border-bottom:1px solid #edf1ef}
@@ -43,6 +44,7 @@
  <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col">Anúncio</th><th scope="col">Logística</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
+ <a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a>
  </dialog>`
   const plans = { gold_special: "Clássico", gold_pro: "Premium", free: "Grátis" }
   const modes = {
@@ -92,7 +94,10 @@
     }
     trigger.onclick = () => {
       if (modal.open || !alive()) return
-      const { item_id, variation_id, product_id } = read()
+      const { item_id, variation_id, product_id, candidate_ids } = read()
+      const link = $("offerLink")
+      link.hidden = true
+      $("offersTitle").textContent = "Concorrentes do catálogo"
       const seq = ++generation,
         rows = new Map()
       let org = company(),
@@ -114,6 +119,7 @@
           item_id,
           variation_id,
           product_id,
+          candidate_ids,
           organizationId: org,
           offset,
         })
@@ -146,6 +152,17 @@
           more.hidden = true
           return
         }
+        if (result.partial && /^MLB\d+$/.test(result.productId)) {
+          const page = new URL(location.href)
+          const own =
+            page.hostname.endsWith(".mercadolivre.com.br") &&
+            page.pathname.replace(/\/$/, "").endsWith("/p/" + result.productId)
+          link.href =
+            (own
+              ? page.origin + page.pathname.replace(/\/$/, "")
+              : "https://www.mercadolivre.com.br/p/" + result.productId) + "/s"
+          link.hidden = false
+        }
         winnerId = result.winnerId
         org = result.organizationId
         product = result.productId
@@ -169,6 +186,12 @@
           : partial || !more.hidden
             ? "Nenhuma oferta confirmada nesta página."
             : "Nenhuma oferta no catálogo."
+        if (!rows.size && result.partial && result.productName) {
+          $("offersTitle").textContent = result.productName
+          status.textContent = result.restricted
+            ? "O Mercado Livre restringiu a lista de vendedores."
+            : "Não foi possível confirmar os vendedores."
+        }
         body.replaceChildren()
         for (const row of sorted) {
           const tr = add(body, "tr", "", row.winner ? "winner" : "")

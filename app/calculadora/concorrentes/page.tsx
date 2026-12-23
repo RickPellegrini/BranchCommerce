@@ -25,7 +25,12 @@ export default function CatalogPage() {
     </style>${popup.button}${popup.dialog}`
     const input = el.parentElement?.querySelector("input")
     if (!input) return
-    const read = () => ({ product_id: input.value.trim().toUpperCase() })
+    const params = new URLSearchParams(location.search)
+    const read = () => ({
+      product_id: input.value.trim().toUpperCase(),
+      candidate_ids:
+        input.value === params.get("produto") ? params.get("ofertas") || undefined : undefined,
+    })
     const session = popup.bind({
       $: (id: string) => root.getElementById(id),
       money: (n: number) => n.toLocaleString("pt-BR", { currency: "BRL", style: "currency" }),

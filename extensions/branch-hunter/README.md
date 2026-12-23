@@ -1,6 +1,6 @@
-# Branch Hunter 0.7.0
+# Branch Hunter 0.7.1
 
-Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.7.0 no cabeçalho da calculadora.
+Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.7.1 no cabeçalho da calculadora.
 
 Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
