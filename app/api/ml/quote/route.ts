@@ -94,6 +94,9 @@ export async function GET(request: Request) {
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
     const connection = await getValidMlConnection(userId, current.organization._id)
+    // Catalog pages frequently omit condition and dimensions. For a pre-sale
+    // simulation, default to new only when the caller has not supplied a condition.
+    const shippingCondition = condition ?? (auto_shipping === "true" ? "new" : undefined)
     let shippingCost: number | null = null
     let shippingSource: "item" | "dimensions" | null = null
     let billableWeight = siteParams.billable_weight
@@ -125,7 +128,7 @@ export async function GET(request: Request) {
           listing_type_id: siteParams.listing_type_id,
           ...(siteParams.shipping_mode ? { mode: siteParams.shipping_mode } : {}),
           ...(siteParams.logistic_type ? { logistic_type: siteParams.logistic_type } : {}),
-          ...(condition ? { condition } : {}),
+          ...(shippingCondition ? { condition: shippingCondition } : {}),
           free_shipping,
         })
         try {
@@ -157,7 +160,7 @@ export async function GET(request: Request) {
       auto_shipping === "true" &&
       shippingCost === null &&
       free_shipping === "true" &&
-      condition === "new" &&
+      shippingCondition === "new" &&
       !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
     ) {
       let weight = billableWeight ?? null
@@ -192,13 +195,13 @@ export async function GET(request: Request) {
       method: "quote" | "table"
       source: "account" | "marketplace"
     } | null = null
+    let shippingDiagnostic: "no_sample" | "quote_failed" | null = null
     if (
       auto_shipping === "true" &&
       free_shipping === "true" &&
-      condition === "new" &&
+      shippingCondition === "new" &&
       shippingCost === null &&
       automaticReference === null &&
-      !dimensions &&
       !billableWeight &&
       !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
     ) {
@@ -209,6 +212,7 @@ export async function GET(request: Request) {
         siteParams.logistic_type,
         (path, signal) => fetchMlApi(path, connection.accessToken, signal),
       )
+      if (!sample) shippingDiagnostic = "no_sample"
       if (sample) {
         const quote = await quoteSellerShipping(
           connection.mlUserId,
@@ -217,7 +221,7 @@ export async function GET(request: Request) {
             listingType: siteParams.listing_type_id,
             mode: siteParams.shipping_mode,
             logistics: sample.logistics,
-            condition,
+            condition: shippingCondition,
             freeShipping: true,
             dimensions: sample.dimensions,
           },
@@ -240,6 +244,7 @@ export async function GET(request: Request) {
             method = "table"
           }
         }
+        if (cost == null) shippingDiagnostic = "quote_failed"
         if (cost != null)
           categoryEstimate = {
             cost,
@@ -279,13 +284,14 @@ export async function GET(request: Request) {
       shippingSource,
       automaticReference,
       categoryEstimate,
+      shippingDiagnostic,
       referenceWeightSource: automaticReference != null ? referenceWeightSource : null,
       // Table is an explicitly confirmed reference for eligible new goods.
       // A package's physical weight alone is not a billable weight.
       referenceShipping:
         reference_green === "true" &&
         free_shipping === "true" &&
-        condition === "new" &&
+        shippingCondition === "new" &&
         (!siteParams.logistic_type ||
           ["drop_off", "cross_docking", "fulfillment", "xd_drop_off"].includes(
             siteParams.logistic_type,

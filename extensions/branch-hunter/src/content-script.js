@@ -302,7 +302,9 @@
       }
       const missing = scenario.missing.map((key) => labels[key]).filter(Boolean)
       $("assumptions").textContent = missing.includes("frete")
-        ? "Frete automático sem cotação. Tente novamente ou selecione Frete personalizado."
+        ? q?.shippingDiagnostic === "no_sample"
+          ? "Sem medidas suficientes nesta categoria. Selecione Frete personalizado para simular."
+          : "Não foi possível estimar o frete. Selecione Frete personalizado para simular."
         : missing.length
           ? "Para refinar, informe " + missing.join(", ") + "."
           : ""
@@ -392,8 +394,9 @@
       if (/^\d+x\d+x\d+,\d+$/.test(item.dimensions || "")) params.dimensions = item.dimensions
       if (["new", "used", "not_specified"].includes(item.condition))
         params.condition = item.condition
-      else if (["product", "specification"].includes(item.dimensionsSource))
-        params.condition = "new"
+      // Catalog and suggested categories often have no package measurements.
+      // The simulator defaults to a new product unless the listing says otherwise.
+      else params.condition = "new"
       busy = true
       render()
       timer = setTimeout(async () => {
