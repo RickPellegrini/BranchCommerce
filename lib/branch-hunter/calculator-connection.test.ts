@@ -74,6 +74,27 @@ describe("Conexão da calculadora com a aba da empresa", () => {
     await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({ ok: false })
     expect(fetchApp).toHaveBeenCalledTimes(3)
   })
+  it("encaminha o opt-in do Flex por anúncio sem repassar campos do vendedor", async () => {
+    const flexByItem = [{ itemId: "MLB12", active: true }]
+    fetchApp
+      .mockResolvedValueOnce(ok(company))
+      .mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123", flexByItem }))
+    await expect(
+      request({
+        type: "BRANCH_CATALOG",
+        params: {
+          ...company,
+          product_id: "MLB123",
+          candidate_ids: "MLB12",
+          check_flex: "1",
+          seller_id: "42",
+        },
+      }),
+    ).resolves.toMatchObject({ flexByItem })
+    expect(fetchApp.mock.calls[1][0]).toBe(
+      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&candidate_ids=MLB12&check_flex=1",
+    )
+  })
   it("consulta o anúncio sem depender de um receptor instalado na aba já aberta", async () => {
     expect(manifest.permissions).toContain("scripting")
     expect(manifest.background.type).toBe("module")

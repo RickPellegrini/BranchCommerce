@@ -1,5 +1,6 @@
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
+import { checkCatalogFlex, countFailure, failureCounts } from "@/lib/mercadolivre/catalog-flex"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -17,6 +18,7 @@ const query = z
   .object({
     organizationId: z.string().min(1).max(128),
     product_id: id.optional(),
+    check_flex: z.literal("1").optional(),
     candidate_ids: z
       .string()
       .max(440)
@@ -211,6 +213,15 @@ function matchesWinner(winner: Winner, row: Offer) {
   )
 }
 
+function hasFlexSignal(shipping: z.infer<typeof shippingSchema>) {
+  return (
+    shipping?.logistic_type === "self_service" ||
+    shipping?.tags?.some((tag) =>
+      ["self_service_in", "self_service_out", "self_service_available"].includes(tag),
+    )
+  )
+}
+
 const changed = "O catálogo mudou. Abra a consulta novamente."
 
 export async function GET(request: Request) {
@@ -264,6 +275,13 @@ export async function GET(request: Request) {
       invalidPagination = false,
       stop = false
     let validationStopped = false
+    const bulkCoverage = {
+      requested: false,
+      received: 0,
+      withLogistics: 0,
+      withFlexSignal: 0,
+      ...failureCounts(),
+    }
     const checkAccess = (status: unknown) => {
       if (status === 401 || status === 429) stop = true
       if (stop || status === 403) validationStopped = true
@@ -282,6 +300,7 @@ export async function GET(request: Request) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
         checkAccess(code)
+        if (source === "bulk") countFailure(bulkCoverage, code)
         if (source === "offers" || source === "first-page") {
           denied = code === 403
           invalidPagination = code === 400
@@ -369,13 +388,26 @@ export async function GET(request: Request) {
       .slice(0, 20)
     const details = new Map<string, Offer>()
     const disputed = new Set<string>()
+    const skipFlex = new Set<string>()
     const stock = new Map<string, string>()
     const sold = new Map<string, number>()
     let recovered = false
     if (info && candidates.length && !stop && !end.aborted) {
+      bulkCoverage.requested = true
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
+      if (!Array.isArray(bulk) && bulk != null) bulkCoverage.failures++
       for (const raw of Array.isArray(bulk) ? bulk : []) {
+        bulkCoverage.received++
         const response = itemEntry.safeParse(raw).data
+        const keys = new Set([raw?.id, raw?.body?.id, raw?.body?.item_id])
+        if (!response) {
+          const status = [raw?.status_code, raw?.code].find((code) => code !== 200 && code != null)
+          countFailure(bulkCoverage, status)
+          // A restricted Items resource tells us nothing about Flex. An
+          // invalid item, conflicting ID or failed validation must stay out.
+          if (status !== 403 || raw?.status_code === 200 || raw?.code === 200)
+            for (const key of keys) if (typeof key === "string") skipFlex.add(key)
+        }
         if (raw?.status_code === 200 || raw?.code === 200) {
           for (const key of new Set([raw.id, raw.body?.id])) {
             const quantity =
@@ -402,14 +434,22 @@ export async function GET(request: Request) {
           body.catalog_product_id !== catalog ||
           !candidates.includes(body.id) ||
           details.has(body.id)
-        )
+        ) {
+          bulkCoverage.failures++
+          for (const key of keys) if (typeof key === "string") skipFlex.add(key)
           continue
+        }
+        if (!singleItem.safeParse(body).success) skipFlex.add(body.id)
         const detail = offer.safeParse({ ...body, item_id: body.id }).data
         if (!detail || (winner?.item_id === body.id && !matchesWinner(winner, detail)))
           ambiguous.add(body.id)
-        if (!detail) continue
+        if (!detail) {
+          bulkCoverage.failures++
+          continue
+        }
         const listed = rows.find((r) => r.item_id === detail.item_id)
         if (listed && (listed.seller_id !== detail.seller_id || listed.price !== detail.price)) {
+          bulkCoverage.failures++
           ambiguous.add(detail.item_id)
           disputed.add(detail.item_id)
           if (winner?.item_id === detail.item_id) winner = null
@@ -420,6 +460,8 @@ export async function GET(request: Request) {
           rows.push(detail)
         }
         details.set(detail.item_id, detail)
+        if (detail.shipping?.logistic_type || detail.shipping?.mode) bulkCoverage.withLogistics++
+        if (hasFlexSignal(detail.shipping)) bulkCoverage.withFlexSignal++
         // Only the connected account can confirm exact units sold. A parent
         // quantity cannot be attributed to one option of a multi-variant item.
         if (!mlUserId || body.variations === null || body.variations?.length) continue
@@ -443,22 +485,6 @@ export async function GET(request: Request) {
         winnerOnly = true
       }
     }
-    if (!result || !info || page.results.length !== listedCount) {
-      console.warn(
-        "[catalog-offers] coverage",
-        JSON.stringify({
-          product: !!info,
-          restricted: denied,
-          winner: !!winner,
-          winnerOnly,
-          page: !!result,
-          received: page.results.length,
-          valid: seen.size,
-        }),
-      )
-    }
-    if (!result && !rows.length && !info?.name)
-      return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     stage = "profiles"
     const ids = stop || end.aborted ? [] : [...new Set(rows.map((r) => r.seller_id))]
     const profiles = new Map<string, z.infer<typeof user>>()
@@ -577,6 +603,7 @@ export async function GET(request: Request) {
         profile?.address,
       ].find((a) => a?.city || a?.state)
       const shipping = [r.shipping, detail?.shipping, first?.shipping]
+      if (shipping.some(hasFlexSignal)) skipFlex.add(r.item_id)
       return {
         itemId: r.item_id,
         sellerId: r.seller_id,
@@ -598,9 +625,51 @@ export async function GET(request: Request) {
         sharedWinner,
       }
     })
+    const checksAllowed = !stop && (await allowChecks)
+    const checkFlex =
+      input.data.check_flex === "1" &&
+      checksAllowed &&
+      confirmedCatalog &&
+      !!product_id &&
+      offset === 0 &&
+      !variation_id &&
+      !end.aborted
+    if (
+      winnerItemId &&
+      (!winner ||
+        !singleItem.safeParse(winner).success ||
+        hasFlexSignal(shippingSchema.safeParse(winner.shipping).data))
+    )
+      skipFlex.add(winnerItemId)
+    const flexIds = checkFlex
+      ? [...new Set(input.data.candidate_ids)].filter(
+          (key) =>
+            key !== catalog && !ambiguous.has(key) && !disputed.has(key) && !skipFlex.has(key),
+        )
+      : []
+    const flex = await checkCatalogFlex(flexIds, accessToken, end)
+    if (input.data.check_flex || !result || !info || page.results.length !== listedCount) {
+      console.warn(
+        "[catalog-offers] coverage",
+        JSON.stringify({
+          product: !!info,
+          restricted: denied,
+          winner: !!winner,
+          winnerOnly,
+          page: !!result,
+          received: page.results.length,
+          valid: seen.size,
+          bulk: { candidates: candidates.length, ...bulkCoverage, ok: details.size },
+          flex: flex.coverage,
+        }),
+      )
+    }
+    if (!result && !rows.length && !info?.name && !flexIds.length)
+      return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     return jsonOk({
       organizationId,
-      canCheckPurchaseLimits: !stop && (await allowChecks),
+      canCheckPurchaseLimits: checksAllowed,
+      ...(input.data.check_flex ? { flexByItem: flex.flexByItem } : {}),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))
         .digest("hex"),

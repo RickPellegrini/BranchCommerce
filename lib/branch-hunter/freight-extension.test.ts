@@ -570,6 +570,121 @@ describe("Destaque da oferta e logística por anúncio", () => {
     ).toEqual(["Coleta", "Flex", "Turbo", "ME1", "Agência", "—", "—"])
   })
 })
+describe("Logística complementar no pacote do site", () => {
+  const cellModes = (w: Fields) =>
+    w.offerRows.children.map((tr) => tr.children[4].children.map((pill) => pill.textContent))
+  async function show(html: string, data: Record<string, unknown> = {}) {
+    const app = calculator("Ferro a vapor", 259.99, () => ({}))
+    await vi.advanceTimersByTimeAsync(40)
+    app.readPage.mockResolvedValueOnce(publicResponse(html))
+    app.sendMessage.mockResolvedValueOnce({ ...catalog, ...data })
+    await app.widgets.seeOffers.onclick?.()
+    return app
+  }
+  it("vincula cada confirmação do Flex à sua oferta mesmo sem a lista da API", async () => {
+    const { widgets, sendMessage } = await show(
+      publicCard("MLB1", "/loja/arno", "269", "99", true) +
+        publicCard("MLB2", "/loja/casas-bahia", "290", "50") +
+        publicCard("MLB3", "/loja/casas-bahia", "290", "50") +
+        publicCard("MLB4", "/loja/casas-bahia", "290", "50"),
+      {
+        flexByItem: [
+          { itemId: "MLB3", active: true },
+          { itemId: "MLB1", active: false },
+          { itemId: "MLB2", active: false },
+          { itemId: "MLB9999", active: true },
+        ],
+      },
+    )
+    const params = sendMessage.mock.calls.find(([m]) => m.type === "BRANCH_CATALOG")?.[0].params
+    expect(params).toMatchObject({ check_flex: "1", candidate_ids: "MLB2,MLB3,MLB4,MLB1" })
+    expect(cellModes(widgets)).toEqual([["FULL"], ["Sem Flex"], ["Flex"], []])
+    widgets.byMode.value = "self_service"
+    widgets.byMode.onchange?.()
+    expect(cellModes(widgets)).toEqual([["Flex"]])
+    expect(widgets.offerRows.children[0].children[4].children[0].title).toContain("Consulta Flex")
+  })
+  it("exclui IDs ambíguos, status inválidos, ofertas divergentes e respostas contraditórias", async () => {
+    const { widgets, sendMessage } = await show(
+      [1, 2, 3, 4, 5, 6, 7, 8]
+        .map((n) =>
+          publicCard("MLB" + n, "/loja/a", String(260 + n)).replace(
+            "&amp;official",
+            ({
+              1: "&amp;variation_id=5",
+              2: "&amp;seller_id=errado",
+              3: "&amp;pdp_filters=x",
+              4: "&amp;seller_id=25",
+            }[n] ?? "") + "&amp;official",
+          ),
+        )
+        .join(""),
+      {
+        offers: [
+          { itemId: "MLB4", sellerId: "26", price: 264 },
+          { itemId: "MLB5", sellerId: "25", price: 265.5 },
+        ],
+        flexByItem: [
+          ...[1, 2, 3, 4, 5, 6].map((n) => ({ itemId: "MLB" + n, active: true })),
+          { itemId: "MLB6", active: false },
+          { itemId: "MLB7", active: "true" },
+          { itemId: "MLB8", active: 1 },
+        ],
+      },
+    )
+    expect(
+      sendMessage.mock.calls.find(([m]) => m.type === "BRANCH_CATALOG")?.[0].params.candidate_ids,
+    ).toBe("MLB4,MLB5,MLB6,MLB7,MLB8")
+    expect(cellModes(widgets).flat()).toEqual([])
+  })
+  it("aplica sinais públicos explícitos e mantém o tempo de preparo distinto da modalidade", async () => {
+    const snippets = [
+      "<span>ME1</span>",
+      '<svg><use href="#flex_icon"></use></svg>',
+      '<svg class="ui-pdp-icon--flex"></svg>',
+      '<span data-logistic-type="xd_drop_off"></span>',
+      '<span hidden data-logistic-type="self_service"></span>',
+      '<span aria-hidden="true">ME1</span>',
+      "<span>Chegará hoje</span>",
+      '<div class="ui-pdp-s-stock-information"><p class="ui-pdp-stock-information__title"><span>As datas de entrega incluem os 10 dias necessários para deixar o produto pronto.</span></p></div>',
+    ]
+    const { widgets } = await show(
+      snippets
+        .map((m, i) =>
+          publicCard("MLB" + (i + 1), "/loja/a", String(100 + i)).replace(
+            '<div class="ui-pdp-shipping">',
+            i === 2 ? m + '<div class="ui-pdp-shipping">' : '<div class="ui-pdp-shipping">' + m,
+          ),
+        )
+        .join(""),
+    )
+    expect(cellModes(widgets)).toEqual([["ME1"], ["Flex"], ["Flex"], ["Agência"], [], [], [], []])
+    expect(
+      widgets.offerRows.children[7].children[3].children.map((el) => el.textContent),
+    ).toContain("10 dias de preparo")
+  })
+  it("só usa o serviço nomeado na oferta em estoque do produto e preço conferidos", async () => {
+    const offers = [1, 2, 3, 4].map((i) => ({
+      "@type": "Offer",
+      url: "https://www.mercadolivre.com.br/p/MLB68773047?item_id=MLB" + i,
+      price: i === 2 ? 2 : 299,
+      priceCurrency: "BRL",
+      availability: "https://schema.org/InStock",
+      shippingDetails: {
+        "@type": "OfferShippingDetails",
+        name: i === 4 ? "Retirada na agência" : "Mercado Envios Flex",
+        doesNotShip: i === 3,
+      },
+    }))
+    const { widgets } = await show(
+      offers.map((_, i) => publicCard("MLB" + (i + 1), "/loja/a", "299")).join("") +
+        '<script type="application/ld+json">' +
+        JSON.stringify({ "@type": "Product", offers }) +
+        "</script>",
+    )
+    expect(cellModes(widgets)).toEqual([["Flex"], [], [], []])
+  })
+})
 it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", async () => {
   const { widgets, readPage, sendMessage } = calculator("Ferro", 410, () => ({}))
   await vi.advanceTimersByTimeAsync(25)
@@ -957,9 +1072,17 @@ describe("Estoque automático no ZIP", () => {
 describe("Conferência sucessiva de disponibilidade no ZIP de produção", () => {
   const origin = "https://www.mercadolivre.com.br"
   const values = (w: Fields) => w.offerRows.children.map((tr) => tr.children[2].textContent)
+  const modes = (w: Fields) =>
+    w.offerRows.children.map((row) => row.children[4].children.map((pill) => pill.textContent))
+  const withSeal = (card: string, seal: string) =>
+    card.replace(
+      '<div class="ui-pdp-shipping">',
+      '<div class="ui-pdp-shipping"><span>' + seal + "</span>",
+    )
+  type AdaptCard = (card: string, itemId: string, quantity: number) => string
   // Each response is the entire filtered list. Change its order for every
   // other quantity, with two identical storefronts and two equal prices.
-  function list(q: number, limits: number[]) {
+  function list(q: number, limits: number[], adaptCard?: AdaptCard) {
     const label = "Quantidade: " + q + (q === 1 ? " unidade" : " unidades")
     const trigger =
       '<button role="combobox" class="ui-pdp-buybox__quantity__trigger" aria-label="' +
@@ -971,10 +1094,12 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       if (limit < q) return []
       const store = i === 1 || i === 2 ? "iguais" : "loja-" + i
       const price = i === 1 || i === 2 ? "290" : String(270 + 15 * i)
-      return publicCard("MLB" + (i + 1), "/loja/" + store, price).replace(
+      const itemId = "MLB" + (i + 1)
+      const card = publicCard(itemId, "/loja/" + store, price).replace(
         '<div class="ui-pdp-s-table__row">',
         '<div class="ui-pdp-s-table__row"><button class="ui-pdp-action--primary">Comprar agora</button>',
       )
+      return adaptCard ? adaptCard(card, itemId, q) : card
     })
     return trigger + (q % 2 ? items : items.reverse()).join("")
   }
@@ -1007,6 +1132,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     limits: number[],
     offers: Record<string, unknown>[] = [],
     access: Record<string, unknown> = { canCheckPurchaseLimits: true },
+    adaptCard?: AdaptCard,
   ) {
     const api = calculator("Ferro a vapor", 410, () => ({
       shippingEstimate: { source: "item", cost: 27.05 },
@@ -1024,10 +1150,10 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         await new Promise((resolve) => setTimeout(resolve, 2000))
       if (qty > 1 && scenario === "wrong-product") url.pathname = "/p/MLB999/s"
       const current = qty > 1 && scenario === "wrong-quantity" ? 1 : qty
-      let html = list(current, limits)
+      let html = list(current, limits, adaptCard)
       if (scenario === "iron-filter") {
         // The 10-row cap can hide a different seller that appears at 4 units.
-        html = list(current, current >= 4 ? [...limits, 4] : limits)
+        html = list(current, current >= 4 ? [...limits, 4] : limits, adaptCard)
       }
       if (
         (scenario === "shipping-cutoff" && qty > 32) ||
@@ -1207,6 +1333,121 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(widgets.colMode.hidden).toBe(true)
     expect(text("offerStatus")).toContain("Lista parcial")
     expect(text("offerTime")).toContain("Limites de compra conferidos")
+  })
+
+  it("aproveita selos por anúncio da mesma loja e preço sem alterar as consultas nem as quantidades", async () => {
+    const limits = [18, 2, 100]
+    const control = await start("ok", limits)
+    const sequence = await control.finish()
+    const { widgets, finish } = await start("ok", limits, [], undefined, (card, id, q) => {
+      if (id === "MLB2" && q === 2) return withSeal(card, "Envios Flex")
+      if (id === "MLB3" && q === 4) return withSeal(card, "Mercado Envios Coleta")
+      return card
+    })
+    expect(await finish()).toEqual(sequence)
+    expect(values(widgets)).toEqual(values(control.widgets))
+    expect(values(widgets)).toEqual(["≈ 18", "≈ 2", "≥ 100"])
+    expect(widgets.colMode.hidden).toBe(false)
+    expect(modes(widgets)).toEqual([[], ["Flex"], ["Coleta"]])
+    expect(widgets.byMode.children.map((option) => option.textContent)).toEqual([
+      "Logística",
+      "Coleta",
+      "Flex",
+    ])
+    widgets.byMode.value = "self_service"
+    widgets.byMode.onchange?.()
+    expect(values(widgets)).toEqual(["≈ 2"])
+    widgets.byMode.value = "cross_docking"
+    widgets.byMode.onchange?.()
+    expect(values(widgets)).toEqual(["≥ 100"])
+    widgets.clearFilters.onclick?.()
+    expect(modes(widgets)).toEqual([[], ["Flex"], ["Coleta"]])
+  })
+
+  it("mantém os sinais iniciais e a negativa de Flex da API e descarta modalidades adicionais conflitantes", async () => {
+    const { widgets, finish } = await start(
+      "ok",
+      [8, 8, 100],
+      [
+        {
+          itemId: "MLB1",
+          sellerId: "75",
+          price: 270,
+          logistics: "cross_docking",
+          flexActive: false,
+        },
+      ],
+      undefined,
+      (card, id, q) => {
+        if (id === "MLB1" && q === 2) return withSeal(card, "Envios Flex")
+        if (id === "MLB2" && q === 1) return withSeal(card, "Envios Full")
+        if (q === 2) return withSeal(card, "Postagem em agência")
+        if (q === 4) return withSeal(card, "Mercado Envios Coleta")
+        return card
+      },
+    )
+    await finish()
+    expect(modes(widgets)).toEqual([["Coleta"], ["FULL"], []])
+    expect(widgets.byMode.children.map((option) => option.textContent)).toEqual([
+      "Logística",
+      "Coleta",
+      "FULL",
+    ])
+  })
+
+  it.each(["preço", "vendedor", "loja", "vendedor da API"] as const)(
+    "rejeita selo de página de quantidade com divergência de %s",
+    async (field) => {
+      const offers =
+        field === "vendedor da API" ? [{ itemId: "MLB1", sellerId: "75", price: 270 }] : []
+      const { widgets, finish } = await start("ok", [4, 100], offers, undefined, (card, id, q) => {
+        if (id !== "MLB1") return card
+        if (field === "vendedor" || (field === "vendedor da API" && q === 2))
+          card = card.replace(
+            "item_id=MLB1",
+            "item_id=MLB1&amp;seller_id=" + (q === 2 ? "96" : "75"),
+          )
+        if (q !== 2) return card
+        if (field === "preço") card = card.replace(">270<", ">271<")
+        if (field === "loja") card = card.replace("/loja/loja-0", "/loja/outra")
+        return withSeal(card, "Envios Flex")
+      })
+      await finish()
+      expect(widgets.colMode.hidden).toBe(true)
+      expect(widgets.byMode.children.map((option) => option.textContent)).not.toContain("Flex")
+      expect(values(widgets)[1]).toBe("≥ 100")
+    },
+  )
+
+  it.each(["destination", "variant"] as const)(
+    "remove selos adicionais e ignora a página divergente após mudança de %s",
+    async (scenario) => {
+      const { widgets, finish } = await start(scenario, [4, 100], [], undefined, (card, id, q) => {
+        if (id === "MLB1" && q === 2) return withSeal(card, "Envios Flex")
+        if (id === "MLB2" && q === 4) return withSeal(card, "Envios Full")
+        return card
+      })
+      expect(await finish()).toEqual([1, 2, 4])
+      expect(widgets.colMode.hidden).toBe(true)
+      expect(widgets.byMode.children.map((option) => option.textContent)).toEqual(["Logística"])
+      expect(values(widgets)).toEqual(["≥ 1", "≥ 1"])
+    },
+  )
+
+  it("ignora o selo de uma oferta com entrega bloqueada e aproveita o da oferta válida na mesma página", async () => {
+    const { widgets, finish } = await start(
+      "mixed-delivery",
+      [14, 100, 100],
+      [],
+      undefined,
+      (card, id, q) => {
+        if (q !== 16) return card
+        return withSeal(card, id === "MLB2" ? "Envios Flex" : "Envios Full")
+      },
+    )
+    await finish()
+    expect(modes(widgets)).toEqual([[], ["Flex"], []])
+    expect(values(widgets)).toEqual(["≈ 14", "≥ 100", "≥ 8"])
   })
 
   it("preserva as 32 unidades já aceitas nas duas ofertas iguais e continua nas outras lojas após a recusa de entrega de 100", async () => {

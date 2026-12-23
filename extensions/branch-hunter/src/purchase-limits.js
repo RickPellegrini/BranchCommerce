@@ -144,7 +144,17 @@
     })
   }
 
-  function create({ base, product, rows, main, readPublic, valid, signal, update }) {
+  function create({
+    base,
+    product,
+    rows,
+    main,
+    readPublic,
+    valid,
+    signal,
+    update,
+    observeShipping,
+  }) {
     if (
       !base ||
       base.quantity !== 1 ||
@@ -285,6 +295,15 @@
         }
         if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
       }
+      // Reuse only confirmed matches. Optional enrichment cannot cancel a
+      // quantity check, change its bounds or cause another marketplace request.
+      if (observeShipping && matched.size) {
+        try {
+          observeShipping([...matched].map((id) => batch.cards.get(id)))
+        } catch {
+          /* Stock results remain independent of shipping labels. */
+        }
+      }
       return changed
     }
 
@@ -390,6 +409,7 @@
           if (batch.variant !== base.variant || batch.destination !== base.destination) {
             states.clear()
             note = "Variação ou destino mudou"
+            observeShipping?.(null)
             break
           }
           if (apply(batch)) changedOffers = true

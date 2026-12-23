@@ -6,103 +6,117 @@
   const stockTools = globalThis.BranchOfferStock
   const limits = globalThis.BranchPurchaseLimits
   const dialog = `<style>
- #offers .stockData{min-width:78px;font-weight:650;white-space:nowrap}
- #offers .stockExact,#offers .stockReported{color:#09654b}
- #offers .stockChecked{color:#086a50;font-weight:700}
- #offers .stockLower,#offers .stockRange{color:#245f98}
- #offers .stockMuted{color:var(--muted);font-weight:450}
- #offers #colStock{white-space:nowrap}
- @keyframes branchStockSpin{to{transform:rotate(1turn)}}
- #offers #colStock[aria-busy=true]::after,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{content:"";display:inline-block;box-sizing:border-box;width:12px;height:12px;margin-left:6px;vertical-align:-2px;border:2px solid #b9dfd2;border-top-color:#087352;border-right-color:#087352;border-radius:50%;animation:branchStockSpin .8s linear infinite}
- @media(min-width:736px){#offers:has(#offerTable:not([hidden])) #offerStatus::after{display:none}}
- @media(prefers-reduced-motion:reduce){#offers #colStock[aria-busy=true]::after,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{animation:none}}
- #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
- #seeOffers:hover,#moreOffers:hover{background:#dff3e8;border-color:#71b49a}
- #offers {margin:auto;width:min(710px,94vw);max-width:none;max-height:85dvh;overflow:hidden;border:none;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 20px 70px #072d2533; font:inherit}
+ #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#eff2ff;border:1px solid #c2cdfa;color:#30439c;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
+ #seeOffers:hover,#moreOffers:hover{background:#e4e9ff;border-color:#8296e8}
+ #offers{
+   --ink:#17243b;--muted:#516078;--stroke:#dfe6f0;--light:#f5f7fb;--primary:#3446a1;--tint:#ebefff;--link:#174780;
+   margin:auto;width:min(925px,95vw);max-width:none;max-height:85dvh;overflow:hidden;
+   border:none;padding:0;border-radius:16px;background:white;color:var(--ink);
+   box-shadow:0 20px 72px #0c1a3b38,0 3px 14px #0c1a3b12;
+   font:inherit;font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums
+ }
  #offers[open]{display:flex;flex-direction:column}
- #offers::backdrop{background:#0c221f91}
- #offers .top{display:flex;gap:12px;align-items:center;padding:18px 20px;border-bottom:1px solid var(--stroke)}
- #offers .top>.ico{background:var(--tint);color:var(--primary);width:36px;height:36px;padding:8px;border-radius:11px}
- #offers h2{font-size:17px;letter-spacing:-.35px;margin:0;line-height:1.3}
- #offerStatus{color:var(--muted);font-size:12px;margin-top:3px}
- #closeOffers{margin-left:auto;flex:none;border:0;border-radius:50%;cursor:pointer;width:34px;height:34px;background:var(--light);font-size:20px}
- #closeOffers:hover{background:#e1eae6}
- #offerLink{display:block;text-align:center;background:#f4faf6;color:var(--primary);font-weight:600;padding:14px 16px}
- #offers .scroll{overflow:auto;overscroll-behavior:contain}
- #offers table{width:100%;border-spacing:0;font:inherit}
- #offers th,#offers td{padding:12px 16px;text-align:left;border-bottom:1px solid #edf1ef}
- #offers th{background:#f5f8f6;position:sticky;top:0;color:var(--muted);font-size:12px;font-weight:550}
- #offers td:first-child{font-weight:600;overflow-wrap:anywhere}
- #offers td:nth-child(2),#offers th:nth-child(2){text-align:right;font-weight:650;white-space:nowrap}
- #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#eff3f6;color:#465d68;padding:3px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
- #offers .fulfillment{color:#007349;background:#daf6e8;font-weight:800;font-style:italic}
- #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
- #offers a{color:#09654b;text-decoration:underline;text-underline-offset:3px}
- #offers .official,#offers .level{display:block;font-size:11px;color:#1465aa}
- #offers .level{color:#465d68} #offers td:nth-child(4){color:var(--muted);font-size:12px}
+ #offers::backdrop{background:#111d32a1}
  #offers [hidden]{display:none!important}
- #offers .detail{display:block;color:var(--muted);font-weight:400;font-size:11px;line-height:1.4;margin-top:3px;white-space:normal}
- #offers .interest{color:#087352}
- #offers td:nth-child(4){max-width:175px;line-height:1.4}
- #moreOffers{margin:12px auto}
-
- #offers{width:min(925px,95vw);font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums}
- #offers .top{padding:16px 19px}
+ #offers a{color:var(--link);text-decoration:underline;text-decoration-color:#99afcc;text-underline-offset:3px}
+ #offers a:hover{color:#153ab2;text-decoration-color:currentColor}
+ #offers :is(a,button,select,summary):focus-visible,#seeOffers:focus-visible{outline:2px solid #3646c9;outline-offset:2px}
+ #offers .top{display:flex;gap:12px;align-items:center;padding:16px 19px;border-bottom:1px solid var(--stroke)}
+ #offers .top>.ico{background:var(--tint);color:var(--primary);width:36px;height:36px;padding:8px;border-radius:11px}
  #offers .top div{min-width:0}
- #offers h2{font-size:16px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ #offers h2{font-size:16px;font-weight:700;letter-spacing:-.25px;margin:0;line-height:1.35;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ #offerStatus{color:var(--muted);font-size:12px;margin-top:3px}
+ #closeOffers{margin-left:auto;flex:none;border:0;border-radius:50%;cursor:pointer;width:34px;height:34px;background:var(--light);color:#394a66;font-size:20px}
+ #closeOffers:hover{background:#e6eaf3;color:var(--ink)}
+
  #offers .toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:11px 16px;border-bottom:1px solid var(--stroke)}
- #offers select,#offers .action{min-width:0;max-width:195px;background:white;border:1px solid var(--stroke);font:inherit;font-size:12px;font-weight:550;color:#294b40;padding:7px 9px;border-radius:8px;cursor:pointer}
- #offers select:focus-visible,#offers summary:focus-visible{outline:2px solid var(--primary)}
+ #offers select,#offers .action{min-width:0;max-width:195px;background:white;border:1px solid #cbd6e5;font:inherit;font-size:12px;font-weight:550;color:#30415f;padding:7px 9px;border-radius:8px;cursor:pointer}
  #offers select:disabled{display:none}
- #offers .action:hover,#offers select:hover{background:var(--light)}
- #offers #offerHistoryToggle[hidden]+#offerHelpToggle{margin-left:auto}
- #offers #offerHelpToggle{font-weight:700;border-radius:50%;width:29px;height:29px;padding:0}
- #offers #offerHelp,#offers #offerHistory{background:#f5faf7;color:#35584c;border-bottom:1px solid var(--stroke);padding:12px 16px;font-size:12px;max-height:25dvh;overflow:auto}
- #offers #offerHistory{background:#f7fafc}
+ #offers .action:hover,#offers select:hover{background:var(--light);border-color:#a7b5cc}
+ #offers select:has(option:checked:not([value=""])),#offers .action[aria-expanded=true]{background:var(--tint);color:var(--primary);border-color:#a8b6f5}
+ #offers #offerHistoryToggle,#offers #offerHistoryToggle[hidden]+#offerHelpToggle{margin-left:auto}
+ #offers #offerHistoryToggle{color:var(--primary)}
+ #offers #offerHelpToggle{font-weight:700;border-radius:50%;width:31px;height:31px;padding:0}
+ #offers #offerHelp,#offers #offerHistory{background:#f4f6ff;color:#334469;border-bottom:1px solid var(--stroke);padding:12px 16px;font-size:12px;max-height:25dvh;overflow:auto}
  #offers #offerHistoryList>div{padding:3px 0;display:flex;gap:8px;justify-content:space-between}
  #offers #offerHistoryList span{text-align:right}
- #offers .foot{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--stroke);font-size:11px;color:var(--muted)}
- #offers #offerLink{background:transparent;padding:0;font-size:12px}
- #offers #offerHistoryToggle{margin-left:auto;color:var(--primary)}
- #offers #offerHistoryToggle[aria-expanded=true]{background:var(--tint)}
  #offers #offerEmpty{padding:18px;color:var(--muted);text-align:center}
- #offers th,#offers td{padding:11px 14px;vertical-align:middle}
- #offers th{z-index:1}
- #offers .winner{--row-color:#fff8e7;--stripe:#d69312;--tag-bg:#ffeabb;--tag-ink:#784404}
- #offers .featured{--row-color:#edf9f6;--stripe:#14836c;--tag-bg:#d1f1e8;--tag-ink:#095844}
+ #offers .foot{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--stroke);font-size:12px;color:var(--muted);background:#fafbfe}
+ #offers #offerLink{display:block;text-align:center;font-size:12px;font-weight:600}
+ #moreOffers{margin:12px auto}
+
+ #offers .scroll{overflow:auto;overscroll-behavior:contain;min-height:0}
+ #offers table{width:100%;border-spacing:0;font:inherit}
+ #offers th,#offers td{padding:11px 14px;text-align:left;vertical-align:middle;border-bottom:1px solid #e7ebf2}
+ #offers th{background:#f1f4fa;position:sticky;z-index:1;top:0;color:#435470;font-size:12px;font-weight:600}
+ #offers tbody tr:not(.winner,.featured):is(:hover,:focus-within){background:#f8faff}
+ #offers td:first-child{font-weight:600;overflow-wrap:anywhere}
+ #offers .number,#offers td:nth-child(2),#offers th:nth-child(2){text-align:right;white-space:nowrap}
+ #offers td:nth-child(2){font-size:14px;font-weight:700;letter-spacing:-.15px}
+ #offers td:nth-child(4){max-width:175px;color:#394c69;font-size:12px;line-height:1.45}
+ #offers td:nth-child(5){color:var(--muted)}
+ #offers .detail,#offers .location,#offers .level,#offers .medal,#offers .official{display:block;color:var(--muted);font-size:11.5px;font-weight:400;letter-spacing:normal;line-height:1.4;margin-top:2px;white-space:normal}
+ #offers .official{font-weight:600;color:#215b98}
+ #offers .interest{color:#08684d;font-weight:500}
+ #offers .medal{color:#7b4e06;font-weight:600}
+
+ #offers .featured{--row-color:#f0f3ff;--stripe:#5262d5;--tag-bg:#dce3ff;--tag-ink:#293a91}
+ #offers .winner{--row-color:#fff9eb;--stripe:#c0870e;--tag-bg:#ffe9b2;--tag-ink:#704100}
  #offers :is(.winner,.featured){background:var(--row-color)}
  #offers :is(.winner,.featured)>td:first-child{box-shadow:inset 4px 0 var(--stripe)}
- #offers .winning{display:flex;width:fit-content;align-items:center;gap:5px;font-size:11px;line-height:1.35;font-weight:650;color:var(--tag-ink);background:var(--tag-bg);border-radius:6px;padding:3px 7px;margin-top:5px}
+ #offers .winning{display:flex;width:fit-content;align-items:center;gap:5px;font-size:11.5px;line-height:1.35;font-weight:650;color:var(--tag-ink);background:var(--tag-bg);border-radius:6px;padding:3px 7px;margin-top:5px}
  #offers .winning svg{width:15px;height:15px;flex:none}
+ #offers .featured .winning svg{color:#3a4ebe}
  #offers .winner .winning svg{color:#945804}
- @media(max-width:735px){#offers :is(.winner,.featured){box-shadow:inset 4px 0 var(--stripe)}#offers :is(.winner,.featured)>td:first-child{box-shadow:none}}
- #offers .level{display:flex;align-items:center;gap:6px;margin-top:3px}
+ #offers .level{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
  #offers .level i{display:inline-block;width:43px;height:4px;border-radius:2px;background:linear-gradient(to right,#ef6959 0 17%,transparent 17% 21%,#fb984a 21% 38%, transparent 38% 42%,#e2bc17 42% 59%,transparent 59% 63%,#89c466 63% 80%,transparent 80% 84%,#049064 84%);position:relative}
  #offers .level i:after{content:'';position:absolute;width:6px;height:6px;top:-2px;border:1px solid white;border-radius:50%;box-shadow:0 0 0 1px currentColor;background:currentColor;left:var(--pos)}
  #offers .r1 i{--pos:0%;color:#c05041}#offers .r2 i{--pos:21%;color:#dc7119}#offers .r3 i{--pos:42%;color:#b7990c}#offers .r4 i{--pos:63%;color:#5e993b}#offers .r5 i{--pos:84%;color:#038055}
- #offers .medal{color:#6d4a0b;font-size:11px;font-weight:600;display:block}
- #offers .pill+.pill{margin-left:4px}
- #offers .xd_drop_off{color:#654498;background:#f4edfe}
- #offers .cross_docking{color:#974e11;background:#fff0da}
- #offers .number{font-weight:550;white-space:nowrap;text-align:right}
- #offers .location{font-size:11px;color:var(--muted);display:block;font-weight:450;margin-top:3px}
- #offers .type{color:#64429b;background:#f1edfa}
- #offers .classic{color:#20596f;background:#edf6fa}
- #offers .scroll{min-height:0}
+
+ #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#edf1f7;color:#3d506a;padding:3px 7px;margin:2px 4px 2px 0;border-radius:6px;font-weight:600;white-space:nowrap;line-height:1.35}
+ #offers .fulfillment{color:#006743;background:#d9f7e9;font-weight:800;font-style:italic}
+ #offers .self_service{color:#164f9b;background:#dfedff}
+ #offers .cross_docking{color:#6139a6;background:#f0e8ff}
+ #offers .xd_drop_off{color:#933f05;background:#ffebd9}
+ #offers .drop_off{color:#086371;background:#d9f5f7}
+ #offers .custom{color:#47516c;background:#edf0f7}
+ #offers .turbo{color:#9d2258;background:#fde7f1}
+ #offers .me1{color:#674f26;background:#f5eee0}
+ #offers .no_flex{color:#4a566b;background:#f3f5f8;font-weight:500}
+ #offers .preparation{display:block;color:#924309;font-weight:600;font-size:11.5px;margin-top:3px}
+ #offers .type{color:#62338b;background:#f6eaff}
+ #offers .classic{color:#24546f;background:#e6f2f9}
+
+ #offers .stockData{min-width:78px;font-weight:650;font-size:13px}
+ #offers .stockExact,#offers .stockReported{color:#096045}
+ #offers .stockChecked{color:#08634d;font-weight:700}
+ #offers .stockLower,#offers .stockRange{color:#245993}
+ #offers .stockMuted{color:var(--muted);font-weight:500}
+ #offers #colStock{white-space:nowrap;min-width:96px}
+ @keyframes branchStockSpin{to{transform:rotate(1turn)}}
+ #offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{content:"";display:inline-block;box-sizing:border-box;width:12px;height:12px;vertical-align:-2px;border:2px solid #c5cff4;border-top-color:#4255ba;border-right-color:#4255ba;border-radius:50%;animation:branchStockSpin .8s linear infinite}
+ #offers #colStock[aria-busy=true]::before{margin-right:6px}
+ #offers:has(#colStock[aria-busy=true]) #offerStatus::after{margin-left:6px}
+ @media(min-width:736px){#offers:has(#offerTable:not([hidden])) #offerStatus::after{display:none}}
+ @media(prefers-reduced-motion:reduce){#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{animation:none}}
+ @media(forced-colors:active){#offers .winning,#offers .pill{outline:1px solid CanvasText}#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{border-color:CanvasText CanvasText transparent transparent}}
+
  #offers .mobileName{display:none}
  @media(max-width:735px){
  #offers .top{padding:12px;gap:8px} #offers .top>.ico{display:none}
  #offers h2{font-size:14px}
  #offers .toolbar{padding:8px 10px;gap:5px}
- #offers select{font-size:11px;max-width:43%;padding:7px 4px}
- #offers .action{font-size:11px}
+ #offers select{max-width:43%;padding:7px 4px}
  #offers thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #offers tbody,#offers table{display:block}
  #offers tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,42%);gap:7px;padding:12px 14px;border-bottom:1px solid var(--stroke)}
+ #offers :is(.winner,.featured){box-shadow:inset 4px 0 var(--stripe)}
+ #offers :is(.winner,.featured)>td:first-child{box-shadow:none}
  #offers td{border:0;padding:0} #offers td:nth-child(even){text-align:right}
  #offers .number{text-align:left;white-space:normal}
  #offers .mobileName{display:block;color:var(--muted);font-size:11px;font-weight:400}
- #offers .foot{padding:8px 12px}
+ #offers td:nth-child(5)::before{content:"Logística";display:block;font-size:11px;font-weight:400}
+ #offers .foot{padding:8px 12px;font-size:11.5px}
  }
  </style>
  <dialog id="offers" aria-labelledby="offersTitle" lang="pt-BR">
@@ -133,48 +147,84 @@
     "4_light_green": "Verde-clara",
     "5_green": "Verde",
   }
-  function publicLogistics(card, rendered = false) {
-    const found = new Set()
-    const hidden =
-      '[hidden],[aria-hidden="true"],[inert],[style*="display:none" i],[style*="display: none" i]'
-    const sections = ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section"
-    for (const scope of card.querySelectorAll(
-      rendered ? sections + ", .ui-pdp-icon--full, .ui-pdp-icon--flex" : sections,
+  const hiddenShipping =
+    '[hidden],[aria-hidden="true"],[inert],[style*="display:none" i],[style*="display: none" i]'
+  function handlingTime(card, rendered) {
+    const pattern =
+      /as datas de entrega incluem os (\d{1,3}) dias necessários para deixar o produto pronto\./iu
+    for (const el of card.querySelectorAll(
+      ".ui-pdp-s-stock-information .ui-pdp-stock-information__title",
     )) {
+      if (
+        el.closest(hiddenShipping) ||
+        el.querySelector(hiddenShipping) ||
+        (rendered && !el.getClientRects().length)
+      )
+        continue
+      const match = el.textContent.replace(/\s+/g, " ").match(pattern)
+      if (match && Number(match[1]) > 0) return Number(match[1])
+    }
+    return null
+  }
+  // Only shipping service names and seller-side labels. A faster delivery,
+  // free shipping or a pickup point cannot establish the seller's logistics.
+  function serviceLabel(value) {
+    if (typeof value !== "string" || value.length > 110) return null
+    const label = value.trim().replace(/\s+/g, " ")
+    if (/^(?:mercado )?(?:envios? )?flex$/iu.test(label)) return "self_service"
+    if (/^(?:(?:mercado )?(?:envios? )?full|armazenado e enviado pelo full)$/iu.test(label))
+      return "fulfillment"
+    if (/^(?:mercado )?envios? (?:com )?coletas?$|^coletado pelo mercado livre$/iu.test(label))
+      return "cross_docking"
+    if (/^(?:mercado )?envios? turbo$/iu.test(label)) return "turbo"
+    if (/^(?:me1|(?:mercado )?envios? (?:1|me1))$/iu.test(label)) return "me1"
+    if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/iu.test(label))
+      return "xd_drop_off"
+    return null
+  }
+  function publicLogistics(card, rendered = false, services = []) {
+    const found = new Set()
+    for (const label of services) {
+      const mode = serviceLabel(label)
+      if (mode) found.add(mode)
+    }
+    const hidden = hiddenShipping
+    const sections =
+      ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section, .ui-pdp-icon--full, .ui-pdp-icon--flex, [data-logistic-type]"
+    for (const scope of card.querySelectorAll(sections)) {
       if (scope.closest(hidden)) continue
       for (const node of [
         scope,
         ...scope.querySelectorAll(
-          "[aria-label], [title], img[alt], svg, svg title, span, .ui-pdp-icon--full, .ui-pdp-icon--flex",
+          "[aria-label], [title], img[alt], svg, svg title, svg use, span, .ui-pdp-icon--full, .ui-pdp-icon--flex",
         ),
       ]) {
         if (node.closest(hidden) || (rendered && !node.getClientRects?.().length)) continue
         const classes = (node.getAttribute("class") || "").split(/\s+/)
         if (classes.includes("ui-pdp-icon--full")) found.add("fulfillment")
         if (classes.includes("ui-pdp-icon--flex")) found.add("self_service")
-        // Delivery speed or pickup by the buyer never establish a seller's mode.
+        const symbol = node.getAttribute("href") || node.getAttribute("xlink:href")
+        if (symbol === "#full_icon") found.add("fulfillment")
+        if (symbol === "#flex_icon") found.add("self_service")
+        const code = node.getAttribute("data-logistic-type")
+        if (code !== "no_flex" && Object.hasOwn(modes, code)) found.add(code)
         for (const value of [
           node.getAttribute("aria-label"),
           node.getAttribute("title"),
           node.getAttribute("alt"),
           node.querySelector(hidden) ? null : node.textContent,
         ]) {
-          const label = value?.trim().replace(/\s+/g, " ")
-          if (/^(?:mercado )?(?:envios? )?flex$/i.test(label)) found.add("self_service")
-          if (/^(?:mercado )?(?:envios? )?full$/i.test(label)) found.add("fulfillment")
-          if (
-            /^(?:mercado )?envios? (?:com )?coletas?$|^coletado pelo mercado livre$/iu.test(label)
-          )
-            found.add("cross_docking")
-          if (/^(?:mercado )?envios? turbo$/iu.test(label)) found.add("turbo")
-          if (/^(?:mercado )?envios? (?:1|me1)$/iu.test(label)) found.add("me1")
-          if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/i.test(label))
-            found.add("xd_drop_off")
+          const mode = serviceLabel(value)
+          if (mode) found.add(mode)
         }
       }
     }
     const flexActive = found.delete("self_service") ? true : null
-    return { logistics: found.size === 1 ? [...found][0] : null, flexActive }
+    return {
+      logistics: found.size === 1 ? [...found][0] : null,
+      flexActive,
+      unclearMode: found.size > 1,
+    }
   }
 
   // Only consume explicit Offer data already attached to this page. An
@@ -234,7 +284,16 @@
                 previous.inventory?.high !== inventory?.high))
           )
             confirmed.set(id, null)
-          else confirmed.set(id, { price, inventory })
+          else {
+            const services = previous?.services ?? []
+            for (const detail of [].concat(offer.shippingDetails ?? [])) {
+              if (detail?.["@type"] !== "OfferShippingDetails" || detail.doesNotShip === true)
+                continue
+              if (typeof detail.name === "string" && services.length < 12)
+                services.push(detail.name)
+            }
+            confirmed.set(id, { price, inventory, services })
+          }
         }
       }
     }
@@ -316,8 +375,12 @@
       const matched = meta?.price === value / 100 ? meta : null
       const ignoreMain =
         (availability.has(itemId) && !matched) || url.searchParams.has("variation_id")
+      const ignoreShipping =
+        ignoreMain || url.searchParams.has("pdp_filters") || (sellerIds.length && !sellerId)
       const row = {
         delivery,
+        handlingDays: ignoreShipping ? null : handlingTime(card, doc === document),
+        ignoreShipping: !!ignoreShipping,
         payment,
         sales,
         ignoreMain,
@@ -340,7 +403,7 @@
         sellerId,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        ...publicLogistics(card, doc === document),
+        ...(ignoreShipping ? {} : publicLogistics(card, doc === document, matched?.services)),
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
@@ -397,6 +460,7 @@
     custom: "Próprio",
     turbo: "Turbo",
     me1: "ME1",
+    no_flex: "Sem Flex",
   }
   const plans = { gold_pro: "Premium", gold_special: "Clássico" }
   const medals = {
@@ -413,7 +477,7 @@
     const { buybox, ...main } = result
     return { ...main, shipping: publicLogistics(buybox, true) }
   }
-  function combine(rows, visible, winner, main) {
+  function combine(rows, visible, winner, main, checkedFlex, observed) {
     const merged = new Map(),
       stores = new Map()
     for (const card of visible.values()) {
@@ -443,6 +507,7 @@
         publicUnits: samePrice ? card.publicUnits : null,
         inStock: samePrice && card.inStock,
         delivery: card.delivery,
+        handlingDays: samePrice ? card.handlingDays : null,
         payment: samePrice ? card.payment : null,
         logistics: row.logistics || (samePrice && !card.ignoreMain ? card.logistics : null),
         flexActive: row.flexActive ?? (samePrice && !card.ignoreMain ? card.flexActive : null),
@@ -452,8 +517,11 @@
     // never becomes an official winner or a winner event in history.
     const primary = main?.shipping && merged.get(main.id)
     if (primary && primary.store === main.store && !primary.ignoreMain) {
-      if (!primary.logistics) primary.logistics = main.shipping.logistics
-      if (primary.flexActive == null && main.shipping.flexActive === true) primary.flexActive = true
+      if (!visible.get(main.id)?.ignoreShipping) {
+        if (!primary.logistics) primary.logistics = main.shipping.logistics
+        if (primary.flexActive == null && main.shipping.flexActive === true)
+          primary.flexActive = true
+      }
       if (!winner?.itemId && ![...merged.values()].some((r) => r.winner)) primary.featured = true
     }
     const sorted = [...merged.values()].sort(
@@ -467,11 +535,46 @@
       const ids = stores.get(r.store)
       r.storeKey = r.sellerId || (ids?.size === 1 ? [...ids][0] : r.store)
       r.nickname = r.nickname || "Vendedor " + r.sellerId
+      const card = visible.get(r.itemId)
+      const api = rows.get(r.itemId)
+      r.modeSource = api?.logistics ? "API de anúncios" : "Página da oferta"
+      r.flexSource = api?.flexActive === true ? "API de anúncios" : "Página da oferta"
+      if (
+        !r.ignoreMain &&
+        (!card || (!card.ignoreShipping && r.price === card.price && r.store === card.store))
+      ) {
+        const flex = checkedFlex.get(r.itemId)
+        if (typeof flex === "boolean") {
+          r.flexActive = api?.flexActive === false ? false : flex
+          r.flexSource = "Consulta Flex do Mercado Livre"
+          r.noFlex = !flex && api?.flexActive !== true
+        }
+      }
+      if (
+        card &&
+        !r.ignoreMain &&
+        !card.ignoreShipping &&
+        r.price === card.price &&
+        r.store === card.store
+      ) {
+        const extra = observed.get(r.itemId)
+        if (extra && (!extra.sellerId || !r.sellerId || extra.sellerId === r.sellerId)) {
+          if (!r.logistics && !card.unclearMode && extra.mode) {
+            r.logistics = extra.mode
+            r.modeSource = "Página da oferta durante a conferência de estoque"
+          }
+          if (r.flexActive == null && extra.flex) {
+            r.flexActive = true
+            r.flexSource = "Página da oferta durante a conferência de estoque"
+          }
+        }
+      }
       r.modes =
         labelFor(modes, r.logistics) && !(r.logistics === "self_service" && r.flexActive === false)
           ? [r.logistics]
           : []
       if (r.flexActive === true && !r.modes.includes("self_service")) r.modes.push("self_service")
+      if (r.noFlex && !r.modes.length) r.modes.push("no_flex")
     }
     return sorted
   }
@@ -611,6 +714,8 @@
       const { item_id, variation_id, product_id, candidate_ids } = read()
       const seq = ++generation,
         rows = new Map(),
+        checkedFlex = new Map(),
+        observed = new Map(),
         history = new Map()
       controller = new AbortController()
       const signal = controller.signal
@@ -669,6 +774,50 @@
         }
       }
       let mainUnits = !variation_id && product ? readMain(product, item_id) : null
+      const mergedRows = () => combine(rows, visible, winner, mainUnits, checkedFlex, observed)
+      function observeShipping(cards) {
+        if (!valid()) return
+        if (!cards) {
+          if (observed.size) {
+            observed.clear()
+            paint()
+          }
+          return
+        }
+        let dirty = false
+        for (const card of cards) {
+          if (
+            card.ignoreShipping ||
+            card.deliveryBlocked ||
+            !(card.logistics || card.flexActive || card.unclearMode)
+          )
+            continue
+          const initial = visible.get(card.itemId)
+          const official = rows.get(card.itemId)
+          if (
+            !initial ||
+            initial.ignoreShipping ||
+            initial.store !== card.store ||
+            initial.price !== card.price ||
+            (official && official.price !== card.price)
+          )
+            continue
+          const last = observed.get(card.itemId)
+          const ids = new Set(
+            [initial.sellerId, card.sellerId, official?.sellerId, last?.sellerId].filter(Boolean),
+          )
+          if (ids.size > 1) continue
+          const conflict =
+            last?.conflict ||
+            card.unclearMode ||
+            (last?.mode && card.logistics && last.mode !== card.logistics)
+          const mode = conflict ? null : card.logistics || last?.mode || null
+          const flex = !!(last?.flex || card.flexActive === true)
+          observed.set(card.itemId, { mode, flex, conflict, sellerId: [...ids][0] })
+          if (last?.mode !== mode || last?.flex !== flex) dirty = true
+        }
+        if (dirty) paint()
+      }
       function clear() {
         stockCells.clear()
         body.replaceChildren()
@@ -692,7 +841,7 @@
       stockBusy(true)
       signal.addEventListener("abort", () => stockBusy(false), { once: true })
       function paint(updateFilters = true) {
-        const all = combine(rows, visible, winner, mainUnits)
+        const all = mergedRows()
         if (updateFilters)
           for (const [select, name, keys, label] of filters) {
             const selected = select.value,
@@ -767,15 +916,26 @@
           )
           stockCells.set(row.itemId, { row, el: stockCell })
           if (quantity.hint) stockCell.title = quantity.hint
-          cell(tr, fields.colDelivery, row.delivery, "Entrega")
+          const delivery = cell(tr, fields.colDelivery, row.delivery, "Entrega")
+          if (row.handlingDays)
+            add(
+              delivery,
+              "small",
+              row.handlingDays + (row.handlingDays === 1 ? " dia" : " dias") + " de preparo",
+              "preparation",
+            )
           const target = cell(tr, fields.colMode, row.modes.length ? "" : null)
           if (!row.modes.length)
             target.title =
               "O ML não identificou a logística desta oferta. O prazo de entrega sozinho não confirma Flex, Coleta ou Agência."
           for (const mode of row.modes) {
             const pill = add(target, "span", modes[mode], "pill " + mode)
-            if (mode === "self_service")
-              pill.title = "Flex ativo no anúncio. A entrega depende do destino."
+            pill.title =
+              mode === "no_flex"
+                ? "O Mercado Livre confirmou que o anúncio está sem Flex. A modalidade principal não foi informada."
+                : mode === "self_service"
+                  ? row.flexSource + " · Flex ativo no anúncio. A entrega depende do destino."
+                  : row.modeSource + " · " + modes[mode]
             if (mode === "fulfillment")
               pill.insertAdjacentHTML(
                 "afterbegin",
@@ -839,6 +999,8 @@
             for (const card of cards.values()) {
               card.publicUnits = null
               card.inStock = false
+              card.logistics = card.flexActive = card.handlingDays = null
+              card.ignoreShipping = true
             }
           visible = cards
           if (
@@ -856,16 +1018,30 @@
         const candidates = first
           ? candidate_ids ||
             [...visible.keys()]
-              .filter((id) => id !== product && id !== item_id)
+              .filter((id) => id !== product && id !== item_id && !visible.get(id).ignoreShipping)
+              .sort(
+                (a, b) => Number(!!visible.get(a).logistics) - Number(!!visible.get(b).logistics),
+              )
               .slice(0, item_id ? 19 : 20)
               .join(",") ||
             undefined
           : undefined
+        // The standalone site can receive explicit listing IDs. They are
+        // never displayed unless the API confirms the corresponding row.
+        const siteCandidates = candidate_ids && location.origin !== origin
+        const checkFlex = !!(
+          first &&
+          !variation_id &&
+          product_id &&
+          candidates &&
+          (siteCandidates || (limits && !candidate_ids && !limits.blocked()))
+        )
         const result = await request("BRANCH_CATALOG", {
           item_id,
           variation_id,
           product_id,
           candidate_ids: candidates,
+          ...(checkFlex ? { check_flex: "1" } : {}),
           organizationId: org,
           offset,
         })
@@ -896,6 +1072,23 @@
         winnerId = result.winnerId
         winner = result.winnerDetails
         restricted = !!result.restricted
+        if (checkFlex && Array.isArray(result.flexByItem)) {
+          const sent = new Set(candidates.split(","))
+          for (const entry of result.flexByItem) {
+            if (
+              !sent.has(entry?.itemId) ||
+              (!siteCandidates && !visible.has(entry.itemId)) ||
+              typeof entry.active !== "boolean"
+            )
+              continue
+            checkedFlex.set(
+              entry.itemId,
+              checkedFlex.has(entry.itemId) && checkedFlex.get(entry.itemId) !== entry.active
+                ? null
+                : entry.active,
+            )
+          }
+        }
         if (result.productName) $("offersTitle").textContent = result.productName
         const count = rows.size
         for (const row of result.offers) {
@@ -942,7 +1135,8 @@
             comparison = limits.create({
               base,
               product,
-              rows: combine(rows, visible, winner, mainUnits),
+              rows: mergedRows(),
+              observeShipping,
               main: mainUnits,
               readPublic,
               valid,
@@ -959,7 +1153,7 @@
         if (first && !comparison) finishStock()
         if (!result.historyTicket || !(rows.size || visible.size)) return
         ticket = result.historyTicket
-        const entries = first ? combine(rows, visible, winner, mainUnits) : result.offers
+        const entries = first ? mergedRows() : result.offers
         const saved = await request("BRANCH_CATALOG_HISTORY", {
           ticket,
           rows: entries.slice(0, 500).map(({ itemId, price }) => ({ itemId, price })),
@@ -976,7 +1170,7 @@
         $("offerHistoryToggle").hidden = !history.size
         paintHistory(
           [...history.values()].sort((a, b) => b.at - a.at),
-          combine(rows, visible, winner, mainUnits).filter(matchesFilters),
+          mergedRows().filter(matchesFilters),
         )
       }
       more.onclick = load
