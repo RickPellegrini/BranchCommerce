@@ -96,7 +96,12 @@ export async function GET(request: Request) {
     const connection = await getValidMlConnection(userId, current.organization._id)
     // Catalog pages frequently omit condition and dimensions. For a pre-sale
     // simulation, default to new only when the caller has not supplied a condition.
-    const shippingCondition = condition ?? (auto_shipping === "true" ? "new" : undefined)
+    const shippingCondition =
+      condition === "not_specified" && auto_shipping === "true"
+        ? "new"
+        : (condition ?? (auto_shipping === "true" ? "new" : undefined))
+    const shippingAttempts: { source: "item" | "dimensions"; outcome: string; status?: number }[] =
+      []
     let shippingCost: number | null = null
     let shippingSource: "item" | "dimensions" | null = null
     let billableWeight = siteParams.billable_weight
@@ -142,12 +147,27 @@ export async function GET(request: Request) {
           const shipping = response.coverage.all_country
           shippingCost = shipping.list_cost ?? null
           billableWeight = shipping.billable_weight ?? billableWeight
+          shippingAttempts.push({
+            source: source.item_id ? "item" : "dimensions",
+            outcome: shippingCost === null ? "no_cost" : "quoted",
+          })
           if (shippingCost !== null) {
             shippingSource = source.item_id ? "item" : "dimensions"
             break
           }
-        } catch {
-          // An unavailable shipping quote is unknown, not zero.
+        } catch (error) {
+          const status =
+            error &&
+            typeof error === "object" &&
+            "status" in error &&
+            typeof error.status === "number"
+              ? error.status
+              : undefined
+          shippingAttempts.push({
+            source: source.item_id ? "item" : "dimensions",
+            outcome: "failed",
+            ...(status ? { status } : {}),
+          })
         }
       }
     if (!billableWeight && !item_id && !dimensions && !feeOnly)
@@ -285,6 +305,15 @@ export async function GET(request: Request) {
       automaticReference,
       categoryEstimate,
       shippingDiagnostic,
+      shippingDebug: {
+        attempts: shippingAttempts,
+        hasDimensions: Boolean(dimensions),
+        hasBillableWeight: Boolean(billableWeight),
+        hasItem: Boolean(item_id),
+        condition: shippingCondition ?? null,
+        logistics: siteParams.logistic_type ?? null,
+        categoryFallback: shippingDiagnostic ?? (categoryEstimate ? "estimated" : "not_used"),
+      },
       referenceWeightSource: automaticReference != null ? referenceWeightSource : null,
       // Table is an explicitly confirmed reference for eligible new goods.
       // A package's physical weight alone is not a billable weight.

@@ -171,7 +171,7 @@
       @container (max-width: 230px) {.brand{display:none}.pair{grid-template-columns:minmax(0,1fr)}.plan-title:after{display:none}.fees b{font-size:12px}.plans button{padding:6px}.payout small{display:none}}
     </style>
     <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
-      <header>${icon("calculator")}Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter</span></header>
+      <header>${icon("calculator")}Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter ${chrome.runtime.getManifest().version}</span></header>
       ${field("price", "Preço de venda")}
       <div><span class="caption">${icon("tag")}Tipo de anúncio</span>
         <div class="plans" role="group" aria-label="Tipo de anúncio">
@@ -208,6 +208,11 @@
       <div id="assumptions" class="summary-note"></div>
       <div id="message" role="status"></div>
       <button id="retry" hidden type="button">Tentar novamente</button>
+      <details id="diagnostic" hidden>
+        <summary>Diagnóstico do frete</summary>
+        <pre id="diagnosticText" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px"></pre>
+        <button id="copyDiagnostic" type="button">Copiar diagnóstico</button>
+      </details>
     </article>`
     shadow.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
@@ -323,6 +328,19 @@
       $("taxValue").textContent = money(tax)
       $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
       $("productCost").textContent = money(value("cost"))
+      $("diagnostic").hidden = busy || Number.isFinite(shipping) || manualShipping
+      $("diagnosticText").textContent = JSON.stringify(
+        {
+          version: chrome.runtime.getManifest().version,
+          categorySource: item?.categorySource ?? null,
+          hasCategory: Boolean(item?.category),
+          hasDimensions: Boolean(item?.dimensions),
+          quote: q?.shippingDebug ?? null,
+          error: errors[plan] ?? null,
+        },
+        null,
+        2,
+      )
       $("retry").hidden =
         busy ||
         (!!item && !(price > 0)) ||
@@ -333,7 +351,7 @@
           : busy
             ? "Consultando valores…"
             : !q
-              ? "Informe a tarifa manualmente para ajustar a simulação."
+              ? errors[plan] || "Não foi possível consultar o anúncio."
               : [
                   q?.categoryEstimate && !manualShipping
                     ? "Frete estimado por " +
@@ -499,11 +517,20 @@
           $(mode).checked = true
         }
         refresh()
-      } catch {
+      } catch (error) {
         if (alive() && seq === revision) {
+          errors[plan] = error?.message || "Não foi possível identificar o anúncio."
           busy = false
           render()
         }
+      }
+    }
+    $("copyDiagnostic").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText($("diagnosticText").textContent)
+        $("copyDiagnostic").textContent = "Copiado"
+      } catch {
+        $("copyDiagnostic").textContent = "Selecione o texto acima"
       }
     }
     $("retry").onclick = loadItem
