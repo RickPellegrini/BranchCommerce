@@ -20,6 +20,7 @@ import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-s
 import { useMutation, useQuery } from "convex/react"
 import { api } from "@/convex/_generated/api"
 import { SaleCostPanel } from "./sale-cost-panel"
+import { ShippingValidation } from "./shipping-validation"
 import { normalizeItemId } from "@/lib/mercadolivre/item-images"
 import { OrderProduct, ProductCell, useProductImages } from "./product-image"
 import { Button, Input } from "./primitives"
@@ -687,6 +688,13 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
                 </section>
               </div>
               <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
+              {!home && (
+                <ShippingValidation
+                  key={organizationId + month}
+                  organizationId={organizationId}
+                  month={month}
+                />
+              )}
             </>
           )}
           {financial && !financial.complete && (

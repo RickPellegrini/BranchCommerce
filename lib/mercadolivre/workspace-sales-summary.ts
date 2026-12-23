@@ -2,6 +2,7 @@ import { z } from "zod"
 import { normalizeItemId } from "./item-images"
 
 const order = z.object({
+  seller: z.object({ id: z.union([z.number(), z.string()]) }).nullish(),
   id: z.union([z.string(), z.number()]),
   status: z.string().nullish(),
   shipping: z.object({ id: z.union([z.string(), z.number()]).nullish() }).nullish(),
@@ -11,6 +12,7 @@ const order = z.object({
   order_items: z
     .array(
       z.object({
+        listing_type_id: z.string().nullish(),
         quantity: z.number().int().nonnegative().nullish(),
         unit_price: z.number().finite().nonnegative().nullish(),
         sale_fee: z.number().finite().nonnegative().nullish(),
