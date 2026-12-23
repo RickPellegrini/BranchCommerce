@@ -263,7 +263,7 @@
           ? q.shippingCost.toFixed(2).replace(".", ",")
           : ""
       }
-      const autoShipping = q?.shippingCost ?? q?.automaticReference
+      const autoShipping = q?.shippingCost ?? q?.automaticReference ?? q?.categoryEstimate?.cost
       const manualShipping = custom
       const shipping = manualShipping ? value("shipping") : autoShipping
       const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
@@ -333,6 +333,15 @@
             : !q
               ? "Informe a tarifa manualmente para ajustar a simulação."
               : [
+                  q?.categoryEstimate && !manualShipping
+                    ? "Frete estimado por " +
+                      q.categoryEstimate.count +
+                      (q.categoryEstimate.source === "account"
+                        ? " anúncios semelhantes da conta (confiança "
+                        : " anúncios semelhantes do mercado (confiança ") +
+                      (q.categoryEstimate.confidence === "medium" ? "média" : "baixa") +
+                      ")."
+                    : "",
                   item?.referenceOffer
                     ? "Cotação estimada usando a oferta vencedora como referência."
                     : "",

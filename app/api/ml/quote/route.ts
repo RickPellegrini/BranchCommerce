@@ -1,3 +1,8 @@
+import {
+  categoryPackageEstimate,
+  billableGrams,
+} from "@/lib/mercadolivre/category-shipping-estimate"
+import { quoteSellerShipping } from "@/lib/mercadolivre/seller-shipping-quote"
 import { estimateGreenShipping } from "@/lib/mercadolivre/shipping-reference"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -178,6 +183,73 @@ export async function GET(request: Request) {
           automaticReference = estimateGreenShipping(siteParams.price, weight)
       }
     }
+    // Only after direct quotes and observed measurements fail, use a representative
+    // package from comparable listings belonging to this seller.
+    let categoryEstimate: {
+      cost: number
+      count: number
+      confidence: "low" | "medium"
+      method: "quote" | "table"
+      source: "account" | "marketplace"
+    } | null = null
+    if (
+      auto_shipping === "true" &&
+      free_shipping === "true" &&
+      condition === "new" &&
+      shippingCost === null &&
+      automaticReference === null &&
+      !dimensions &&
+      !billableWeight &&
+      !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
+    ) {
+      const sample = await categoryPackageEstimate(
+        organizationId,
+        connection.mlUserId,
+        siteParams.category_id,
+        siteParams.logistic_type,
+        (path, signal) => fetchMlApi(path, connection.accessToken, signal),
+      )
+      if (sample) {
+        const quote = await quoteSellerShipping(
+          connection.mlUserId,
+          {
+            price: siteParams.price,
+            listingType: siteParams.listing_type_id,
+            mode: siteParams.shipping_mode,
+            logistics: sample.logistics,
+            condition,
+            freeShipping: true,
+            dimensions: sample.dimensions,
+          },
+          (path, signal) => fetchMlApi(path, connection.accessToken, signal),
+        )
+        let cost = quote.cost
+        let method: "quote" | "table" = "quote"
+        if (cost == null) {
+          const seller = z
+            .object({ reputation: z.object({ level_id: z.string().nullish() }).nullish() })
+            .safeParse(
+              await fetchMlApi<unknown>(
+                `/users/${connection.mlUserId}`,
+                connection.accessToken,
+                AbortSignal.timeout(4000),
+              ).catch(() => null),
+            )
+          if (seller.success && seller.data.reputation?.level_id === "5_green") {
+            cost = estimateGreenShipping(siteParams.price, billableGrams(sample.dimensions) ?? 0)
+            method = "table"
+          }
+        }
+        if (cost != null)
+          categoryEstimate = {
+            cost,
+            count: sample.count,
+            confidence: sample.confidence,
+            method,
+            source: sample.source,
+          }
+      }
+    }
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries({
       ...siteParams,
@@ -206,6 +278,7 @@ export async function GET(request: Request) {
       shippingCost,
       shippingSource,
       automaticReference,
+      categoryEstimate,
       referenceWeightSource: automaticReference != null ? referenceWeightSource : null,
       // Table is an explicitly confirmed reference for eligible new goods.
       // A package's physical weight alone is not a billable weight.
