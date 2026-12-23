@@ -4,6 +4,7 @@ import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import { Download, Home, Wallet, Briefcase, Store, Settings, Lock } from "lucide-react"
 import Link from "next/link"
 import { useState, type ReactNode } from "react"
+import extensionManifest from "@/extensions/branch-hunter/manifest.json"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { ModuleKey } from "@/components/layout/authenticated-module-page"
@@ -18,6 +19,8 @@ import { CompanyAvatar } from "./company-logo"
 import { Button } from "./primitives"
 import { useTheme } from "next-themes"
 import { SunMoon } from "lucide-react"
+
+const extensionDownload = `/api/branch-hunter/download?v=${extensionManifest.version}`
 
 type Props = { module: ModuleKey; administrativeCategory?: AdminDocumentCategory }
 const nav = [
@@ -125,7 +128,7 @@ export function Workspace({ module, administrativeCategory }: Props) {
           Analise preços, tarifas e avaliações na página do produto.
         </p>
         <Button asChild>
-          <a href="/api/branch-hunter/download">
+          <a href={extensionDownload}>
             <Download /> Baixar extensão
           </a>
         </Button>
@@ -171,7 +174,7 @@ export function Workspace({ module, administrativeCategory }: Props) {
             <Settings size={19} />
             Configurações
           </Link>
-          <a href="/api/branch-hunter/download">
+          <a href={extensionDownload}>
             <Download size={19} />
             Baixar extensão
           </a>

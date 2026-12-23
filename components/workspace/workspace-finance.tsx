@@ -1,4 +1,5 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import { ChartNoAxesCombined, Wallet, FileSpreadsheet } from "lucide-react"
 import { useState, type FormEvent } from "react"
@@ -127,7 +128,12 @@ export function WorkspaceFinance({
       {!home && tab === "cash" && (
         <>
           <div>
-            <h2 className="text-lg font-semibold">Controle de caixa</h2>
+            <div className="bc-help-title">
+              <h2 className="text-lg font-semibold">Controle de caixa</h2>
+              <HelpHint label="Controle de caixa">
+                Registra entradas e saídas financeiras nas datas informadas.
+              </HelpHint>
+            </div>
             <p className="text-sm text-muted-foreground">
               Entradas e despesas registradas no sistema. Não somadas ao faturamento do Mercado
               Livre para evitar duplicidade.

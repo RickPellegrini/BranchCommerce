@@ -1,7 +1,8 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
-import { calculateProfit } from "@/extensions/branch-hunter/src/domain/profit-core"
+import { calculateScenario } from "@/extensions/branch-hunter/src/domain/profit-core"
 import { Input } from "./primitives"
 import { Button } from "./primitives"
 import { ShippingReference } from "./shipping-reference"
@@ -35,14 +36,25 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
   const [source, setSource] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-  const calculated = calculateProfit(
+  const scenario = calculateScenario(
     Object.fromEntries(
       Object.entries(values).map(([key, value]) => [
         key,
         value.trim() === "" ? NaN : Number(value),
       ]),
-    ) as Parameters<typeof calculateProfit>[0],
+    ) as Parameters<typeof calculateScenario>[0],
   )
+  const calculated = scenario.result
+  const missingLabels: Record<string, string> = {
+    productCost: "custo de aquisição",
+    marketplaceFee: "tarifa",
+    shipping: "frete",
+    tax: "imposto",
+    packaging: "embalagem",
+    full: "Full",
+    credit: "crédito Flex",
+    otherCosts: "outros custos",
+  }
   async function quote(listingType = context.listing_type_id) {
     setBusy(true)
     setError("")
@@ -52,6 +64,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
         listing_type_id: listingType,
         organizationId,
         price: values.price,
+        auto_shipping: "true",
       })
       if (!context.dimensions) params.delete("dimensions")
       const res = await fetch(`/api/ml/quote?${params}`, { cache: "no-store" })
@@ -59,7 +72,10 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
       if (!res.ok || !json.ok || json.data.organizationId !== organizationId)
         throw new Error(json.error ?? "Tarifa indisponível.")
       setFixedFee(json.data.fixedFee ?? null)
-      const shipping = json.data.shippingCost
+      const reference = json.data.automaticReference
+      const hasReference =
+        typeof reference === "number" && Number.isFinite(reference) && reference >= 0
+      const shipping = json.data.shippingCost ?? (hasReference ? reference : null)
       const validShipping =
         typeof shipping === "number" && Number.isFinite(shipping) && shipping >= 0
       setValues((v) => ({
@@ -71,9 +87,9 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
             ? { shipping: "" }
             : {}),
       }))
-      setShippingApi(validShipping)
-      if (validShipping || json.data.fixedFee > 0) setShippingReference(false)
-      if (context.dimensions && !validShipping)
+      setShippingApi(validShipping && !hasReference)
+      setShippingReference(hasReference && json.data.shippingCost == null)
+      if (context.dimensions && !validShipping && !hasReference)
         setError(
           "Tarifa consultada, mas o frete não foi retornado. Use a referência oficial ou informe o custo.",
         )
@@ -122,12 +138,19 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border bg-card p-6 space-y-4">
-          <h2 className="font-semibold">Valores da venda (R$)</h2>
+          <div className="bc-help-title">
+            <h2 className="font-semibold">Valores da venda (R$)</h2>
+            <HelpHint label="Valores da venda">
+              Informe os valores por unidade para simular o resultado. Custos desconhecidos devem
+              ser preenchidos antes de confiar no lucro.
+            </HelpHint>
+          </div>
           {(
             [
               ["price", "Preço de venda"],
               ["productCost", "Custo de aquisição"],
 
+              ["marketplaceFee", "Tarifa de venda (manual ou consultada)"],
               ["shipping", "Frete"],
               ["tax", "Impostos"],
               ["packaging", "Embalagem por unidade"],
@@ -196,7 +219,13 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
         </section>
         <div className="space-y-4">
           <section className="rounded-2xl border bg-card p-6 space-y-3">
-            <h2 className="font-semibold">Consultar tarifa oficial</h2>
+            <div className="bc-help-title">
+              <h2 className="font-semibold">Consultar tarifa</h2>
+              <HelpHint label="Tarifa">
+                A consulta usa o preço e o tipo de anúncio. O frete depende dos dados de envio
+                disponíveis.
+              </HelpHint>
+            </div>
             {(
               [
                 ["category_id", "ID da categoria MLB"],
@@ -237,14 +266,25 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                 />
               </label>
             ))}
-            <label className="grid gap-1 text-sm">
-              Frete grátis
-              <select
-                className="rounded-lg border bg-background p-2"
+            <div className="bc-option-card">
+              <div>
+                <div className="bc-help-title">
+                  <strong>Frete grátis</strong>
+                  <HelpHint label="Frete grátis">
+                    O comprador pode receber frete grátis e o vendedor ainda pagar pelo envio.
+                  </HelpHint>
+                </div>
+                <p>Grátis para o comprador.</p>
+              </div>
+              <input
+                className="bc-switch"
+                type="checkbox"
+                role="switch"
+                aria-label="Frete grátis para o comprador"
                 disabled={busy}
-                value={context.free_shipping}
+                checked={context.free_shipping === "true"}
                 onChange={(e) => {
-                  setContext((c) => ({ ...c, free_shipping: e.target.value }))
+                  setContext((c) => ({ ...c, free_shipping: String(e.target.checked) }))
                   setValues((v) => ({
                     ...v,
                     marketplaceFee: "",
@@ -254,11 +294,8 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
                   setShippingReference(false)
                   setSource("")
                 }}
-              >
-                <option value="false">Não</option>
-                <option value="true">Sim</option>
-              </select>
-            </label>
+              />
+            </div>
             <label className="grid gap-1 text-sm">
               Condição
               <select
@@ -314,14 +351,34 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
           )}
           {shippingReference && (
             <p className="bc-subtle">
-              Frete estimado pela tabela oficial; não é cobrança confirmada.
+              Frete estimado pela tabela para produto novo e reputação verde. Categorias especiais
+              podem variar.
             </p>
           )}
           <section className="rounded-2xl bg-emerald-900 p-6 text-white space-y-2">
-            <h2 className="text-sm text-emerald-100">Lucro estimado por unidade</h2>
+            <div className="bc-help-title">
+              <h2 className="text-sm text-emerald-100">
+                {scenario.missing.includes("shipping")
+                  ? "Informe o frete para calcular"
+                  : scenario.missing.length
+                    ? "Lucro simulado parcial"
+                    : "Lucro estimado por unidade"}
+              </h2>
+              <HelpHint label="Lucro estimado">
+                Resultado após descontar os custos informados. A margem divide o lucro pelo preço de
+                venda; o ROI considera o custo investido.
+              </HelpHint>
+            </div>
             <p className="text-4xl font-semibold">
               {calculated ? money(calculated.netProfit) : "—"}
             </p>
+            {scenario.missing.length > 0 && (
+              <p className="text-sm text-emerald-100">
+                {scenario.missing.includes("shipping")
+                  ? "O frete é necessário para calcular o lucro e a margem."
+                  : `Sem incluir ${scenario.missing.map((key) => missingLabels[key] || key).join(", ")}. Preencha os valores para refinar a margem.`}
+              </p>
+            )}
             {calculated ? (
               <div className="grid grid-cols-2 gap-3 text-sm">
                 <p>
@@ -355,7 +412,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
               </div>
             ) : (
               <p className="text-sm text-emerald-100">
-                Preencha todos os custos, inclusive zero quando aplicável.
+                Preencha o preço e o frete para simular a margem.
               </p>
             )}
           </section>

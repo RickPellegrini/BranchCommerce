@@ -34,6 +34,9 @@
         truck:
           '<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8z"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
         tag: '<path d="M3 3h9l9 9-9 9-9-9z"/><circle cx="8" cy="8" r="1.5"/>',
+        percent:
+          '<path d="M5 19 19 5"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
+        receipt: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8"/>',
         wallet: '<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5l14-3v3m0 7h4"/>',
       }
       return `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
@@ -45,6 +48,11 @@
           <input inputmode="decimal" id="${key}" value="${value}" placeholder="0,00" autocomplete="off">
         </span>
       </label>`
+    const hint = (label, description) =>
+      `<details class="hint"><summary aria-label="Ajuda: ${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.5 1-1.5 1.5-1.5 3m0 2v1"/></svg></summary><span class="hint-text">${description}</span></details>`
+    const modeCard = (id, title, description, help, checked = false) =>
+      `<div class="mode-card"><div class="mode-copy"><div class="mode-heading">${title}${hint(title, help)}</div><small>${description}</small></div>
+      <label class="switch"><input type="radio" name="freight" id="${id}" aria-label="${title}" ${checked ? "checked" : ""}><span></span></label></div>`
     const types = { gold_special: "Clássico", gold_pro: "Premium" }
     shadow.innerHTML = `<style>
       :host {display:block; width:100%; max-width:490px; min-width:0; margin:16px 0;
@@ -62,16 +70,6 @@
       .caption .ico {color:#8b5e12;margin-right:4px}
       .freight-title {display:flex;align-items:center;gap:6px;color:#176b79;font-weight:650}
       .freight-title .ico {background:#dff3f6;padding:4px;box-sizing:content-box;border-radius:6px}
-      .freight-help {color:#46646b;font-size:11px;display:block;margin:3px 0 5px}
-      .modes {background:#f1f6f6;border-radius:8px;padding:3px 7px}
-      .reference {margin-top:8px;border:1px solid #cbdde5;background:#f0f7fa;border-radius:8px;padding:8px;color:#365763;font-size:12px}
-      .reference summary {cursor:pointer;font-weight:600}
-      .reference label {display:flex;align-items:flex-start;gap:5px;margin:7px 0}
-      .reference input[type=checkbox] {accent-color:#137854}
-      .reference a {color:#176b79;text-decoration:underline}
-      .reference .input {height:32px}
-      .line .ico {color:#98641b;margin-right:4px}
-      .payout .ico {color:#16775b}
       .plans button:last-child {border-color:#d7c9ea}
       .plans button:last-child[aria-pressed=true] {background:#f2ebfc;color:#66409a;border-color:#8055b5;box-shadow:inset 0 0 0 .5px #8055b5}
       .plans button:last-child[aria-pressed=true] .plan-title:after {background:#8055b5;border-color:#8055b5}
@@ -103,13 +101,45 @@
       .modes {display:flex;flex-wrap:wrap;gap:2px 16px;justify-content:space-between}
       .row {min-height:32px;justify-content:flex-start;font-weight:500}
       .row:has(:checked) {color:#0a6045;font-weight:600}
-      .row input {accent-color:#147653;cursor:pointer;width:15px;height:15px;flex:none}
+      .modes {display:grid;background:transparent;padding:0;gap:8px}
+      .mode-card {position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;
+        padding:10px;border:1px solid #dce4df;border-radius:10px;background:#fff}
+      .mode-card:has(input:checked) {border-color:#b9d9ca;background:#f4faf6}
+      .mode-copy {min-width:0}
+      .mode-heading {display:flex;align-items:center;gap:3px;font-weight:650;color:#253e32}
+      .mode-copy small {display:block;font-weight:400;line-height:1.35}
+      .switch {position:relative;display:block;width:38px;height:22px;flex:none;cursor:pointer}
+      .switch input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}
+      .switch span {display:block;width:100%;height:100%;background:#c5d0c9;border-radius:20px;pointer-events:none}
+      .switch span:after {content:"";display:block;width:16px;height:16px;margin:3px;background:white;border-radius:50%;transition:transform .15s}
+      .switch input:checked + span {background:#21805d}
+      .switch input:checked + span:after {transform:translateX(16px)}
+      .switch input:focus-visible + span {outline:2px solid #21805d;outline-offset:2px}
+      .hint {position:relative;display:inline-block;font-size:12px;font-weight:400}
+      .hint summary {list-style:none;display:grid;place-items:center;width:22px;height:22px;color:#687970;cursor:pointer}
+      .hint summary::-webkit-details-marker {display:none}
+      .hint summary:focus-visible {outline:2px solid #21805d;border-radius:50%}
+      .hint svg {width:15px;height:15px}
+      .hint-text {position:absolute;top:100%;left:0;z-index:5;width:190px;padding:9px 11px;border-radius:8px;background:#20372d;color:white;box-shadow:0 4px 12px #10271c26}
+      @media (prefers-reduced-motion:reduce) {.switch span:after {transition:none}}
       #manual {margin-top:7px}
-      .line {font-size:12px;color:#455c52;min-height:23px}
-      .line b {color:#1d362c;font-weight:600}
-      .payout {border-top:1px solid #e1e9e3;padding-top:9px;margin-top:6px;color:#173c30;font-size:14px;font-weight:650}
-      .payout b {font-size:16px;letter-spacing:-.25px}
-      .payout small {display:block}
+      .summary {display:grid;gap:0}
+      .line {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;
+        border-bottom:1px solid #e4e9e6;font-size:12px;color:#52665d}
+      .line:last-child {border-bottom:0}
+      .line-label,.amount {display:flex;align-items:center;gap:4px;min-width:0}
+      .line-label {flex-wrap:wrap}
+      .line-label > .ico {width:14px;height:14px;margin:0;color:#537466}
+      .line .hint summary {width:17px;height:20px}
+      .line .hint svg {width:13px;height:13px}
+      .line b {color:#20372d;font-weight:650;white-space:nowrap}
+      .amount {flex:none}
+      .amount small {font-size:10px;font-weight:400}
+      .badge {padding:2px 5px;border-radius:5px;background:#e4f5eb;color:#17694d;font-size:10px;font-weight:600;white-space:nowrap}
+      .result-line,.result-line b,.result-line .line-label > .ico {color:#265fc2}
+      .mode-card {padding:6px 9px;min-height:40px}
+      .modes {gap:5px}
+      .mode-copy small {font-size:10px}
       .box {background:#edf8f1;color:#0c5b40;border-radius:10px;padding:12px;font-weight:500;font-size:12px}
       .box.loss {background:#fff1ef;color:#a02822}
       #profit {display:block;font-size:24px;font-weight:700;letter-spacing:-.6px}
@@ -140,33 +170,41 @@
       <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
       <div>
         <div class="freight-title">${icon("truck")}Frete</div>
-        <small class="freight-help">Grátis para o comprador pode ter custo para o vendedor.</small>
         <div class="modes" role="radiogroup" aria-label="Frete">
-          <label class="row"><input type="radio" name="freight" id="free" checked>Grátis ao comprador</label>
-          <label class="row"><input type="radio" name="freight" id="custom">Frete personalizado</label>
+          ${modeCard("free", "Frete grátis", "Grátis para o comprador.", "O vendedor pode pagar parte ou todo o envio. O valor exibido considera o custo do vendedor quando disponível.", true)}
+          ${modeCard("custom", "Frete personalizado", "Informe o custo do envio.", "Substitui o custo estimado do vendedor pelo valor que você informar. Escolher esta opção não altera o frete anunciado.")}
         </div>
-        <details class="reference" id="reference">
-          <summary>Referência pela tabela do ML</summary>
-          <label><input id="green" type="checkbox">Confirmo produto novo, reputação verde / MercadoLíder ou sem reputação, sem categoria especial.</label>
-          <label><input id="fast" type="checkbox">Frete rápido opcional abaixo de R$ 79</label>
-          <label for="grams">Peso faturável (g), se conhecido</label>
-          <span class="input"><input id="grams" inputmode="numeric" placeholder="Automático quando disponível"></span>
-          <small>Use o peso faturável do pacote, considerando o volume. <a href="https://www.mercadolivre.com.br/ajuda/40538" target="_blank" rel="noreferrer">Consultar tabela</a></small>
-        </details>
-        <div id="manual" hidden>${field("shipping", "Valor do frete")}</div>
+        <div id="manual" hidden>${field("shipping", "Custo do frete ao vendedor")}</div>
       </div>
-      <div>
-        <div class="line"><span>${icon("tag")}Tarifa de venda</span><b id="fee">—</b></div>
-        <div class="line"><span>Custo do frete ao vendedor</span><b id="freight">—</b></div>
-        <div class="line payout"><span>${icon("wallet")}Payout<small>Após tarifa e frete</small></span><b id="payout">—</b></div>
-        <div class="line"><span>Imposto</span><b id="taxValue">—</b></div>
-      </div>
-      <div class="box" aria-live="polite">Lucro líquido estimado<strong id="profit">—</strong>
+      <div id="manualFee" hidden>${field("manualFeeValue", "Tarifa manual do anúncio")}</div>
+      <div class="box" aria-live="polite"><span id="scenarioTitle">Lucro líquido estimado</span><strong id="profit">—</strong>
+        <small id="assumptions"></small>
         <div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div>
+      </div>
+      <div class="summary" aria-label="Resumo da venda">
+        <div class="line"><span class="line-label">${icon("truck")}Frete ${hint("Frete", "Custo do envio para o vendedor. Frete grátis para o comprador pode ter cobrança.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
+        <div class="line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
+        <div class="line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
+        <div class="line result-line"><span class="line-label">${icon("wallet")}Valor recebido ${hint("Valor recebido", "Preço de venda menos tarifa e frete do vendedor.")}</span><b id="payout">—</b></div>
+        <div class="line result-line"><span class="line-label">${icon("receipt")}Valor líquido ${hint("Valor líquido", "Valor recebido após descontar o imposto. O lucro também desconta o custo do produto.")}</span><b id="net">—</b></div>
       </div>
       <div id="message" role="status"></div>
       <button id="retry" hidden type="button">Tentar novamente</button>
     </article>`
+    shadow.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const hint = event.target.closest?.(".hint[open]")
+        if (hint) {
+          hint.open = false
+          hint.querySelector("summary")?.focus()
+        }
+      }
+    })
+    shadow.addEventListener("click", (event) => {
+      shadow.querySelectorAll(".hint[open]").forEach((hint) => {
+        if (!hint.contains(event.target)) hint.open = false
+      })
+    })
     anchor.insertAdjacentElement("afterend", host)
     const $ = (key) => shadow.getElementById(key)
     const written = new Set()
@@ -177,11 +215,9 @@
       timer,
       revision = 0,
       busy = true,
-      status = "Consultando anúncio…",
       item
     dispose = () => {
       clearTimeout(timer)
-      clearTimeout(weightTimer)
       checkOffer = () => {}
       revision++
     }
@@ -209,25 +245,29 @@
           ? q.shippingCost.toFixed(2).replace(".", ",")
           : ""
       }
-      const shipping = custom ? value("shipping") : (q?.shippingCost ?? q?.referenceShipping)
-      const fee = q?.fee
-      const tax = Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
-      $("manual").hidden = !custom
-      $("reference").hidden = custom || Number.isFinite(q?.shippingCost)
-      $("grams").placeholder = Number.isFinite(q?.billableWeight)
-        ? "Automático: " + q.billableWeight + " g"
-        : "Informe se souber"
+      const autoShipping = q?.shippingCost ?? q?.automaticReference
+      const manualShipping = custom || !Number.isFinite(autoShipping)
+      const shipping = manualShipping ? value("shipping") : autoShipping
+      const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
+      const tax =
+        Number.isFinite(price) && Number.isFinite(value("tax"))
+          ? Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
+          : NaN
+      $("manual").hidden = !manualShipping
+      $("manualFee").hidden = Number.isFinite(q?.fee)
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
         $("rate_" + key).textContent =
           busy && !quotes[key] && !errors[key]
             ? "…"
-            : (quotes[key]?.partial ? "≈ " : "") + money(quotes[key]?.fee)
+            : Number.isFinite(quotes[key]?.fee)
+              ? (quotes[key]?.partial ? "≈ " : "") + money(quotes[key].fee)
+              : "Manual"
         $("pct_" + key).textContent = Number.isFinite(quotes[key]?.commissionPercent)
           ? pct(quotes[key].commissionPercent)
           : ""
       }
-      const result = globalThis.BranchProfitCore.calculateProfit({
+      const scenario = globalThis.BranchProfitCore.calculateScenario({
         price,
         productCost: value("cost"),
         marketplaceFee: fee,
@@ -235,47 +275,83 @@
         tax,
         otherCosts: 0,
       })
-      const payout = [price, fee, shipping].every(Number.isFinite)
-        ? (cents(price) - cents(fee) - cents(shipping)) / 100
-        : null
-      $("profit").textContent = money(result?.netProfit)
+      const result = scenario.result
+      const labels = {
+        productCost: "custo do produto",
+        marketplaceFee: "tarifa",
+        shipping: "frete",
+        tax: "imposto",
+      }
+      const missing = scenario.missing.map((key) => labels[key]).filter(Boolean)
+      $("scenarioTitle").textContent = missing.includes("frete")
+        ? "Informe o frete para calcular"
+        : missing.length
+          ? "Lucro simulado parcial"
+          : "Lucro líquido estimado"
+      $("assumptions").textContent = missing.length
+        ? "Sem incluir: " + missing.join(", ") + ". Preencha os valores para refinar."
+        : ""
+      const payout =
+        Number.isFinite(price) && Number.isFinite(shipping)
+          ? (cents(price) -
+              cents(Number.isFinite(fee) ? fee : 0) -
+              cents(Number.isFinite(shipping) ? shipping : 0)) /
+            100
+          : null
+      $("profit").textContent = result ? money(result.netProfit) : "—"
       $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
       $("freight").textContent =
-        !custom && q?.shippingCost == null && Number.isFinite(q?.referenceShipping)
+        !manualShipping && Number.isFinite(q?.automaticReference) && q?.shippingCost == null
           ? "≈ " + money(shipping)
-          : money(shipping)
-      $("fee").textContent = money(fee)
+          : !manualShipping &&
+              item?.dimensionsSource === "product" &&
+              q?.shippingSource === "dimensions" &&
+              Number.isFinite(shipping)
+            ? "≈ " + money(shipping)
+            : Number.isFinite(shipping)
+              ? money(shipping)
+              : "A informar"
+      $("freeBadge").hidden = !freeForBuyer()
+      $("fee").textContent = Number.isFinite(fee) ? money(fee) : "A informar"
+      $("feePct").textContent = Number.isFinite(q?.commissionPercent)
+        ? pct(q.commissionPercent)
+        : ""
       $("taxValue").textContent = money(tax)
+      $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
       $("payout").textContent = money(payout)
+      $("net").textContent = money(
+        Number.isFinite(payout)
+          ? (cents(payout) - cents(Number.isFinite(tax) ? tax : 0)) / 100
+          : null,
+      )
       $("retry").hidden =
         busy ||
         (!!item && !(price > 0)) ||
         (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)))
-      $("message").textContent = !q
-        ? errors[plan] || status || "Tarifa indisponível para este tipo de anúncio."
-        : [
-            item.categorySource === "suggestion"
-              ? "Tarifa de referência para a categoria sugerida pelo Mercado Livre" +
-                (item.categoryName ? " (" + item.categoryName + ")." : ".")
-              : q.partial
-                ? "Tarifa de referência. Faltam dados de envio para confirmar a cotação."
-                : "",
-            !custom && q?.shippingCost == null && Number.isFinite(q?.referenceShipping)
-              ? "Frete estimado pela tabela de referência."
-              : !Number.isFinite(shipping)
-                ? custom
-                  ? "Informe o valor do frete."
-                  : "Custo do vendedor indisponível. Consulte a tabela ou informe o frete personalizado."
-                : !Number.isFinite(value("cost"))
-                  ? "Informe o custo do produto para ver o lucro."
-                  : "",
-            !Number.isFinite(value("tax")) ? "Informe o imposto." : "",
-            q.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída." : "",
-          ]
-            .filter(Boolean)
-            .join(" ")
+      $("message").textContent =
+        !Number.isFinite(price) || price <= 0
+          ? "Informe o preço de venda para simular."
+          : busy
+            ? "Consultando valores…"
+            : !q
+              ? "Informe a tarifa manualmente para ajustar a simulação."
+              : [
+                  item?.categorySource === "suggestion" || q.partial ? "Tarifa de referência." : "",
+                  Number.isFinite(q.automaticReference) && q.shippingCost == null && !manualShipping
+                    ? "Frete estimado pela tabela para produto novo e reputação verde; categorias especiais podem variar."
+                    : "",
+                  item?.dimensionsSource === "product" &&
+                  q?.shippingSource === "dimensions" &&
+                  Number.isFinite(shipping) &&
+                  !manualShipping
+                    ? "Frete estimado pelas dimensões da embalagem do produto."
+                    : "",
+                  q.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída." : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")
     }
     function refresh(wait = 0) {
       if (!item) {
@@ -288,7 +364,6 @@
       errors = {}
       if (!(value("price") > 0)) {
         busy = false
-        status = "Informe o preço de venda."
         render()
         return
       }
@@ -298,21 +373,15 @@
         category_id: item.category,
         price: String(value("price")),
         free_shipping: String(freeForBuyer()),
+        auto_shipping: "true",
       }
       if (/^[a-z_]+$/.test(item.logistics || "")) params.logistic_type = item.logistics
       if (/^[a-z0-9_]+$/.test(item.mode || "")) params.shipping_mode = item.mode
       if (/^\d+x\d+x\d+,\d+$/.test(item.dimensions || "")) params.dimensions = item.dimensions
       if (["new", "used", "not_specified"].includes(item.condition))
         params.condition = item.condition
-      if ($("free").checked && $("green").checked) {
-        params.reference_green = "true"
-        params.reference_fast = String($("fast").checked)
-        if (/^[1-9]\d{0,6}$/.test($("grams").value.trim()))
-          params.reference_grams = $("grams").value.trim()
-        if (!params.condition) params.condition = "new"
-      }
+      else if (item.dimensionsSource === "product") params.condition = "new"
       busy = true
-      status = "Consultando tarifas…"
       render()
       timer = setTimeout(async () => {
         await Promise.all(
@@ -334,27 +403,17 @@
         )
         if (!alive() || seq !== revision) return
         busy = false
-        status = ""
         render()
       }, wait)
     }
     for (const key in types)
       $(key).onclick = () => {
         written.add("plan")
+        if (key !== plan) $("manualFeeValue").value = ""
         plan = key
         render()
       }
-    for (const key of ["green", "fast"]) $(key).addEventListener("change", () => refresh())
-    let weightTimer
-    $("grams").addEventListener("input", () => {
-      $("grams").value = $("grams").value.replace(/\D/g, "").slice(0, 7)
-      if ($("green").checked) {
-        clearTimeout(weightTimer)
-        weightTimer = setTimeout(() => refresh(), 400)
-      }
-    })
     shadow.querySelectorAll("input").forEach((el) => {
-      if (["green", "fast", "grams"].includes(el.id)) return
       let previous = el.value
       el.addEventListener("focus", () => {
         previous = el.value
@@ -405,7 +464,6 @@
       item = null
       quotes = {}
       errors = {}
-      status = "Consultando anúncio…"
       busy = true
       render()
       try {
@@ -425,10 +483,9 @@
           $(mode).checked = true
         }
         refresh()
-      } catch (err) {
+      } catch {
         if (alive() && seq === revision) {
           busy = false
-          status = err.message || "Cotação indisponível."
           render()
         }
       }

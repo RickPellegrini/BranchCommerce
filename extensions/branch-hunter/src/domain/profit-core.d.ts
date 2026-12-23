@@ -16,3 +16,8 @@ export type ProfitResult = {
   roi: number | null
 }
 export function calculateProfit(input: ProfitInput): ProfitResult | null
+
+export function calculateScenario(input: Partial<ProfitInput>): {
+  result: ProfitResult | null
+  missing: string[]
+}

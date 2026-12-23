@@ -54,3 +54,32 @@ it("separa crédito Flex, embalagem e custos adicionais sem duplicar a tarifa fi
   expect(calculateProfit({ ...input, credit: -1 })).toBeNull()
   expect(calculateProfit({ ...input, credit: NaN })).toBeNull()
 })
+
+import { calculateScenario } from "@/extensions/branch-hunter/src/domain/profit-core"
+
+it("permite simular margem parcial sem inventar custos desconhecidos", () => {
+  const scenario = calculateScenario({
+    price: 100,
+    productCost: 60,
+    marketplaceFee: 10,
+    tax: 4,
+    otherCosts: 0,
+    shipping: NaN,
+  })
+  expect(scenario.missing).toEqual(["shipping"])
+  expect(scenario.result).toBeNull()
+})
+
+it("atualiza o resultado quando o frete é informado", () => {
+  const scenario = calculateScenario({
+    price: 100,
+    productCost: 60,
+    marketplaceFee: 10,
+    tax: 4,
+    otherCosts: 0,
+    shipping: 12,
+  })
+  expect(scenario.missing).toEqual([])
+  expect(scenario.result?.netProfit).toBe(14)
+  expect(calculateScenario({ price: NaN }).result).toBeNull()
+})

@@ -193,3 +193,39 @@ describe("referência de frete grátis ao comprador", () => {
     expect(data.referenceShipping).toBe(expected)
   })
 })
+
+describe("Frete automático de referência", () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
+  })
+  it("usa a tabela verde com peso retornado quando a cotação não traz custo", async () => {
+    mocked.fetchMlApi.mockImplementation(async (path: string) => {
+      if (path.includes("/shipping_options/free"))
+        return {
+          coverage: { all_country: { list_cost: null, currency_id: "BRL", billable_weight: 800 } },
+        }
+      if (path === "/users/123") return { reputation: { level_id: "5_green" } }
+      return { currency_id: "BRL", listing_type_id: "gold_special", sale_fee_amount: 45.1 }
+    })
+    const response = await GET(url({ auto_shipping: "true", item_id: "MLB456" }))
+    expect((await response.json()).data).toMatchObject({
+      shippingCost: null,
+      automaticReference: 24.45,
+      referenceWeightSource: "ml",
+    })
+  })
+  it("não aplica a tabela verde a outra reputação", async () => {
+    mocked.fetchMlApi.mockImplementation(async (path: string) => {
+      if (path.includes("/shipping_options/free"))
+        return {
+          coverage: { all_country: { list_cost: null, currency_id: "BRL", billable_weight: 800 } },
+        }
+      if (path === "/users/123") return { reputation: { level_id: "3_yellow" } }
+      return { currency_id: "BRL", listing_type_id: "gold_special", sale_fee_amount: 45.1 }
+    })
+    const response = await GET(url({ auto_shipping: "true", item_id: "MLB456" }))
+    expect((await response.json()).data.automaticReference).toBeNull()
+  })
+})

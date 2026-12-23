@@ -3,6 +3,7 @@ import path from "path"
 
 import { NextResponse } from "next/server"
 import { zipSync } from "fflate"
+import extensionManifest from "@/extensions/branch-hunter/manifest.json"
 
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -56,8 +57,9 @@ export async function GET(request: Request) {
     return new NextResponse(Buffer.from(zipContent), {
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": 'attachment; filename="branch-hunter-extension.zip"',
-        "Cache-Control": "no-store",
+        "Content-Disposition": `attachment; filename="branch-hunter-${extensionManifest.version}.zip"`,
+        "X-Branch-Hunter-Version": extensionManifest.version,
+        "Cache-Control": "private, no-store, max-age=0",
       },
     })
   } catch (error) {

@@ -35,6 +35,27 @@
       roi: acquisition > 0 ? (profit / acquisition) * 100 : null,
     }
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = { calculateProfit }
-  else globalThis.BranchProfitCore = { calculateProfit }
+  // An incomplete simulation excludes unknown costs explicitly. It must never
+  // be presented as a confirmed result.
+  function calculateScenario(input) {
+    input = { packaging: 0, credit: 0, full: 0, ...input }
+    const keys = [
+      "productCost",
+      "marketplaceFee",
+      "shipping",
+      "tax",
+      "otherCosts",
+      "packaging",
+      "full",
+      "credit",
+    ]
+    const missing = keys.filter((key) => !Number.isFinite(input[key]) || input[key] < 0)
+    const normalized = { ...input }
+    for (const key of missing) normalized[key] = 0
+    // Shipping is mandatory for a meaningful margin.
+    return { result: missing.includes("shipping") ? null : calculateProfit(normalized), missing }
+  }
+  if (typeof module !== "undefined" && module.exports)
+    module.exports = { calculateProfit, calculateScenario }
+  else globalThis.BranchProfitCore = { calculateProfit, calculateScenario }
 })()

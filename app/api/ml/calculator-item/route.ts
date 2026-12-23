@@ -10,6 +10,7 @@ const id = z.string().regex(/^MLB\d{1,18}$/)
 const input = z.object({
   item_id: id.optional(),
   category_id: id.optional(),
+  product_id: id.optional(),
   title: z.string().trim().min(3).max(200).optional(),
 })
 const itemSchema = z.object({
@@ -51,7 +52,7 @@ export async function GET(request: Request) {
     params.set("item_id", params.get("id")!)
   const parsed = input.safeParse(Object.fromEntries(params))
   if (!parsed.success) return jsonError("Dados do anúncio inválidos.", 400)
-  const { item_id, category_id, title } = parsed.data
+  const { item_id, category_id, title, product_id } = parsed.data
   if (!item_id && !category_id && !title) {
     return jsonError(
       params.has("id")
@@ -101,6 +102,39 @@ export async function GET(request: Request) {
         return jsonError("O anúncio mudou. Recarregue a página.", 409)
     }
 
+    // A catalog product ID is never an offer ID. Use only explicit package
+    // measurements from its technical sheet, when available, for a simulation.
+    let productDimensions: string | null = null
+    let productCategory: string | undefined
+    if (product_id) {
+      const raw = await fetchMlApi<unknown>(
+        `/products/${product_id}`,
+        accessToken,
+        AbortSignal.timeout(4000),
+      ).catch(() => null)
+      const product = z
+        .object({
+          id,
+          category_id: id.optional(),
+          attributes: itemSchema.shape.attributes,
+        })
+        .safeParse(raw)
+      if (product.success && product.data.id === product_id) {
+        productDimensions = packageDimensions(product.data.attributes)
+        productCategory = product.data.category_id
+      }
+    }
+    if (productCategory) {
+      return jsonOk({
+        organizationId,
+        itemId: item_id ?? null,
+        category: productCategory,
+        categorySource: "product",
+        dimensions: productDimensions,
+        dimensionsSource: productDimensions ? "product" : null,
+      })
+    }
+
     // The fee simulator also accepts a category and price without an item.
     // Never fabricate a listing, shipping details or a percentage.
     if (category_id) {
@@ -109,6 +143,9 @@ export async function GET(request: Request) {
         itemId: item_id ?? null,
         category: category_id,
         categorySource: "page",
+        ...(productDimensions
+          ? { dimensions: productDimensions, dimensionsSource: "product" }
+          : {}),
       })
     }
     if (title) {
@@ -126,6 +163,9 @@ export async function GET(request: Request) {
           category: first.data.category_id,
           categorySource: "suggestion",
           categoryName: first.data.category_name ?? null,
+          ...(productDimensions
+            ? { dimensions: productDimensions, dimensionsSource: "product" }
+            : {}),
         })
     }
     return jsonError("O Mercado Livre não identificou a categoria para cotar as tarifas.", 422)

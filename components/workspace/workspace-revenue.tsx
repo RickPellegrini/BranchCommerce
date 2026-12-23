@@ -1,4 +1,5 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { Fragment, useEffect, useState } from "react"
 import Link from "next/link"
 import {
@@ -301,7 +302,13 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
       <section className="bc-panel bc-stack">
         <div className="bc-row bc-between">
           <div>
-            <h2 className="text-xl font-semibold">DRE gerencial</h2>
+            <div className="bc-help-title">
+              <h2 className="text-xl font-semibold">DRE gerencial</h2>
+              <HelpHint label="DRE gerencial">
+                Organiza receitas e despesas do período para acompanhar o resultado gerencial.
+                Revise os dados com seu contador.
+              </HelpHint>
+            </div>
             <p className="bc-subtle">Demonstrativo mensal do resultado das vendas</p>
           </div>
           <Button disabled={!summary} onClick={exportCsv}>
@@ -476,9 +483,14 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
               <section className="bc-panel space-y-3">
                 {summary.outcomes.pendingOrders > 0 && (
                   <div>
-                    <h2 className="font-semibold">
-                      Aguardando entrega ({summary.outcomes.pendingOrders})
-                    </h2>
+                    <div className="bc-help-title">
+                      <h2 className="font-semibold">
+                        Aguardando entrega ({summary.outcomes.pendingOrders})
+                      </h2>
+                      <HelpHint label="Aguardando entrega">
+                        O resultado desses pedidos só entra no realizado após a entrega.
+                      </HelpHint>
+                    </div>
                     <p>
                       {summary.outcomes.pending == null
                         ? "Estimativa pendente de custos ou sincronização."

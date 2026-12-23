@@ -1,4 +1,5 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { useState } from "react"
 import { useMutation } from "convex/react"
 import { Coins, Pencil } from "lucide-react"
@@ -144,6 +145,13 @@ export function ListingCostEditor({
               <Input name="date" type="date" max={today} required defaultValue={today} />
             </label>
           </div>
+          <div className="bc-help-title">
+            <strong>Custos adicionais</strong>
+            <HelpHint label="Custos por SKU">
+              Deixe vazio para usar o padrão da empresa. Preencha para substituir o padrão neste
+              produto.
+            </HelpHint>
+          </div>
           <details
             open={Boolean(
               info[0]?.current?.packaging != null ||
@@ -154,6 +162,9 @@ export function ListingCostEditor({
             <summary className="cursor-pointer font-medium">
               Personalizar custos adicionais deste produto
             </summary>
+            <p className="bc-subtle">
+              Campos vazios usam o padrão da empresa. Valores preenchidos valem para este SKU.
+            </p>
             <div className="bc-cost-fields mt-3">
               <label className="bc-field">
                 Embalagem por unidade (R$)

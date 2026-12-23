@@ -31,6 +31,7 @@ const quoteInput = z.object({
     .string()
     .regex(/^\d+x\d+x\d+,\d+$/)
     .optional(),
+  auto_shipping: z.enum(["true", "false"]).optional(),
   reference_green: z.enum(["true", "false"]).optional(),
   reference_grams: z.coerce.number().int().positive().max(10000000).optional(),
   reference_fast: z.enum(["true", "false"]).optional(),
@@ -62,7 +63,12 @@ export async function GET(request: Request) {
     !input.billable_weight &&
     !input.shipping_mode &&
     !input.logistic_type
-  if (!feeOnly && !input.item_id && !(input.shipping_mode && input.logistic_type))
+  if (
+    !feeOnly &&
+    !input.item_id &&
+    !input.dimensions &&
+    !(input.shipping_mode && input.logistic_type)
+  )
     return jsonError("Confira os dados de envio para cotar o frete.", 400)
   try {
     const userId = await requireAuthenticatedAppUserId()
@@ -72,6 +78,7 @@ export async function GET(request: Request) {
       free_shipping,
       condition,
       item_id,
+      auto_shipping,
       reference_green,
       reference_grams,
       reference_fast,
@@ -83,11 +90,12 @@ export async function GET(request: Request) {
       return jsonError("Empresa não selecionada.", 403)
     const connection = await getValidMlConnection(userId, current.organization._id)
     let shippingCost: number | null = null
+    let shippingSource: "item" | "dimensions" | null = null
     let billableWeight = siteParams.billable_weight
     // Keep the item ID separate from listing_prices. It can be used instead
     // of dimensions for shipping, including listings with no package attributes.
     const contexts: Record<string, string>[] = []
-    if (dimensions && condition) {
+    if (dimensions) {
       const measures = dimensions.split(/[x,]/).map(Number)
       if (!measures.every((v) => Number.isSafeInteger(v) && v > 0)) {
         if (!item_id) return jsonError("Dimensões e peso precisam ser positivos.", 400)
@@ -126,13 +134,50 @@ export async function GET(request: Request) {
           const shipping = response.coverage.all_country
           shippingCost = shipping.list_cost ?? null
           billableWeight = shipping.billable_weight ?? billableWeight
-          if (shippingCost !== null) break
+          if (shippingCost !== null) {
+            shippingSource = source.item_id ? "item" : "dimensions"
+            break
+          }
         } catch {
           // An unavailable shipping quote is unknown, not zero.
         }
       }
     if (!billableWeight && !item_id && !feeOnly)
       return jsonError("Informe o peso faturável real ou dimensões válidas para cotar.", 400)
+    // If the direct quote has no cost, offer a clearly labelled table estimate
+    // only for eligible sellers and a known or explicitly simulated package.
+    let automaticReference: number | null = null
+    let referenceWeightSource: "ml" | "package" | null = null
+    if (
+      auto_shipping === "true" &&
+      shippingCost === null &&
+      free_shipping === "true" &&
+      condition === "new" &&
+      !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
+    ) {
+      let weight = billableWeight ?? null
+      if (weight != null) referenceWeightSource = "ml"
+      if (weight == null && dimensions) {
+        const [height, width, length, grams] = dimensions.split(/[x,]/).map(Number)
+        if ([height, width, length, grams].every((n) => Number.isSafeInteger(n) && n > 0)) {
+          weight = Math.max(grams, Math.ceil(((height * width * length) / 6000) * 1000))
+          referenceWeightSource = "package"
+        }
+      }
+      if (weight != null && Number.isFinite(weight)) {
+        const seller = z
+          .object({ reputation: z.object({ level_id: z.string().nullish() }).nullish() })
+          .safeParse(
+            await fetchMlApi<unknown>(
+              `/users/${connection.mlUserId}`,
+              connection.accessToken,
+              AbortSignal.timeout(4000),
+            ).catch(() => null),
+          )
+        if (seller.success && seller.data.reputation?.level_id === "5_green")
+          automaticReference = estimateGreenShipping(siteParams.price, weight)
+      }
+    }
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries({
       ...siteParams,
@@ -159,6 +204,9 @@ export async function GET(request: Request) {
       commissionPercent: fee.sale_fee_details?.percentage_fee ?? null,
       fixedFee: fee.sale_fee_details?.fixed_fee ?? null,
       shippingCost,
+      shippingSource,
+      automaticReference,
+      referenceWeightSource: automaticReference != null ? referenceWeightSource : null,
       // Table is an explicitly confirmed reference for eligible new goods.
       // A package's physical weight alone is not a billable weight.
       referenceShipping:

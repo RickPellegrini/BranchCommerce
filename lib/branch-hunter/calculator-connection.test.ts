@@ -211,7 +211,12 @@ describe("Leitura da oferta aberta na calculadora", () => {
     [path + "?wid=MLB68773047", undefined],
     [path + "?wid=MLB1234567890&item_id=MLB5555555555", undefined],
   ])("distingue oferta de produto em %s", (link, item_id) => {
-    expect(page(link).readOffer()).toEqual({ item_id, category_id: undefined, title })
+    expect(page(link).readOffer()).toEqual({
+      item_id,
+      category_id: undefined,
+      title,
+      ...(link.includes("/p/MLB68773047") ? { product_id: "MLB68773047" } : {}),
+    })
   })
 
   it("relê a oferta quando o anúncio aparece depois do título e ignora recomendações", () => {
@@ -221,6 +226,11 @@ describe("Leitura da oferta aberta na calculadora", () => {
     expect(readOffer().item_id).toBe("MLB1234567890")
     $("head").append('<meta name="category_id" content="MLB789">')
     $("body").append('<form action="/checkout"><input name="item_id" value="MLB456"></form>')
-    expect(readOffer()).toEqual({ item_id: "MLB456", category_id: "MLB789", title })
+    expect(readOffer()).toEqual({
+      item_id: "MLB456",
+      category_id: "MLB789",
+      title,
+      product_id: "MLB68773047",
+    })
   })
 })

@@ -1,4 +1,5 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { useMutation, useQuery } from "convex/react"
 import { useState } from "react"
 import { Coins } from "lucide-react"
@@ -54,6 +55,13 @@ export function MarketplaceCostSettings({
             }
           }}
         >
+          <div className="bc-help-title">
+            <strong>Custos da empresa</strong>
+            <HelpHint label="Custos padrão">
+              Aplicados aos produtos sem configuração própria. Em Anúncios, personalize um SKU
+              quando precisar.
+            </HelpHint>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="bc-field">
               Embalagem por unidade (R$)
@@ -92,10 +100,17 @@ export function MarketplaceCostSettings({
                 placeholder="Alíquota definida com contador"
               />
             </label>
-            <label className="bc-field">
-              Custo próprio Flex/Turbo por envio (R$)
+            <div className="bc-field">
+              <span className="bc-help-title">
+                <label htmlFor="default-flex-cost">Custo próprio Flex/Turbo (R$)</label>
+                <HelpHint label="Custo Flex">
+                  Valor cobrado pela transportadora contratada por envio. O crédito recebido do
+                  Mercado Livre é considerado separadamente.
+                </HelpHint>
+              </span>
               <Input
                 type="number"
+                id="default-flex-cost"
                 name="flexCost"
                 required
                 min="0"
@@ -103,7 +118,7 @@ export function MarketplaceCostSettings({
                 defaultValue={current?.flexCost}
                 placeholder="0 se não houver"
               />
-            </label>
+            </div>
             <label className="bc-field">
               Válidos desde
               <Input type="date" name="validFrom" required max={today} defaultValue={today} />

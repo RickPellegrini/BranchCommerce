@@ -123,3 +123,24 @@ describe("Calculadora independente da análise de concorrentes", () => {
     expect(paths()).toEqual(["/items/MLB777"])
   })
 })
+
+describe("Dimensões do produto para simulação", () => {
+  it("usa somente medidas explícitas da embalagem do produto", async () => {
+    ml.fetchMlApi.mockReset()
+    ml.fetchMlApi.mockResolvedValueOnce({
+      id: "MLB123",
+      category_id: "MLB789",
+      attributes: [
+        { id: "PACKAGE_HEIGHT", value_name: "10 cm" },
+        { id: "PACKAGE_WIDTH", value_name: "20 cm" },
+        { id: "PACKAGE_LENGTH", value_name: "30 cm" },
+        { id: "PACKAGE_WEIGHT", value_name: "1000 g" },
+      ],
+    })
+    const response = await lookup(request({ product_id: "MLB123", category_id: "MLB789" }))
+    expect((await response.json()).data).toMatchObject({
+      dimensions: "10x20x30,1000",
+      dimensionsSource: "product",
+    })
+  })
+})

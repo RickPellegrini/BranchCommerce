@@ -1,4 +1,5 @@
 "use client"
+import { HelpHint } from "./help-hint"
 import { useEffect, useState } from "react"
 import { useQuery, useMutation } from "convex/react"
 import { api } from "@/convex/_generated/api"
@@ -224,7 +225,14 @@ export function WorkspaceListings({
     <div className="bc-stack">
       <div className="bc-row bc-between bc-market-heading">
         <div>
-          <h2>{catalog ? "Disputas de catálogo" : "Seus anúncios"}</h2>
+          <div className="bc-help-title">
+            <h2>{catalog ? "Disputas de catálogo" : "Seus anúncios"}</h2>
+            <HelpHint label={catalog ? "Disputas de catálogo" : "Seus anúncios"}>
+              {catalog
+                ? "Compare sua oferta com a oferta vencedora quando os dados estiverem disponíveis."
+                : "Acompanhe preço, envio e vínculo de cada anúncio com o custo do SKU."}
+            </HelpHint>
+          </div>
           <p className="bc-subtle">
             {catalog
               ? "Acompanhe a posição dos seus anúncios e compare os preços da disputa."

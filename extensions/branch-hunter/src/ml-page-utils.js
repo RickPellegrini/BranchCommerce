@@ -63,7 +63,13 @@
       ?.textContent?.replace(/\s+/g, " ")
       .trim()
       .slice(0, 200)
-    return { item_id, category_id, title: title?.length >= 3 ? title : undefined }
+    const product_id = mlb(new URL(location.href).pathname.match(/\/p\/(MLB\d+)(?:\/|$)/i)?.[1])
+    return {
+      item_id,
+      category_id,
+      title: title?.length >= 3 ? title : undefined,
+      ...(product_id ? { product_id } : {}),
+    }
   }
 
   function extractPriceFromPage() {
