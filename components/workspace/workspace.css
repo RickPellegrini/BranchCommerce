@@ -1426,7 +1426,8 @@ button.bc-market-stat[aria-pressed="true"] {
   background: transparent;
   cursor: pointer;
 }
-.bc-help > button:hover, .bc-help > button[aria-expanded="true"] {
+.bc-help > button:hover,
+.bc-help > button[aria-expanded="true"] {
   color: #166447;
   background: #e5f2e9;
 }
@@ -1451,8 +1452,14 @@ button.bc-market-stat[aria-pressed="true"] {
   text-align: left;
   white-space: normal;
 }
-.bc-help-pop[hidden] { display: none; }
-.bc-help-title { display: flex; align-items: center; gap: 4px; }
+.bc-help-pop[hidden] {
+  display: none;
+}
+.bc-help-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 
 .bc-option-card {
   display: flex;
@@ -1488,7 +1495,17 @@ button.bc-market-stat[aria-pressed="true"] {
   border-radius: 50%;
   background: white;
 }
-.bc-switch:checked { background: #21805d; }
-.bc-switch:checked::after { left: 19px; }
-.bc-switch:focus-visible { outline: 2px solid #21805d; outline-offset: 3px; }
-.bc-switch:disabled { opacity: .6; cursor: not-allowed; }
+.bc-switch:checked {
+  background: #21805d;
+}
+.bc-switch:checked::after {
+  left: 19px;
+}
+.bc-switch:focus-visible {
+  outline: 2px solid #21805d;
+  outline-offset: 3px;
+}
+.bc-switch:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
