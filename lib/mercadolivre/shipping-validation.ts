@@ -35,6 +35,7 @@ export function shippingValidationMetrics(samples: ValidationSample[]) {
 }
 
 export type FreightComparison = ValidationSample & {
+  soldAt: number | null
   automatic: number
   price: number
   grams: number | null
@@ -86,5 +87,57 @@ export function summarizeComparisons(rows: FreightComparison[]) {
     ),
     logistics: groups((r) => logisticsLabel(r.logisticType)),
     priceChange: groups((r) => (r.priceChanged ? "Preço alterado" : "Mesmo preço")),
+  }
+}
+
+// Diagnostic only. Never use a charge from the sale being evaluated or from
+// shipments delivered after checkout. Do not persist results per listing.
+export type TimedFreight = {
+  shipmentId: string
+  itemId: string
+  variationId?: string
+  listingType: string
+  logisticType: string
+  price: number
+  soldAt: number
+  deliveredAt: number
+  actual: number
+}
+export function earlierCharge(
+  target: Omit<TimedFreight, "actual" | "deliveredAt">,
+  history: TimedFreight[],
+) {
+  const prior = history
+    .filter(
+      (s) =>
+        s.shipmentId !== target.shipmentId &&
+        s.itemId === target.itemId &&
+        s.variationId === target.variationId &&
+        s.listingType === target.listingType &&
+        s.logisticType === target.logisticType &&
+        s.price === target.price &&
+        s.soldAt > 0 &&
+        s.soldAt <= s.deliveredAt &&
+        s.deliveredAt < target.soldAt &&
+        target.soldAt - s.deliveredAt <= 30 * 86400000,
+    )
+    .sort((a, b) => b.deliveredAt - a.deliveredAt)
+    .slice(0, 3)
+  if (new Set(prior.map((row) => row.shipmentId)).size !== 3 || prior[0].actual <= 0) return null
+  return prior.every((row) => row.actual === prior[0].actual) ? prior[0].actual : null
+}
+
+export function testEarlierCharges(history: TimedFreight[], rows: FreightComparison[]) {
+  const trials = rows.map((row, i) => ({ ...row, itemQuote: earlierCharge(history[i], history) }))
+  const covered = trials.filter((r) => r.itemQuote != null)
+  return {
+    prior: shippingValidationMetrics(covered).item,
+    equivalent: shippingValidationMetrics(
+      covered.map((row) => ({ ...row, itemQuote: row.automatic })),
+    ).item,
+    disagreements: covered.filter((row) => row.itemQuote !== row.automatic).length,
+    combined: shippingValidationMetrics(
+      trials.map((row) => ({ ...row, itemQuote: row.itemQuote ?? row.automatic })),
+    ).item,
   }
 }

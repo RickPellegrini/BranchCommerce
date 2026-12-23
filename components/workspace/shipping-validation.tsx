@@ -5,6 +5,7 @@ import type {
   shippingValidationMetrics,
   FreightComparison,
   summarizeComparisons,
+  testEarlierCharges,
 } from "@/lib/mercadolivre/shipping-validation"
 import { LogisticsBadge } from "./marketplace-badges"
 import { Button } from "./primitives"
@@ -15,10 +16,18 @@ type Result = {
   reasons?: Record<string, number>
   metrics: ReturnType<typeof shippingValidationMetrics>
   samples: FreightComparison[]
+  backtest: ReturnType<typeof testEarlierCharges>
   partial: boolean
   excludedBeforeSelection: number
   summary: ReturnType<typeof summarizeComparisons>
 }
+const saleTime = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+})
 const currency = (v: number | null) =>
   v == null ? "—" : v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
 export function ShippingValidation({
@@ -139,6 +148,37 @@ export function ShippingValidation({
               </tbody>
             </table>
           </div>
+          {result.backtest && (
+            <details>
+              <summary>O histórico ajudaria a prever o frete?</summary>
+              <p className="bc-subtle">
+                Teste com as três entregas anteriores de mesmo anúncio, variação, preço, plano e
+                modalidade dentro da amostra. As três precisam ter o mesmo custo e ter sido
+                entregues nos 30 dias anteriores à venda.
+              </p>
+              {result.backtest.prior.count === 0 ? (
+                <p>Sem histórico suficiente nesta amostra.</p>
+              ) : (
+                <>
+                  <p>
+                    {result.backtest.prior.count} vendas com histórico suficiente ·{" "}
+                    {result.backtest.disagreements} divergências entre histórico e calculadora.
+                  </p>
+                  <p>
+                    Nas mesmas vendas, o histórico acertaria {result.backtest.prior.exact} com erro
+                    médio de {currency(result.backtest.prior.meanAbsoluteError)}. A calculadora
+                    acertou {result.backtest.equivalent.exact} com erro médio de{" "}
+                    {currency(result.backtest.equivalent.meanAbsoluteError)}.
+                  </p>
+                  <p className="bc-subtle">
+                    Combinando o histórico e a calculadora, seriam {result.backtest.combined.exact}{" "}
+                    de {result.backtest.combined.count} valores exatos. Este teste não altera suas
+                    simulações.
+                  </p>
+                </>
+              )}
+            </details>
+          )}
           <details>
             <summary>Erros por preço, peso e modalidade</summary>
             <div className="overflow-x-auto">
@@ -178,6 +218,7 @@ export function ShippingValidation({
               <table className="w-full text-sm text-left">
                 <thead>
                   <tr>
+                    <th>Venda</th>
                     <th>Anúncio</th>
                     <th>Modalidade</th>
                     <th>Preço</th>
@@ -191,6 +232,9 @@ export function ShippingValidation({
                 <tbody>
                   {result.samples.map((s, index) => (
                     <tr key={s.itemId + "-" + index}>
+                      <td className="whitespace-nowrap">
+                        {s.soldAt ? saleTime.format(s.soldAt) : "—"}
+                      </td>
                       <td>
                         {s.title}
                         <br />

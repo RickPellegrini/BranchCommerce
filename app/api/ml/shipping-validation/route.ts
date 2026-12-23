@@ -25,6 +25,8 @@ import { quoteSellerShipping } from "@/lib/mercadolivre/seller-shipping-quote"
 import {
   shippingValidationMetrics,
   type FreightComparison,
+  type TimedFreight,
+  testEarlierCharges,
   summarizeComparisons,
 } from "@/lib/mercadolivre/shipping-validation"
 
@@ -58,7 +60,13 @@ const itemSchema = z.object({
   }),
 })
 const shipmentSchema = z
-  .object({ id: z.union([z.string(), z.number()]), status: z.string() })
+  .object({
+    id: z.union([z.string(), z.number()]),
+    status: z.string(),
+    shipping_items: z.array(z.object({ quantity: z.number().nullish() })).nullish(),
+    status_history: z.object({ date_delivered: z.string().nullish() }).nullish(),
+    date_delivered: z.string().nullish(),
+  })
   .passthrough()
 const costsSchema = z.object({
   senders: z.array(
@@ -138,6 +146,7 @@ export async function GET(request: Request) {
         shipmentCounts.set(id, (shipmentCounts.get(id) ?? 0) + 1)
       }
     const selected: {
+      soldAt: number
       shipmentId: string
       itemId: string
       price: number
@@ -174,6 +183,7 @@ export async function GET(request: Request) {
       const target = seen.has(itemId) ? repeats : selected
       seen.add(itemId)
       target.push({
+        soldAt: Date.parse(o.date_created ?? ""),
         shipmentId,
         itemId,
         price: line.unit_price,
@@ -185,6 +195,7 @@ export async function GET(request: Request) {
     // One order per listing first, then independent shipments from repeat sales.
     selected.push(...repeats)
     const samples: FreightComparison[] = []
+    const history: TimedFreight[] = []
     const reasons: Record<string, number> = {}
     const skip = (reason: string) => {
       reasons[reason] = (reasons[reason] ?? 0) + 1
@@ -203,6 +214,11 @@ export async function GET(request: Request) {
       const shipment = shipmentSchema.parse(shipmentRaw)
       if (String(shipment.id) !== row.shipmentId) return skip("Envio divergente")
       if (shipment.status !== "delivered") return skip("Ainda não entregue")
+      if (
+        shipment.shipping_items?.length &&
+        (shipment.shipping_items.length !== 1 || shipment.shipping_items[0].quantity !== 1)
+      )
+        return skip("Pacote com vários itens ou quantidade incerta")
       const { logisticType: logistics, mode: shipmentMode } = shippingFacts(shipmentRaw)
       if (logistics === "self_service" || logistics === "turbo")
         return skip("Flex ou Turbo exige o custo contratado")
@@ -304,7 +320,21 @@ export async function GET(request: Request) {
             byItem.billableWeight ?? byDimensions?.billableWeight ?? parcelGrams(packed) ?? 0,
           )
         : null
+      history.push({
+        shipmentId: row.shipmentId,
+        itemId: row.itemId,
+        variationId: row.variationId,
+        listingType: row.listingType,
+        logisticType: logistics,
+        price: row.price,
+        soldAt: row.soldAt,
+        deliveredAt: Date.parse(
+          shipment.status_history?.date_delivered ?? shipment.date_delivered ?? "",
+        ),
+        actual,
+      })
       samples.push({
+        soldAt: Number.isFinite(row.soldAt) ? row.soldAt : null,
         itemId: row.itemId,
         title: row.title,
         price: row.price,
@@ -347,6 +377,7 @@ export async function GET(request: Request) {
       excludedBeforeSelection: orders.length - selected.length,
       partial: samples.length < 50 && (cursor < selected.length || signal.aborted),
       summary: summarizeComparisons(samples),
+      backtest: testEarlierCharges(history, samples),
       metrics: shippingValidationMetrics(samples),
       samples: samples.sort((a, b) => a.itemId.localeCompare(b.itemId)),
       note: "Comparação indicativa com cotações atuais. Reputação, regras e embalagem podem ter mudado.",
