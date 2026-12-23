@@ -140,12 +140,21 @@
       .mode-card {padding:6px 9px;min-height:40px}
       .modes {gap:5px}
       .mode-copy small {font-size:10px}
-      .box {background:#edf8f1;color:#0c5b40;border-radius:10px;padding:12px;font-weight:500;font-size:12px}
-      .box.loss {background:#fff1ef;color:#a02822}
-      #profit {display:block;font-size:24px;font-weight:700;letter-spacing:-.6px}
-      .box .pair {grid-template-columns:1fr 1fr;margin-top:7px;border-top:1px solid #163d2e22;padding-top:8px}
-      .box .pair div {display:grid;gap:1px}
-      .box b {font-size:14px}
+      .modes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:5px}
+      .mode-card {min-width:0;min-height:34px;padding:5px 7px;gap:4px}
+      .mode-heading {font-size:11px;gap:1px}
+      .mode-copy small {display:none}
+      .mode-heading .hint summary {width:16px;height:18px}
+      .mode-heading .hint svg {width:12px;height:12px}
+      .switch {width:15px;height:15px}
+      .switch input {opacity:1;appearance:auto;accent-color:#21805d}
+      .switch span {display:none}
+      .summary {border-top:1px solid #e4e9e6}
+      .profit-line {border-top:1px solid #bdd9c9;margin-top:3px;color:#126348;font-weight:650}
+      .profit-line b {color:#126348;font-size:16px}
+      .profit-line.loss,.profit-line.loss b {color:#a02822}
+      .summary-note {font-size:11px;color:#52665d;line-height:1.4}
+      .summary-note:empty {display:none}
       #message {font-size:12px;color:#52665d;line-height:1.45;overflow-wrap:anywhere}
       #retry {font-size:12px;font-weight:600;background:transparent;padding:0;border:0;color:#116346;text-decoration:underline;text-underline-offset:2px}
       @container (max-width: 292px) {article{padding:12px;gap:11px}.plans button{padding:8px}.fees small{width:100%}.input{padding:0 7px;gap:4px}}
@@ -177,17 +186,17 @@
         <div id="manual" hidden>${field("shipping", "Custo do frete ao vendedor")}</div>
       </div>
       <div id="manualFee" hidden>${field("manualFeeValue", "Tarifa manual do anúncio")}</div>
-      <div class="box" aria-live="polite"><span id="scenarioTitle">Lucro líquido estimado</span><strong id="profit">—</strong>
-        <small id="assumptions"></small>
-        <div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div>
-      </div>
       <div class="summary" aria-label="Resumo da venda">
         <div class="line"><span class="line-label">${icon("truck")}Frete ${hint("Frete", "Custo do envio para o vendedor. Frete grátis para o comprador pode ter cobrança.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
         <div class="line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
         <div class="line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
         <div class="line result-line"><span class="line-label">${icon("wallet")}Valor recebido ${hint("Valor recebido", "Preço de venda menos tarifa e frete do vendedor.")}</span><b id="payout">—</b></div>
         <div class="line result-line"><span class="line-label">${icon("receipt")}Valor líquido ${hint("Valor líquido", "Valor recebido após descontar o imposto. O lucro também desconta o custo do produto.")}</span><b id="net">—</b></div>
+        <div class="line profit-line" id="profitRow"><span class="line-label">Lucro estimado ${hint("Lucro", "Valor líquido menos o custo do produto.")}</span><b id="profit">—</b></div>
+        <div class="line"><span class="line-label">Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
+        <div class="line"><span class="line-label">ROI ${hint("ROI", "Lucro dividido pelo custo do produto.")}</span><b id="roi">—</b></div>
       </div>
+      <div id="assumptions" class="summary-note"></div>
       <div id="message" role="status"></div>
       <button id="retry" hidden type="button">Tentar novamente</button>
     </article>`
@@ -246,7 +255,7 @@
           : ""
       }
       const autoShipping = q?.shippingCost ?? q?.automaticReference
-      const manualShipping = custom || !Number.isFinite(autoShipping)
+      const manualShipping = custom
       const shipping = manualShipping ? value("shipping") : autoShipping
       const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
       const tax =
@@ -283,14 +292,11 @@
         tax: "imposto",
       }
       const missing = scenario.missing.map((key) => labels[key]).filter(Boolean)
-      $("scenarioTitle").textContent = missing.includes("frete")
-        ? "Informe o frete para calcular"
+      $("assumptions").textContent = missing.includes("frete")
+        ? "Frete automático sem cotação. Tente novamente ou selecione Frete personalizado."
         : missing.length
-          ? "Lucro simulado parcial"
-          : "Lucro líquido estimado"
-      $("assumptions").textContent = missing.length
-        ? "Sem incluir: " + missing.join(", ") + ". Preencha os valores para refinar."
-        : ""
+          ? "Para refinar, informe " + missing.join(", ") + "."
+          : ""
       const payout =
         Number.isFinite(price) && Number.isFinite(shipping)
           ? (cents(price) -
@@ -299,7 +305,7 @@
             100
           : null
       $("profit").textContent = result ? money(result.netProfit) : "—"
-      $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
+      $("profitRow").classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
       $("freight").textContent =
@@ -312,7 +318,7 @@
             ? "≈ " + money(shipping)
             : Number.isFinite(shipping)
               ? money(shipping)
-              : "A informar"
+              : "—"
       $("freeBadge").hidden = !freeForBuyer()
       $("fee").textContent = Number.isFinite(fee) ? money(fee) : "A informar"
       $("feePct").textContent = Number.isFinite(q?.commissionPercent)
@@ -329,7 +335,7 @@
       $("retry").hidden =
         busy ||
         (!!item && !(price > 0)) ||
-        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)))
+        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(autoShipping)))
       $("message").textContent =
         !Number.isFinite(price) || price <= 0
           ? "Informe o preço de venda para simular."
