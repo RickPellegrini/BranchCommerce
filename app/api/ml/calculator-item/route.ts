@@ -11,6 +11,11 @@ const input = z.object({
   item_id: id.optional(),
   category_id: id.optional(),
   product_id: id.optional(),
+  page_dimensions: z
+    .string()
+    .regex(/^\d{1,6}x\d{1,6}x\d{1,6},\d{1,7}$/)
+    .optional(),
+  page_dimensions_source: z.enum(["product", "specification"]).optional(),
   title: z.string().trim().min(3).max(200).optional(),
 })
 const itemSchema = z.object({
@@ -52,7 +57,8 @@ export async function GET(request: Request) {
     params.set("item_id", params.get("id")!)
   const parsed = input.safeParse(Object.fromEntries(params))
   if (!parsed.success) return jsonError("Dados do anúncio inválidos.", 400)
-  const { item_id, category_id, title, product_id } = parsed.data
+  const { item_id, category_id, title, product_id, page_dimensions, page_dimensions_source } =
+    parsed.data
   if (!item_id && !category_id && !title && !product_id) {
     return jsonError(
       params.has("id")
@@ -85,6 +91,10 @@ export async function GET(request: Request) {
           ? item.shipping!.dimensions
           : packageDimensions(item.attributes)
         let dimensionsSource: "product" | "specification" | null = null
+        if (!dimensions && page_dimensions) {
+          dimensions = page_dimensions
+          dimensionsSource = page_dimensions_source ?? "specification"
+        }
         if (!dimensions && product_id) {
           const rawProduct = await fetchMlApi<unknown>(
             `/products/${product_id}`,
@@ -130,8 +140,13 @@ export async function GET(request: Request) {
 
     // A catalog product ID is never an offer ID. Use only explicit package
     // measurements from its technical sheet, when available, for a simulation.
-    let productDimensions: string | null = null
-    let dimensionsSource: "product" | "specification" | null = null
+    let productDimensions: string | null = page_dimensions ?? null
+    let dimensionsSource: "product" | "specification" | null = page_dimensions
+      ? (page_dimensions_source ?? "specification")
+      : null
+    let catalogStatus: "no_id" | "unavailable" | "invalid" | "loaded" = product_id
+      ? "unavailable"
+      : "no_id"
     let productCategory: string | undefined
     let winnerId: string | undefined
     let winnerContext:
@@ -153,21 +168,27 @@ export async function GET(request: Request) {
           category_id: id.nullish(),
           buy_box_winner: z
             .object({
-              item_id: id,
+              item_id: id.nullish(),
               category_id: id.nullish(),
               listing_type_id: z.string().nullish(),
               condition: z.string().nullish(),
               shipping: itemSchema.shape.shipping,
             })
-            .nullish(),
-          attributes: itemSchema.shape.attributes,
+            .nullish()
+            .catch(null),
+          attributes: itemSchema.shape.attributes.catch(null),
         })
         .safeParse(raw)
+      if (raw != null && !product.success) catalogStatus = "invalid"
       if (product.success && product.data.id === product_id) {
+        catalogStatus = "loaded"
         const packageMeasures = packageDimensions(product.data.attributes)
-        productDimensions = packageMeasures ?? specificationDimensions(product.data.attributes)
-        dimensionsSource = packageMeasures ? "product" : productDimensions ? "specification" : null
-        winnerId = product.data.buy_box_winner?.item_id
+        const specs = specificationDimensions(product.data.attributes)
+        if (packageMeasures || specs) {
+          productDimensions = packageMeasures ?? specs
+          dimensionsSource = packageMeasures ? "product" : "specification"
+        }
+        winnerId = product.data.buy_box_winner?.item_id ?? undefined
         winnerContext = product.data.buy_box_winner ?? undefined
         productCategory =
           product.data.category_id ?? product.data.buy_box_winner?.category_id ?? undefined
@@ -243,6 +264,7 @@ export async function GET(request: Request) {
         itemId: item_id ?? null,
         category: productCategory,
         categorySource: "product",
+        catalogStatus,
         dimensions: productDimensions,
         dimensionsSource,
       })
@@ -256,6 +278,7 @@ export async function GET(request: Request) {
         itemId: item_id ?? null,
         category: category_id,
         categorySource: "page",
+        catalogStatus,
         ...(productDimensions ? { dimensions: productDimensions, dimensionsSource } : {}),
       })
     }
@@ -273,6 +296,7 @@ export async function GET(request: Request) {
           itemId: item_id ?? null,
           category: first.data.category_id,
           categorySource: "suggestion",
+          catalogStatus,
           categoryName: first.data.category_name ?? null,
           ...(productDimensions ? { dimensions: productDimensions, dimensionsSource } : {}),
         })

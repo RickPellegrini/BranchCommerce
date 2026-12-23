@@ -189,3 +189,26 @@ it("preserva o contexto do catálogo se a oferta vencedora não puder ser consul
     condition: "new",
   })
 })
+
+it("preserva medidas da ficha pública quando o catálogo não responde", async () => {
+  ml.fetchMlApi
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValueOnce([{ category_id: "MLB123" }])
+  const { data } = await (
+    await lookup(
+      request({
+        product_id: "MLB68773047",
+        title,
+        page_dimensions: "30x15x12,1800",
+        page_dimensions_source: "specification",
+      }),
+    )
+  ).json()
+  expect(data).toMatchObject({
+    category: "MLB123",
+    categorySource: "suggestion",
+    catalogStatus: "unavailable",
+    dimensions: "30x15x12,1800",
+    dimensionsSource: "specification",
+  })
+})

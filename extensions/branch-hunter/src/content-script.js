@@ -333,6 +333,7 @@
         {
           version: chrome.runtime.getManifest().version,
           categorySource: item?.categorySource ?? null,
+          catalogStatus: item?.catalogStatus ?? null,
           hasCategory: Boolean(item?.category),
           hasDimensions: Boolean(item?.dimensions),
           quote: q?.shippingDebug ?? null,
