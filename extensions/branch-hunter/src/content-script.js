@@ -274,7 +274,15 @@
         q?.categoryEstimate?.cost ??
         q?.weightReference?.cost
       const manualShipping = custom
-      const shipping = manualShipping ? value("shipping") : autoShipping
+      const defaultShipping =
+        !manualShipping &&
+        freeForBuyer() &&
+        Number.isFinite(price) &&
+        price > 0 &&
+        !Number.isFinite(autoShipping)
+          ? globalThis.BranchShippingReference.estimateDefaultShipping(price)
+          : null
+      const shipping = manualShipping ? value("shipping") : (Number.isFinite(autoShipping) ? autoShipping : defaultShipping)
       const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
       const tax =
         Number.isFinite(price) && Number.isFinite(value("tax"))
@@ -332,7 +340,11 @@
       $("taxValue").textContent = money(tax)
       $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
       $("productCost").textContent = money(value("cost"))
-      $("diagnostic").hidden = busy || Number.isFinite(shipping) || manualShipping
+      if (Number.isFinite(defaultShipping)) {
+        $("assumptions").textContent =
+          "Simulação padrão de frete: 0,4 kg, tabela verde. Ajuste em Frete personalizado."
+      }
+      $("diagnostic").hidden = busy || (Number.isFinite(shipping) && !Number.isFinite(defaultShipping)) || manualShipping
       $("diagnosticText").textContent = JSON.stringify(
         {
           version: chrome.runtime.getManifest().version,
@@ -348,6 +360,7 @@
       )
       $("retry").hidden =
         busy ||
+        Number.isFinite(defaultShipping) ||
         (!!item && !(price > 0)) ||
         (Object.keys(quotes).length === 2 && (custom || Number.isFinite(autoShipping)))
       $("message").textContent =
