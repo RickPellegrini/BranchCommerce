@@ -1,11 +1,12 @@
 import { z } from "zod"
+import { parcelGrams } from "./shipping-reference"
 
 const responseSchema = z.object({
   coverage: z.object({
     all_country: z.object({
       list_cost: z.number().finite().nonnegative().nullish(),
       currency_id: z.literal("BRL"),
-      billable_weight: z.number().finite().positive().nullish(),
+      billable_weight: z.number().finite().positive().max(9999999).nullish().catch(null),
     }),
   }),
 })
@@ -23,6 +24,10 @@ export type ShippingQuoteContext = {
   freeShipping: boolean
   itemId?: string | null
   dimensions?: string | null
+  categoryId?: string
+  variationId?: string
+  preferDimensions?: boolean
+  requireContextForZero?: boolean
 }
 
 export async function quoteSellerShipping(
@@ -36,17 +41,19 @@ export async function quoteSellerShipping(
   const contexts: { source: ShippingAttempt["source"]; params: Record<string, string> }[] = []
   if (input.itemId && /^MLB\d+$/.test(input.itemId))
     contexts.push({ source: "item", params: { item_id: input.itemId } })
-  if (
-    input.dimensions &&
-    /^\d+x\d+x\d+,\d+$/.test(input.dimensions) &&
-    input.dimensions.split(/[x,]/).every((n) => Number.isSafeInteger(Number(n)) && Number(n) > 0)
-  )
+  if (input.dimensions && parcelGrams(input.dimensions))
     contexts.push({ source: "dimensions", params: { dimensions: input.dimensions } })
+  if (input.preferDimensions) contexts.reverse()
   let billableWeight: number | null = null
   for (const context of contexts) {
     const params = new URLSearchParams({
       ...context.params,
       verbose: "true",
+      currency_id: "BRL",
+      ...(input.categoryId ? { category_id: input.categoryId } : {}),
+      ...(context.source === "item" && input.variationId
+        ? { variation_id: input.variationId }
+        : {}),
       item_price: String(input.price),
       listing_type_id: input.listingType,
       free_shipping: String(input.freeShipping),
@@ -57,7 +64,7 @@ export async function quoteSellerShipping(
     try {
       const raw = await fetchProvider(
         `/users/${sellerId}/shipping_options/free?${params}`,
-        AbortSignal.timeout(4500),
+        AbortSignal.timeout(3200),
       )
       const parsed = responseSchema.safeParse(raw)
       if (!parsed.success) {
@@ -66,7 +73,14 @@ export async function quoteSellerShipping(
       }
       const data = parsed.data.coverage.all_country
       billableWeight = data.billable_weight ?? billableWeight
-      if (data.list_cost != null) {
+      // The provider can return zero on a context-free simulation. Keep
+      // explicit zero with a billable weight or complete logistics.
+      const ambiguousZero =
+        input.requireContextForZero &&
+        data.list_cost === 0 &&
+        !data.billable_weight &&
+        !(input.logistics && input.mode)
+      if (data.list_cost != null && !ambiguousZero) {
         attempts.push({ source: context.source, status: null, outcome: "quoted" })
         return { cost: data.list_cost, billableWeight, source: context.source, attempts }
       }

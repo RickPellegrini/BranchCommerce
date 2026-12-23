@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type {
   shippingValidationMetrics,
-  ValidationSample,
+  FreightComparison,
+  summarizeComparisons,
 } from "@/lib/mercadolivre/shipping-validation"
+import { LogisticsBadge } from "./marketplace-badges"
 import { Button } from "./primitives"
 
 type Result = {
@@ -12,7 +14,10 @@ type Result = {
   skipped: number
   reasons?: Record<string, number>
   metrics: ReturnType<typeof shippingValidationMetrics>
-  samples: ValidationSample[]
+  samples: FreightComparison[]
+  partial: boolean
+  excludedBeforeSelection: number
+  summary: ReturnType<typeof summarizeComparisons>
 }
 const currency = (v: number | null) =>
   v == null ? "—" : v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
@@ -57,23 +62,35 @@ export function ShippingValidation({
       if (!request.signal.aborted) setBusy(false)
     }
   }
+  const stats = result?.summary
   return (
     <section className="bc-panel space-y-3">
       <div className="bc-row bc-between">
         <div>
           <strong>Validação de fretes</strong>
-          <p className="bc-subtle">Compara até 50 anúncios com envios entregues no período.</p>
+          <p className="bc-subtle">
+            Compare a calculadora com até 50 envios individuais entregues no período.
+          </p>
         </div>
         <Button variant="outline" disabled={busy} onClick={() => void validate()}>
           {busy ? "Validando…" : "Validar fretes"}
         </Button>
       </div>
       {error && <p role="alert">{error}</p>}
-      {result && (
+      {result && stats && (
         <>
           <p className="bc-subtle">
-            {result.selected} anúncios selecionados · {result.skipped} não comparáveis. As cotações
-            são atuais e podem diferir das regras na data da venda.
+            <strong>
+              {stats.overall.exact} de {stats.overall.count} valores exatos
+            </strong>{" "}
+            · {stats.uniqueListings} anúncios distintos · {result.skipped} envios descartados na
+            consulta. {result.partial ? "Amostra parcial. " : ""}A simulação usa o preço da venda e
+            as condições atuais. A cobrança histórica permanece intacta.
+          </p>
+          <p className="bc-subtle">
+            {result.excludedBeforeSelection} pedidos fora da seleção inicial, incluindo compras com
+            vários itens ou envios compartilhados. O erro percentual considera apenas cobranças
+            acima de zero.
           </p>
           {result.reasons && Object.keys(result.reasons).length > 0 && (
             <details>
@@ -101,6 +118,7 @@ export function ShippingValidation({
               <tbody>
                 {(
                   [
+                    ["Calculadora", stats.overall],
                     ["Anúncio", result.metrics.item],
                     ["Dimensões", result.metrics.dimensions],
                     ["Tabela de referência", result.metrics.reference],
@@ -122,28 +140,85 @@ export function ShippingValidation({
             </table>
           </div>
           <details>
-            <summary>Ver comparações por anúncio</summary>
+            <summary>Erros por preço, peso e modalidade</summary>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr>
+                    <th>Grupo</th>
+                    <th>Exatos</th>
+                    <th>Erro médio</th>
+                    <th>Erro relativo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...stats.price, ...stats.weight, ...stats.logistics, ...stats.priceChange].map(
+                    (group) => (
+                      <tr key={group.label}>
+                        <td>{group.label}</td>
+                        <td>
+                          {group.exact} de {group.count}
+                        </td>
+                        <td>{currency(group.meanAbsoluteError)}</td>
+                        <td>
+                          {group.meanRelativeError == null
+                            ? "—"
+                            : group.meanRelativeError.toLocaleString("pt-BR") + "%"}
+                        </td>
+                      </tr>
+                    ),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <details>
+            <summary>Ver comparações por venda</summary>
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead>
                   <tr>
                     <th>Anúncio</th>
-                    <th>Logística</th>
-                    <th>Histórico</th>
-                    <th>Cotação</th>
-                    <th>Dimensões</th>
-                    <th>Referência</th>
+                    <th>Modalidade</th>
+                    <th>Preço</th>
+                    <th>Peso usado</th>
+                    <th>Origem</th>
+                    <th>Cobrança</th>
+                    <th>Calculadora</th>
+                    <th>Diferença</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {result.samples.map((s) => (
-                    <tr key={s.itemId}>
-                      <td>{s.itemId}</td>
-                      <td>{s.logisticType ?? "—"}</td>
+                  {result.samples.map((s, index) => (
+                    <tr key={s.itemId + "-" + index}>
+                      <td>
+                        {s.title}
+                        <br />
+                        {s.itemId}
+                      </td>
+                      <td>
+                        <LogisticsBadge type={s.logisticType} />
+                      </td>
+                      <td>{currency(s.price)}</td>
+                      <td>{s.grams ? (s.grams / 1000).toLocaleString("pt-BR") + " kg" : "—"}</td>
+                      <td>
+                        {{
+                          item: "Anúncio",
+                          dimensions: "Embalagem",
+                          billable: "Peso faturável",
+                          physical: "Peso físico",
+                          volume: "Cubagem",
+                          package: "Embalagem",
+                          specification: "Medidas do produto",
+                          assumed: "Peso suposto",
+                          profile: "Porte suposto",
+                          category: "Categoria",
+                          same_product: "Produto equivalente",
+                        }[s.source] ?? "Simulação"}
+                      </td>
                       <td>{currency(s.actual)}</td>
-                      <td>{currency(s.itemQuote)}</td>
-                      <td>{currency(s.dimensionsQuote)}</td>
-                      <td>{currency(s.reference)}</td>
+                      <td>{currency(s.automatic)}</td>
+                      <td>{currency(Math.round((s.automatic - s.actual) * 100) / 100)}</td>
                     </tr>
                   ))}
                 </tbody>

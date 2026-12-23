@@ -89,4 +89,89 @@ describe("validação de fretes", () => {
     expect(data.metrics.item).toMatchObject({ count: 1, exact: 1, meanAbsoluteError: 0 })
     expect(JSON.stringify(data)).not.toContain("secret")
   })
+  it("usa o preço original e mede até 50 entregas distintas mesmo com o mesmo anúncio", async () => {
+    const orders = Array.from({ length: 55 }, (_, index) => ({
+      id: index + 100,
+      status: "paid",
+      currency_id: "BRL",
+      seller: { id: 123 },
+      shipping: { id: index < 2 ? 1 : index + 1 },
+      order_items: [
+        {
+          quantity: index === 2 ? 2 : 1,
+          unit_price: 210,
+          listing_type_id: "gold_special",
+          item: { id: index === 3 ? "MLB9" : index === 4 ? "MLB8" : "MLB7" },
+        },
+      ],
+    }))
+    mock.provider.mockImplementation(async (path: string) => {
+      if (path.startsWith("/orders/search")) {
+        const offset = Number(new URL(path, "https://test.invalid").searchParams.get("offset"))
+        return {
+          paging: { total: 55, offset, limit: 50 },
+          results: orders.slice(offset, offset + 50),
+        }
+      }
+      if (path.startsWith("/items/"))
+        return {
+          id: path.slice(7),
+          seller_id: 123,
+          price: 175,
+          currency_id: "BRL",
+          listing_type_id: "gold_special",
+          condition: "new",
+          shipping: {
+            mode: "me2",
+            logistic_type: "drop_off",
+            free_shipping: true,
+            dimensions: "20x20x15,2000",
+          },
+        }
+      if (path.endsWith("/costs")) return { senders: [{ user_id: 123, cost: 26.55 }] }
+      if (path.startsWith("/shipments/")) {
+        const id = Number(path.slice(11))
+        return {
+          id,
+          status: id === 4 ? "shipped" : "delivered",
+          mode: "me2",
+          logistic_type: id === 5 ? "self_service" : "drop_off",
+        }
+      }
+      if (path === "/users/123") return { seller_reputation: { level_id: "5_green" } }
+      if (path.includes("/shipping_options/free"))
+        return {
+          coverage: {
+            all_country: { list_cost: 25.55, currency_id: "BRL", billable_weight: 2000 },
+          },
+        }
+      throw new Error("unexpected")
+    })
+    const result = (await (await GET(request())).json()).data
+    expect(result.samples).toHaveLength(50)
+    expect(result.excludedBeforeSelection).toBe(3)
+    expect(result.skipped).toBe(2)
+    expect(result.summary).toMatchObject({
+      uniqueListings: 1,
+      overall: { exact: 0, count: 50, meanAbsoluteError: 1, meanRelativeError: 3.77 },
+    })
+    expect(result.samples[0]).toMatchObject({
+      price: 210,
+      priceChanged: true,
+      actual: 26.55,
+      automatic: 25.55,
+    })
+    const paths = mock.provider.mock.calls
+      .map(([p]) => p as string)
+      .filter((path) => path.includes("shipping_options/free"))
+    expect(paths).toHaveLength(100)
+    expect(paths.every((p) => p.includes("item_price=210"))).toBe(true)
+  })
+  it("revalida o acesso ao terminar a comparação", async () => {
+    mock.current
+      .mockResolvedValueOnce({ organization: { _id: "org" }, membership: { role: "finance" } })
+      .mockResolvedValueOnce({ organization: { _id: "org" }, membership: { role: "viewer" } })
+    mock.provider.mockResolvedValue({ paging: { total: 0, offset: 0, limit: 50 }, results: [] })
+    expect((await GET(request())).status).toBe(403)
+  })
 })

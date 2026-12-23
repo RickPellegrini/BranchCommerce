@@ -5,13 +5,27 @@ import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 import { monthRange, salesPage } from "@/lib/mercadolivre/workspace-sales-summary"
-import { estimateGreenShipping } from "@/lib/mercadolivre/shipping-reference"
+import {
+  estimateGreenShipping,
+  greenEligibility,
+  parcelGrams,
+  standardDelivery,
+  standardScenario,
+} from "@/lib/mercadolivre/shipping-reference"
 import { shippingFacts } from "@/lib/mercadolivre/shipping-facts"
-import { packageDimensions } from "@/lib/mercadolivre/package-dimensions"
+import { calculateShipping } from "@/lib/mercadolivre/calculator-shipping"
+import {
+  packageAttributes,
+  packageDimensions,
+  physicalWeight,
+  volumeWeight,
+  specificationDimensions,
+} from "@/lib/mercadolivre/package-dimensions"
 import { quoteSellerShipping } from "@/lib/mercadolivre/seller-shipping-quote"
 import {
   shippingValidationMetrics,
-  type ValidationSample,
+  type FreightComparison,
+  summarizeComparisons,
 } from "@/lib/mercadolivre/shipping-validation"
 
 export const maxDuration = 60
@@ -22,14 +36,19 @@ const itemSchema = z.object({
   currency_id: z.literal("BRL"),
   listing_type_id: z.enum(["gold_special", "gold_pro"]),
   condition: z.enum(["new", "used", "not_specified"]).nullish(),
-  attributes: z
-    .array(
-      z.object({
-        id: z.string(),
-        value_name: z.string().nullish(),
-        value_struct: z.object({ number: z.number(), unit: z.string() }).nullish().catch(null),
-      }),
-    )
+  attributes: packageAttributes,
+  category_id: z
+    .string()
+    .regex(/^MLB\d+$/)
+    .nullish()
+    .catch(null),
+  catalog_product_id: z
+    .string()
+    .regex(/^MLB\d+$/)
+    .nullish()
+    .catch(null),
+  variations: z
+    .array(z.object({ id: z.union([z.string(), z.number()]), attributes: packageAttributes }))
     .nullish(),
   shipping: z.object({
     mode: z.string().nullish(),
@@ -70,7 +89,7 @@ export async function GET(request: Request) {
     )
       return jsonError("Acesso restrito ao financeiro da empresa.", 403)
     const connection = await getValidMlConnection(user, current.organization._id)
-    const signal = AbortSignal.timeout(45000)
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45000)])
     const orders: z.infer<typeof salesPage>["results"] = []
     let offset = 0,
       total: number | null = null,
@@ -105,16 +124,12 @@ export async function GET(request: Request) {
         "O período não foi integralmente consultado. Selecione um mês com menos pedidos.",
         422,
       )
-    const seller = z
-      .object({ reputation: z.object({ level_id: z.string().nullish() }).nullish() })
-      .safeParse(
-        await fetchMlApi<unknown>(
-          `/users/${connection.mlUserId}`,
-          connection.accessToken,
-          signal,
-        ).catch(() => null),
-      )
-    const green = seller.success && seller.data.reputation?.level_id === "5_green"
+    const sellerProfile = await fetchMlApi<unknown>(
+      "/users/" + connection.mlUserId,
+      connection.accessToken,
+      signal,
+    ).catch(() => null)
+    const green = greenEligibility(sellerProfile) === true
     // Shared shipments and multi-unit orders cannot be compared to a unit quote.
     const shipmentCounts = new Map<string, number>()
     for (const o of orders)
@@ -126,8 +141,11 @@ export async function GET(request: Request) {
       shipmentId: string
       itemId: string
       price: number
-      listingType: string | null
+      listingType: string
+      title: string
+      variationId?: string
     }[] = []
+    const repeats: typeof selected = []
     const seen = new Set<string>()
     // Randomize eligible orders before choosing unique listings.
     for (let i = orders.length - 1; i > 0; i--) {
@@ -148,120 +166,171 @@ export async function GET(request: Request) {
         !/^MLB\d+$/.test(itemId) ||
         !/^\d+$/.test(shipmentId) ||
         shipmentCounts.get(shipmentId) !== 1 ||
-        seen.has(itemId)
+        !line.listing_type_id ||
+        !["gold_special", "gold_pro"].includes(line.listing_type_id) ||
+        (line.item?.variation_id != null && !/^\d+$/.test(String(line.item.variation_id)))
       )
         continue
+      const target = seen.has(itemId) ? repeats : selected
       seen.add(itemId)
-      selected.push({
+      target.push({
         shipmentId,
         itemId,
         price: line.unit_price,
-        listingType: line.listing_type_id ?? null,
+        listingType: line.listing_type_id,
+        title: line.item?.title ?? "",
+        variationId: line.item?.variation_id == null ? undefined : String(line.item.variation_id),
       })
-      if (selected.length === 50) break
     }
-    const samples: ValidationSample[] = []
+    // One order per listing first, then independent shipments from repeat sales.
+    selected.push(...repeats)
+    const samples: FreightComparison[] = []
     const reasons: Record<string, number> = {}
     const skip = (reason: string) => {
       reasons[reason] = (reasons[reason] ?? 0) + 1
     }
-    let cursor = 0,
-      skipped = 0
-    await Promise.all(
-      Array.from({ length: 5 }, async () => {
-        while (cursor < selected.length && !signal.aborted) {
-          const row = selected[cursor++]
-          try {
-            const [shipmentRaw, costsRaw, itemRaw] = await Promise.all([
-              fetchMlApi(`/shipments/${row.shipmentId}`, connection.accessToken, signal),
-              fetchMlApi(`/shipments/${row.shipmentId}/costs`, connection.accessToken, signal),
-              fetchMlApi(`/items/${row.itemId}`, connection.accessToken, signal),
-            ])
-            const shipment = shipmentSchema.parse(shipmentRaw),
-              costs = costsSchema.parse(costsRaw),
-              item = itemSchema.parse(itemRaw)
-            const senders = costs.senders.filter((s) => String(s.user_id) === connection.mlUserId)
-            const actual = senders.length === 1 ? senders[0].cost : null
-            const logistics = shippingFacts(shipmentRaw).logisticType
-            const reason =
-              String(shipment.id) !== row.shipmentId
-                ? "Envio divergente"
-                : shipment.status !== "delivered"
-                  ? "Ainda não entregue"
-                  : actual == null
-                    ? "Frete histórico indisponível"
-                    : item.id !== row.itemId || String(item.seller_id) !== connection.mlUserId
-                      ? "Anúncio divergente"
-                      : item.price !== row.price
-                        ? "Preço atual diferente da venda"
-                        : !row.listingType || row.listingType !== item.listing_type_id
-                          ? "Tipo de anúncio divergente ou ausente"
-                          : !logistics || logistics !== item.shipping.logistic_type
-                            ? "Logística divergente ou ausente"
-                            : item.shipping.free_shipping == null ||
-                                !item.condition ||
-                                !item.shipping.mode
-                              ? "Dados atuais incompletos"
-                              : null
-            if (
-              reason ||
-              actual == null ||
-              !logistics ||
-              item.shipping.free_shipping == null ||
-              !item.condition ||
-              !item.shipping.mode
-            ) {
-              skip(reason ?? "Dados incompletos")
-              skipped++
-              continue
-            }
-            const dimensions = /^\d+x\d+x\d+,\d+$/.test(item.shipping.dimensions ?? "")
-              ? item.shipping.dimensions
-              : packageDimensions(item.attributes)
-            const base = {
-              price: row.price,
-              listingType: item.listing_type_id,
-              mode: item.shipping.mode,
-              logistics,
-              condition: item.condition,
-              freeShipping: item.shipping.free_shipping,
-            }
-            const provider = (path: string, timeout: AbortSignal) =>
-              fetchMlApi(path, connection.accessToken, AbortSignal.any([signal, timeout]))
-            const byItem = await quoteSellerShipping(
-              connection.mlUserId,
-              { ...base, itemId: row.itemId },
-              provider,
-            )
-            const byDimensions = dimensions
-              ? await quoteSellerShipping(connection.mlUserId, { ...base, dimensions }, provider)
-              : null
-            const reference =
-              green &&
-              item.condition === "new" &&
-              item.shipping.free_shipping &&
-              row.price >= 79 &&
-              ["drop_off", "cross_docking", "xd_drop_off"].includes(logistics)
-                ? estimateGreenShipping(
-                    row.price,
-                    byItem.billableWeight ?? byDimensions?.billableWeight ?? 0,
-                  )
-                : null
-            samples.push({
-              itemId: row.itemId,
-              logisticType: logistics,
-              actual,
-              itemQuote: byItem.cost,
-              dimensionsQuote: byDimensions?.cost ?? null,
-              reference,
-            })
-          } catch {
-            skip("Consulta ou resposta indisponível")
-            skipped++
-          }
+    let cursor = 0
+    async function compare(row: (typeof selected)[number]) {
+      const [shipmentRaw, costsRaw, itemRaw] = await Promise.all([
+        fetchMlApi("/shipments/" + row.shipmentId, connection.accessToken, signal),
+        fetchMlApi("/shipments/" + row.shipmentId + "/costs", connection.accessToken, signal),
+        fetchMlApi(
+          "/items/" + row.itemId + (row.variationId ? "?include_attributes=all" : ""),
+          connection.accessToken,
+          signal,
+        ),
+      ])
+      const shipment = shipmentSchema.parse(shipmentRaw)
+      if (String(shipment.id) !== row.shipmentId) return skip("Envio divergente")
+      if (shipment.status !== "delivered") return skip("Ainda não entregue")
+      const { logisticType: logistics, mode: shipmentMode } = shippingFacts(shipmentRaw)
+      if (logistics === "self_service" || logistics === "turbo")
+        return skip("Flex ou Turbo exige o custo contratado")
+      const senders = costsSchema
+        .parse(costsRaw)
+        .senders.filter((s) => String(s.user_id) === connection.mlUserId)
+      const actual = senders.length === 1 ? senders[0].cost : null
+      if (actual == null) return skip("Sem cobrança identificada do vendedor")
+      const item = itemSchema.parse(itemRaw)
+      if (item.id !== row.itemId || String(item.seller_id) !== connection.mlUserId)
+        return skip("Anúncio divergente")
+      const variation = item.variations?.find((v) => String(v.id) === row.variationId)
+      if (row.variationId && !variation) return skip("Variação não encontrada")
+      const mode = shipmentMode ?? item.shipping.mode
+      if (
+        !logistics ||
+        !mode ||
+        !standardDelivery(mode, logistics) ||
+        logistics !== item.shipping.logistic_type ||
+        mode !== item.shipping.mode
+      )
+        return skip("Logística divergente ou ausente")
+      if (item.shipping.free_shipping == null || item.condition !== "new")
+        return skip("Condição ou envio fora do padrão")
+      const attrs = variation?.attributes ?? item.attributes
+      const packed = variation
+        ? packageDimensions(attrs)
+        : parcelGrams(item.shipping.dimensions)
+          ? item.shipping.dimensions
+          : packageDimensions(attrs)
+      const dimensions = packed ?? specificationDimensions(attrs)
+      const physical = physicalWeight(attrs)?.grams,
+        volume = volumeWeight(attrs)?.grams
+      const base = {
+        price: row.price,
+        listingType: row.listingType,
+        mode,
+        logistics,
+        condition: item.condition,
+        freeShipping: row.price >= 79 || item.shipping.free_shipping,
+        categoryId: item.category_id ?? undefined,
+        requireContextForZero: true,
+      }
+      // Reuse identical requests only inside this comparison. No historical charge
+      // or post-sale measurement enters the simulated pre-sale quote.
+      const requests = new Map<string, Promise<unknown>>()
+      const provider = (path: string, timeout: AbortSignal) => {
+        if (path === "/users/" + connection.mlUserId) return Promise.resolve(sellerProfile)
+        let pending = requests.get(path)
+        if (!pending) {
+          pending = fetchMlApi<unknown>(
+            path,
+            connection.accessToken,
+            AbortSignal.any([signal, timeout]),
+          )
+          requests.set(path, pending)
         }
-      }),
-    )
+        return pending
+      }
+      const offer = { ...base, itemId: row.itemId, variationId: row.variationId }
+      const [computed, byItem, byDimensions] = await Promise.all([
+        calculateShipping(
+          {
+            ...offer,
+            organizationId: params.get("organizationId")!,
+            seller: connection.mlUserId,
+            auto: true,
+            simulate: true,
+            fast: false,
+            special: false,
+            dimensions,
+            specification: !packed && !!dimensions,
+            physical,
+            volume,
+            productId: item.catalog_product_id ?? undefined,
+          },
+          provider,
+        ),
+        quoteSellerShipping(connection.mlUserId, offer, provider),
+        dimensions
+          ? quoteSellerShipping(connection.mlUserId, { ...base, dimensions }, provider)
+          : null,
+      ])
+      if (signal.aborted) return skip("Consulta interrompida")
+      const estimate =
+        computed.shippingEstimate ??
+        standardScenario({
+          price: row.price,
+          title: row.title,
+          dimensions,
+          physicalGrams: physical,
+          volumeGrams: volume,
+        })
+      if (!estimate) return skip("Sem simulação válida")
+      const grams = estimate.grams ?? parcelGrams(packed)
+      const reference = green
+        ? estimateGreenShipping(
+            row.price,
+            byItem.billableWeight ?? byDimensions?.billableWeight ?? parcelGrams(packed) ?? 0,
+          )
+        : null
+      samples.push({
+        itemId: row.itemId,
+        title: row.title,
+        price: row.price,
+        priceChanged: row.price !== item.price,
+        logisticType: logistics,
+        actual,
+        itemQuote: byItem.cost,
+        dimensionsQuote: byDimensions?.cost ?? null,
+        reference,
+        automatic: estimate.cost,
+        source: estimate.source,
+        grams,
+      })
+    }
+    // Bound the number of calls even if every shipment is ineligible.
+    const limit = Math.min(120, selected.length)
+    while (cursor < limit && samples.length < 50 && !signal.aborted) {
+      const batch = selected.slice(
+        cursor,
+        cursor + Math.min(5, 50 - samples.length, limit - cursor),
+      )
+      cursor += batch.length
+      await Promise.all(
+        batch.map((row) => compare(row).catch(() => skip("Consulta ou resposta indisponível"))),
+      )
+    }
     const latest = await client.query(api.organizations.getCurrent, {})
     if (
       latest?.organization._id !== current.organization._id ||
@@ -273,8 +342,11 @@ export async function GET(request: Request) {
       month,
       completeOrders: complete,
       reasons,
-      selected: selected.length,
-      skipped: skipped + (selected.length - cursor),
+      selected: cursor,
+      skipped: cursor - samples.length,
+      excludedBeforeSelection: orders.length - selected.length,
+      partial: samples.length < 50 && (cursor < selected.length || signal.aborted),
+      summary: summarizeComparisons(samples),
       metrics: shippingValidationMetrics(samples),
       samples: samples.sort((a, b) => a.itemId.localeCompare(b.itemId)),
       note: "Comparação indicativa com cotações atuais. Reputação, regras e embalagem podem ter mudado.",

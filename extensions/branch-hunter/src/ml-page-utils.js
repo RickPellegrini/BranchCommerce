@@ -37,7 +37,7 @@
       )) {
         const code = node.textContent
           ?.trim()
-          .match(/^(?:Anúncio\s*(?:n[º°.]?\s*)?#?\s*)?((?:MLB-?)?\d{7,18})$/i)
+          .match(/^(?:Anúncio\s*(?:(?:n[º°.]?|n[uú]mero)\s*:?\s*)?#?\s*)?((?:MLB-?)?\d{7,18})$/i)
         if (code) add(code[1], true)
       }
     }
@@ -48,99 +48,189 @@
         add(filters?.match(/(?:^|[|,;])item_id:(MLB-?\d+)(?:$|[|,;])/i)?.[1])
       }
     }
+    if (!offers.size) embeddedOffer(product, add)
     return offers.size === 1 ? [...offers][0] : undefined
   }
 
-  // Read only visible technical tables or structured Product data. Dimensions
-  // from the product are a simulation, never a confirmed shipping package.
-  function pageMeasurements() {
-    const attrs = []
-    const labels = {
-      altura: "HEIGHT",
-      "altura do produto": "HEIGHT",
-      largura: "WIDTH",
-      "largura do produto": "WIDTH",
-      comprimento: "LENGTH",
-      profundidade: "LENGTH",
-      "comprimento do produto": "LENGTH",
-      peso: "WEIGHT",
-      "peso do produto": "WEIGHT",
-      "altura da embalagem": "PACKAGE_HEIGHT",
-      "largura da embalagem": "PACKAGE_WIDTH",
-      "comprimento da embalagem": "PACKAGE_LENGTH",
-      "peso da embalagem": "PACKAGE_WEIGHT",
+  // Only purchase controls, links for this product, and unique Product offers
+  // identify a listing. Never scrape arbitrary seller links from recommendations.
+  function embeddedOffer(product, add) {
+    for (const node of document.querySelectorAll(
+      "meta[property='al:android:url'],meta[property='al:ios:url'],meta[property='og:url'],link[rel='canonical']",
+    )) {
+      try {
+        const link = new URL(node.content || node.href)
+        if (link.protocol === "meli:" && link.hostname === "item") add(link.searchParams.get("id"))
+        else if (/(^|\.)mercadolivre\.com\.br$/i.test(link.hostname)) {
+          const linkedProduct = mlb(link.pathname.match(/\/p\/(MLB\d+)/i)?.[1])
+          if (product && linkedProduct !== product) continue
+          add(link.searchParams.get("item_id"))
+          add(link.searchParams.get("wid"))
+          add(link.searchParams.get("pdp_filters")?.match(/\bitem_id:(MLB-?\d+)/i)?.[1])
+        }
+      } catch {
+        /* Optional metadata. */
+      }
     }
+    for (const obj of structuredProducts()) {
+      for (const offer of [].concat(obj.offers || [])) {
+        if (!offer || (offer["@type"] && offer["@type"] !== "Offer")) continue
+        add(offer.sku)
+        if (!offer.url) continue
+        try {
+          const link = new URL(offer.url)
+          if (!/(^|\.)mercadolivre\.com\.br$/i.test(link.hostname)) continue
+          const linkedProduct = mlb(link.pathname.match(/\/p\/(MLB\d+)/i)?.[1])
+          if (product && linkedProduct && linkedProduct !== product) continue
+          add(link.pathname.match(/^\/(MLB-?\d+)(?:-|\/|$)/i)?.[1])
+          add(link.searchParams.get("item_id"))
+          add(link.searchParams.get("wid"))
+          add(link.searchParams.get("pdp_filters")?.match(/\bitem_id:(MLB-?\d+)/i)?.[1])
+        } catch {
+          /* Not an offer URL. */
+        }
+      }
+    }
+  }
+  function selectedVariation(url) {
+    const ids = new Set()
+    const add = (v) => {
+      if (/^\d{1,18}$/.test(v || "")) ids.add(v)
+    }
+    for (const node of document.querySelectorAll(
+      ".ui-pdp-buybox input[name='variation_id'], .ui-pdp-actions input[name='variation_id'], form[action*='/checkout'] input[name='variation_id']",
+    ))
+      add(node.value)
+    if (!ids.size)
+      for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
+        add(params.get("variation_id"))
+        add(params.get("variation"))
+        add(params.get("pdp_filters")?.match(/\bvariation_id:(\d+)/i)?.[1])
+      }
+    return ids.size === 1 ? [...ids][0] : undefined
+  }
+  function structuredProducts() {
+    const products = []
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        if (!script.textContent || script.textContent.length > 200000) continue
+        const root = JSON.parse(script.textContent)
+        const objects = Array.isArray(root)
+          ? root
+          : [root, ...(Array.isArray(root?.["@graph"]) ? root["@graph"] : [])]
+        for (const obj of objects)
+          if ([].concat(obj?.["@type"] || []).includes("Product")) products.push(obj)
+      } catch {
+        /* Ignore unrelated structured data. */
+      }
+    }
+    // Multiple Product nodes may refer to other cards on this page.
+    return products.length === 1 ? products : []
+  }
+
+  function pageMeasurements() {
+    const groups = { package: {}, product: {} }
     const normalize = (s) =>
       String(s || "")
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .trim()
         .toLowerCase()
+        .replace(/\s+/g, " ")
         .replace(/:$/, "")
+    const keys = {
+      altura: "height",
+      largura: "width",
+      comprimento: "length",
+      profundidade: "length",
+      peso: "weight",
+      "peso bruto": "weight",
+      "peso liquido": "weight",
+    }
+    function add(label, raw) {
+      const name = normalize(label)
+      const value = normalize(raw)
+      if (!name || !value || value.length > 100) return
+      const packed =
+        /\b(?:embalagem|pacote|peso bruto|caixa)\b/.test(name) &&
+        !/\bsem (?:a )?embalagem\b/.test(name)
+      const dest = packed ? groups.package : groups.product
+      const unit = name.match(/\((kg|g|cm|mm|m)\)$/)?.[1]
+      const clean = name
+        .replace(/\s*\((kg|g|cm|mm|m)\)$/, "")
+        .replace(
+          /\s+(?:do produto|produto|com a embalagem|com embalagem|sem embalagem|da embalagem|do pacote|da caixa|do produto com embalagem|do produto sem embalagem)$/,
+          "",
+        )
+      const fields = clean.split(/\s*[x×]\s*/).map((x) => keys[x])
+      if (fields.some((x) => !x) || fields.length > 3) return
+      const values = value.split(/\s*[x×]\s*/)
+      if (fields.length !== values.length) return
+      const finalUnit = values.at(-1)?.match(/(kg|g|cm|mm|m)$/)?.[1] || unit
+      for (let i = 0; i < fields.length; i++) {
+        const key = fields[i]
+        const match = values[i].match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|cm|mm|m)?$/)
+        if (!match) continue
+        const units = key === "weight" ? { kg: 1000, g: 1 } : { cm: 1, mm: 0.1, m: 100 }
+        const nameOfUnit = match[2] || finalUnit
+        const amount =
+          nameOfUnit === "g" && /^\d{1,3}\.\d{3}$/.test(match[1])
+            ? Number(match[1].replace(".", ""))
+            : Number(match[1].replace(",", "."))
+        const n = Math.ceil(amount * units[nameOfUnit] - 1e-9)
+        if (Number.isSafeInteger(n) && n > 0 && n <= (key === "weight" ? 9999999 : 9999))
+          dest[key] ??= n
+      }
+    }
     for (const row of document.querySelectorAll(
       "tr, .ui-vpp-striped-specs__row, .ui-pdp-specs__table-row",
     )) {
+      if (row.closest?.("aside, [aria-hidden='true'], .ui-pdp-recommendations")) continue
       const cells = row.children
-      if (cells.length < 2) continue
-      const id = labels[normalize(cells[0].textContent)]
-      const value = cells[1].textContent?.trim()
-      if (id && value && value.length < 40) attrs.push({ id, value })
+      if (cells?.length >= 2) add(cells[0].textContent, cells[1].textContent)
     }
-    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-      try {
-        if ((script.textContent?.length || 0) > 100000) continue
-        const root = JSON.parse(script.textContent || "{}")
-        const objects = Array.isArray(root)
-          ? root
-          : [root, ...(Array.isArray(root["@graph"]) ? root["@graph"] : [])]
-        for (const obj of objects) {
-          if (!obj || ![].concat(obj["@type"] || []).includes("Product")) continue
-          for (const [key, id] of Object.entries({
-            height: "HEIGHT",
-            width: "WIDTH",
-            depth: "LENGTH",
-            weight: "WEIGHT",
-          })) {
-            const measure = obj[key]
-            const units = { CMT: "cm", MMT: "mm", MTR: "m", GRM: "g", KGM: "kg" }
-            const value =
-              typeof measure === "string"
-                ? measure
-                : measure && typeof measure === "object" && units[measure.unitCode]
-                  ? String(measure.value) + " " + units[measure.unitCode]
-                  : null
-            if (value) attrs.push({ id, value })
-          }
+    for (const obj of structuredProducts()) {
+      for (const [key, label] of Object.entries({
+        height: "altura",
+        width: "largura",
+        depth: "profundidade",
+        weight: "peso",
+      })) {
+        const m = obj[key]
+        const units = { CMT: "cm", MMT: "mm", MTR: "m", GRM: "g", KGM: "kg" }
+        if (typeof m === "string") add(label, m)
+        else if (m?.value != null)
+          add(label, String(m.value) + " " + (units[m.unitCode] || m.unitText || ""))
+      }
+      for (const prop of [].concat(obj.additionalProperty || []))
+        if (prop?.name && prop.value != null) add(prop.name, prop.value)
+    }
+    const out = {}
+    for (const [type, group] of Object.entries(groups)) {
+      const { height, width, length, weight } = group
+      if (weight && !out.page_weight) {
+        out.page_weight = weight
+        out.page_weight_source = type
+      }
+      if (height && width && length) {
+        const volume = Math.ceil((height * width * length) / 6)
+        if (volume > 9999999) continue
+        if (!out.page_volume) {
+          out.page_volume = volume
+          out.page_volume_source = type
         }
-      } catch {
-        /* Ignore unrelated structured data. */
+        if (weight && !out.page_dimensions) {
+          out.page_dimensions = height + "x" + width + "x" + length + "," + weight
+          out.page_dimensions_source = type === "package" ? "product" : "specification"
+        }
       }
     }
-    function measure(id, weight) {
-      for (const attr of attrs.filter((a) => a.id === id)) {
-        const match = attr.value.match(/^(\d+(?:[.,]\d+)?)\s*(cm|mm|m|kg|g)$/i)
-        if (!match) continue
-        const units = weight ? { g: 1, kg: 1000 } : { cm: 1, mm: 0.1, m: 100 }
-        const n = Number(match[1].replace(",", ".")) * units[match[2].toLowerCase()]
-        if (Number.isFinite(n) && n > 0 && n <= 1000000) return Math.ceil(n)
-      }
-      return null
-    }
-    for (const prefix of ["PACKAGE_", ""]) {
-      const values = ["HEIGHT", "WIDTH", "LENGTH", "WEIGHT"].map((key, i) =>
-        measure(prefix + key, i === 3),
-      )
-      if (values.every(Number.isFinite))
-        return {
-          page_dimensions: values.slice(0, 3).join("x") + "," + values[3],
-          page_dimensions_source: prefix ? "product" : "specification",
-        }
-    }
-    return {}
+    return out
   }
-
   function readOffer() {
-    const item_id = selectedItemId(new URL(location.href))
+    const url = new URL(location.href)
+    const item_id = selectedItemId(url)
+    const variation_id = item_id && selectedVariation(url)
     const category_id = mlb(
       document.querySelector(
         "meta[name='category_id'],meta[property='product:category_id'],meta[itemprop='category']",
@@ -154,6 +244,7 @@
     const product_id = mlb(new URL(location.href).pathname.match(/\/p\/(MLB\d+)(?:\/|$)/i)?.[1])
     return {
       item_id,
+      ...(variation_id ? { variation_id } : {}),
       category_id,
       title: title?.length >= 3 ? title : undefined,
       ...(product_id ? { product_id } : {}),

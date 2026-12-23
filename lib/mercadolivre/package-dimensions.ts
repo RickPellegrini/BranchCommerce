@@ -1,9 +1,31 @@
+import { z } from "zod"
+
+const measureSchema = z
+  .object({ number: z.number(), unit: z.string().nullish() })
+  .nullish()
+  .catch(null)
+export const packageAttributes = z
+  .array(
+    z
+      .object({
+        id: z.string(),
+        value_name: z.string().nullish().catch(null),
+        value_struct: measureSchema,
+        values: z
+          .array(z.object({ name: z.string().nullish(), struct: measureSchema }))
+          .nullish()
+          .catch(null),
+      })
+      .catch({ id: "", value_name: null, value_struct: null, values: null }),
+  )
+  .nullish()
+  .catch(null)
 type PackageAttribute = {
   id: string
   value_name?: string | null
-  value_struct?: { number: number; unit: string | null } | null
+  value_struct?: z.infer<typeof measureSchema>
+  values?: { name?: string | null; struct?: z.infer<typeof measureSchema> }[] | null
 }
-
 const lengthUnits: Record<string, number> = { cm: 1, mm: 0.1, m: 100, in: 2.54 }
 const weightUnits: Record<string, number> = {
   g: 1,
@@ -12,62 +34,71 @@ const weightUnits: Record<string, number> = {
   lb: 453.59237,
   oz: 28.349523125,
 }
+type Entries = PackageAttribute[] | null | undefined
 
-function measurement(attribute: PackageAttribute | undefined, units: Record<string, number>) {
-  const structured = attribute?.value_struct
-  const match = attribute?.value_name?.trim().match(/^(\d+(?:[.,]\d+)?)\s*([a-z]+)$/i)
-  const convert = (number: number, unit: string | null | undefined) => {
-    const factor = units[unit?.trim().toLowerCase() ?? ""]
-    const result = number * factor
-    return Number.isFinite(result) && result > 0 && result <= 10_000_000 ? Math.ceil(result) : null
-  }
-  return (
-    (structured && convert(structured.number, structured.unit)) ||
-    (match ? convert(Number(match[1].replace(",", ".")), match[2]) : null)
-  )
-}
-
-// Only explicit package measurements describe the parcel.
-export function packageDimensions(
-  attributes: PackageAttribute[] | null | undefined,
-): string | null {
-  for (const prefix of ["SELLER_PACKAGE_", "PACKAGE_"]) {
-    const values = ["HEIGHT", "WIDTH", "LENGTH", "WEIGHT"].map((key, index) =>
-      measurement(
-        attributes?.find((entry) => entry.id === prefix + key),
-        index === 3 ? weightUnits : lengthUnits,
-      ),
-    )
-    if (values.every((n) => n !== null)) return values.slice(0, 3).join("x") + "," + values[3]
+function measurement(attributes: Entries, id: string, weight = false) {
+  const units = weight ? weightUnits : lengthUnits
+  const fallback = id.startsWith("SELLER_PACKAGE_") ? (weight ? "g" : "cm") : ""
+  for (const attr of attributes ?? []) {
+    if (attr.id !== id) continue
+    const value = attr.values?.length === 1 ? attr.values[0] : null
+    const parse = (amount: number, unit?: string | null) => {
+      const multiplier = units[unit?.toLowerCase().trim() || fallback]
+      const result = amount * multiplier
+      return Number.isFinite(result) && result > 0 && result <= (weight ? 9999999 : 9999)
+        ? Math.ceil(result - 1e-9)
+        : null
+    }
+    for (const structured of [attr.value_struct, value?.struct]) {
+      const converted = structured && parse(structured.number, structured.unit)
+      if (converted) return converted
+    }
+    for (const raw of [attr.value_name, value?.name]) {
+      const match = raw?.trim().match(/^(\d+(?:[.,]\d+)?)\s*([a-z]+)?$/i)
+      if (match) {
+        const converted = parse(Number(match[1].replace(",", ".")), match[2])
+        if (converted) return converted
+      }
+    }
   }
   return null
 }
-
-// Catalog technical specifications can support a provisional simulation when
-// package measurements are absent. They do not describe the packed parcel.
-export function specificationDimensions(
-  attributes: PackageAttribute[] | null | undefined,
-): string | null {
-  const find = (...ids: string[]) => attributes?.find((entry) => ids.includes(entry.id))
-  const values = [
-    measurement(find("HEIGHT"), lengthUnits),
-    measurement(find("WIDTH"), lengthUnits),
-    measurement(find("LENGTH", "DEPTH"), lengthUnits),
-    measurement(find("WEIGHT"), weightUnits),
-  ]
-  return values.every((n) => n !== null) ? values.slice(0, 3).join("x") + "," + values[3] : null
+function sides(attributes: Entries, prefix: string) {
+  const height = measurement(attributes, prefix + "HEIGHT")
+  const width = measurement(attributes, prefix + "WIDTH")
+  const length =
+    measurement(attributes, prefix + "LENGTH") ?? measurement(attributes, prefix + "DEPTH")
+  return height && width && length ? [height, width, length] : null
 }
-
-// A single weight is useful for a provisional scenario, but cannot establish
-// volumetric or billable weight without the parcel dimensions.
-export function physicalWeight(attributes: PackageAttribute[] | null | undefined) {
-  for (const id of ["SELLER_PACKAGE_WEIGHT", "PACKAGE_WEIGHT", "WEIGHT"]) {
-    const grams = measurement(
-      attributes?.find((a) => a.id === id),
-      weightUnits,
-    )
-    if (grams != null)
-      return { grams, source: id === "WEIGHT" ? ("product" as const) : ("package" as const) }
+function dimensions(attributes: Entries, prefix: string) {
+  const sizes = sides(attributes, prefix)
+  const grams = measurement(attributes, prefix + "WEIGHT", true)
+  return sizes && grams ? sizes.join("x") + "," + grams : null
+}
+export function packageDimensions(attributes: Entries) {
+  return dimensions(attributes, "SELLER_PACKAGE_") ?? dimensions(attributes, "PACKAGE_")
+}
+export function specificationDimensions(attributes: Entries) {
+  return dimensions(attributes, "")
+}
+export function physicalWeight(attributes: Entries) {
+  for (const id of ["SELLER_PACKAGE_WEIGHT", "PACKAGE_WEIGHT", "WEIGHT", "NET_WEIGHT"]) {
+    const grams = measurement(attributes, id, true)
+    if (grams)
+      return {
+        grams,
+        source: id.includes("PACKAGE_") ? ("package" as const) : ("product" as const),
+      }
+  }
+  return null
+}
+export function volumeWeight(attributes: Entries) {
+  for (const prefix of ["SELLER_PACKAGE_", "PACKAGE_", ""]) {
+    const sizes = sides(attributes, prefix)
+    if (!sizes) continue
+    const grams = Math.ceil((sizes[0] * sizes[1] * sizes[2]) / 6)
+    if (grams > 0 && grams <= 9999999)
+      return { grams, source: prefix ? ("package" as const) : ("product" as const) }
   }
   return null
 }

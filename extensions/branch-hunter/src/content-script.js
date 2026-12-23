@@ -163,6 +163,10 @@
       .profit-line {border-top:1px solid #bdd9c9;margin-top:3px;color:#126348;font-weight:650}
       .profit-line b {color:#126348;font-size:16px}
       .profit-line.loss,.profit-line.loss b {color:#a02822}
+      #freightSource {font-size:11px;line-height:1.35;color:#116257;margin:-2px 0 7px;overflow-wrap:anywhere}
+      #freightSource.warning {color:#8a4b07}
+      #freightSource:empty {display:none}
+      #diagnostic {font-size:11px;color:#546962} #diagnostic summary{cursor:pointer}
       .summary-note {font-size:11px;color:#52665d;line-height:1.4}
       .summary-note:empty {display:none}
       #message {font-size:12px;color:#52665d;line-height:1.45;overflow-wrap:anywhere}
@@ -197,7 +201,8 @@
       </div>
       <div id="manualFee" hidden>${field("manualFeeValue", "Tarifa manual do anúncio")}</div>
       <div class="summary" aria-label="Resumo da venda">
-        <div class="line freight-line"><span class="line-label">${icon("truck")}Frete estimado ${hint("Frete estimado", "Simulação antes da venda. A cobrança final pode variar com o envio realizado.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
+        <div class="line freight-line"><span class="line-label">${icon("truck")}<span id="freightLabel">Frete estimado</span> ${hint("Frete estimado", "Estimativa antes da venda. Sem cotação, usamos medidas, amostras ou um peso suposto. No frete personalizado vale o custo informado.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
+        <div id="freightSource" aria-live="polite"></div>
         <div class="line fee-line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
         <div class="line tax-line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
         <div class="line cost-line"><span class="line-label">${icon("box")}Custo do produto ${hint("Custo do produto", "Valor de aquisição por unidade.")}</span><b id="productCost">—</b></div>
@@ -256,39 +261,91 @@
       }
     }
     const page = globalThis.BranchHunterPageUtils
-    // A manual seller cost does not change the buyer's shipping benefit.
-    const freeForBuyer = () =>
-      $("free").checked || !!item?.mandatoryFreeShipping || !!item?.freeShipping
+    const engine = globalThis.BranchShippingReference
+    let reading = {},
+      lastPagePrice = null
+    // Standard shipping below R$ 79 may be free to the buyer without the seller opting into fast delivery.
+    const sellerFree = () =>
+      value("price") >= 79 || !!item?.freeShipping || !!item?.mandatoryFreeShipping
+    const freeForBuyer = () => sellerFree() || (value("price") >= 19 && item?.condition !== "used")
+    function resolveFreight(price, quote) {
+      if ($("custom").checked) return { cost: value("shipping"), source: "manual" }
+      if (!(price > 0)) return null
+      const valid = (amount) => Number.isFinite(amount) && amount >= 0
+      if (valid(quote?.shippingEstimate?.cost)) return quote.shippingEstimate
+      // During a rolling release the app may still return the old format.
+      if (valid(quote?.shippingCost))
+        return {
+          cost: quote.shippingCost,
+          source: quote.shippingSource || "item",
+          grams: quote.billableWeight,
+        }
+      if (valid(quote?.automaticReference))
+        return { cost: quote.automaticReference, source: "billable", grams: quote.billableWeight }
+      if (valid(quote?.weightReference?.cost))
+        return { ...quote.weightReference, source: "physical" }
+      if (valid(quote?.categoryEstimate?.cost))
+        return {
+          cost: quote.categoryEstimate.cost,
+          source: "category",
+          sampleCount: quote.categoryEstimate.count,
+        }
+      return engine.standardScenario({
+        price,
+        title: reading.title,
+        dimensions: item?.dimensions || reading.page_dimensions,
+        specification:
+          (item?.dimensionsSource ?? reading.page_dimensions_source) === "specification",
+        physicalGrams: item?.physicalWeight?.grams || reading.page_weight,
+        volumeGrams: item?.volumeWeight?.grams || reading.page_volume,
+      })
+    }
+    function describeFreight(estimate) {
+      if (!estimate || estimate.source === "manual") return ""
+      const kg =
+        estimate.grams > 0
+          ? (estimate.grams / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 3 }) + " kg"
+          : ""
+      const title =
+        {
+          item: item?.referenceOffer ? "Oferta de referência" : "Cotação do anúncio",
+          dimensions: "Cotação por embalagem",
+          billable: "Peso faturável",
+          package: "Embalagem",
+          physical: "Peso físico sem cubagem",
+          volume: "Cubagem sem peso confirmado",
+          specification: "Medidas do produto sem embalagem",
+          same_product: "Embalagem de outra oferta do produto",
+          category: "Amostra de " + (estimate.sampleCount || "outros") + " anúncios",
+          profile: "Peso suposto pelo tipo de produto",
+          assumed: "Peso padrão suposto",
+          flex: "Custo contratado · sem descontar créditos",
+        }[estimate.source] || "Simulação"
+      const assumption = estimate.standardOnly
+        ? ["self_service", "turbo"].includes(item?.logistics)
+          ? "Envio comum simulado, sem contrato Flex"
+          : item?.specialCategory ||
+              item?.condition === "used" ||
+              (item?.mode && item?.mode !== "me2")
+            ? "Cenário de produto novo com envio comum"
+            : ["assumed", "profile"].includes(estimate.source)
+              ? ""
+              : "Simulação padrão"
+        : ""
+      return [assumption, title, kg].filter(Boolean).join(" · ")
+    }
     function render() {
       const price = value("price"),
         q = quotes[plan],
         custom = $("custom").checked
-      if (custom && !written.has("shipping") && !freeForBuyer()) {
-        $("shipping").value = Number.isFinite(q?.shippingCost)
-          ? q.shippingCost.toFixed(2).replace(".", ",")
-          : ""
-      }
-      const autoShipping =
-        q?.shippingCost ??
-        q?.automaticReference ??
-        q?.categoryEstimate?.cost ??
-        q?.weightReference?.cost
-      const manualShipping = custom
-      const defaultShipping =
-        !manualShipping &&
-        freeForBuyer() &&
-        Number.isFinite(price) &&
-        price > 0 &&
-        !Number.isFinite(autoShipping)
-          ? globalThis.BranchShippingReference.estimateDefaultShipping(price)
-          : null
-      const shipping = manualShipping ? value("shipping") : (Number.isFinite(autoShipping) ? autoShipping : defaultShipping)
+      const estimate = resolveFreight(price, q)
+      const shipping = estimate?.cost
       const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
       const tax =
         Number.isFinite(price) && Number.isFinite(value("tax"))
           ? Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
           : NaN
-      $("manual").hidden = !manualShipping
+      $("manual").hidden = !custom
       $("manualFee").hidden = Number.isFinite(q?.fee)
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
@@ -310,7 +367,7 @@
         tax,
         otherCosts: 0,
       })
-      const result = scenario.result
+      const result = Number.isFinite(fee) ? scenario.result : null
       const labels = {
         productCost: "custo do produto",
         marketplaceFee: "tarifa",
@@ -318,19 +375,18 @@
         tax: "imposto",
       }
       const missing = scenario.missing.map((key) => labels[key]).filter(Boolean)
-      $("assumptions").textContent = missing.includes("frete")
-        ? q?.shippingDiagnostic === "no_sample"
-          ? "Sem medidas suficientes nesta categoria. Selecione Frete personalizado para simular."
-          : "Não foi possível estimar o frete. Selecione Frete personalizado para simular."
-        : missing.length
-          ? "Para refinar, informe " + missing.join(", ") + "."
-          : ""
+      $("assumptions").textContent =
+        missing.includes("frete") && custom
+          ? "Informe seu custo de envio."
+          : missing.length && !busy
+            ? "Para refinar, informe " + missing.join(", ") + "."
+            : ""
       $("profit").textContent = result ? money(result.netProfit) : "—"
       $("profitRow").classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
       $("freight").textContent = Number.isFinite(shipping)
-        ? (manualShipping ? "" : "≈ ") + money(shipping)
+        ? (custom || estimate?.source === "flex" ? "" : "≈ ") + money(shipping)
         : "—"
       $("freeBadge").hidden = !freeForBuyer()
       $("fee").textContent = Number.isFinite(fee) ? money(fee) : "A informar"
@@ -340,19 +396,37 @@
       $("taxValue").textContent = money(tax)
       $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
       $("productCost").textContent = money(value("cost"))
-      if (Number.isFinite(defaultShipping)) {
-        $("assumptions").textContent =
-          "Simulação padrão de frete: 0,4 kg, tabela verde. Ajuste em Frete personalizado."
-      }
-      $("diagnostic").hidden = busy || (Number.isFinite(shipping) && !Number.isFinite(defaultShipping)) || manualShipping
+      const guessed =
+        estimate?.standardOnly ||
+        [
+          "assumed",
+          "profile",
+          "same_product",
+          "category",
+          "volume",
+          "physical",
+          "specification",
+        ].includes(estimate?.source)
+      $("freightSource").textContent = describeFreight(estimate)
+      $("freightSource").classList.toggle("warning", !!guessed)
+      $("freightLabel").textContent = custom
+        ? "Frete informado"
+        : guessed
+          ? "Frete simulado"
+          : "Frete estimado"
+      $("diagnostic").hidden =
+        busy || custom || (!guessed && !errors[plan] && Number.isFinite(shipping))
       $("diagnosticText").textContent = JSON.stringify(
         {
           version: chrome.runtime.getManifest().version,
           categorySource: item?.categorySource ?? null,
           catalogStatus: item?.catalogStatus ?? null,
-          hasCategory: Boolean(item?.category),
-          hasDimensions: Boolean(item?.dimensions),
+          hasCategory: !!item?.category,
+          hasDimensions: !!(item?.dimensions || reading.page_dimensions),
+          hasVariation: !!item?.variationId,
           quote: q?.shippingDebug ?? null,
+          chosen: estimate?.source ?? null,
+          grams: estimate?.grams ?? null,
           error: errors[plan] ?? null,
         },
         null,
@@ -360,50 +434,21 @@
       )
       $("retry").hidden =
         busy ||
-        Number.isFinite(defaultShipping) ||
-        (!!item && !(price > 0)) ||
-        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(autoShipping)))
-      $("message").textContent =
-        !Number.isFinite(price) || price <= 0
-          ? "Informe o preço de venda para simular."
-          : busy
-            ? "Consultando valores…"
-            : !q
-              ? errors[plan] || "Não foi possível consultar o anúncio."
+        !(price > 0) ||
+        (Number.isFinite(q?.fee) && (custom || !guessed) && Object.keys(quotes).length === 2)
+      $("message").textContent = !(price > 0)
+        ? "Informe o preço de venda."
+        : busy
+          ? "Consultando valores…"
+          : !q
+            ? errors[plan] || "Confira a conexão com a BranchCommerce."
+            : !Number.isFinite(q.fee)
+              ? "Frete preservado. Confira a tarifa de venda."
               : [
-                  q?.weightReference?.cost != null && !manualShipping
-                    ? "Referência pelo peso físico de " +
-                      (q.weightReference.grams / 1000).toLocaleString("pt-BR") +
-                      " kg, tabela verde. A embalagem e a cubagem podem aumentar o frete."
-                    : "",
-                  q?.categoryEstimate && !manualShipping
-                    ? "Frete estimado por " +
-                      q.categoryEstimate.count +
-                      (q.categoryEstimate.source === "account"
-                        ? " anúncios semelhantes da conta (confiança "
-                        : " anúncios semelhantes do mercado (confiança ") +
-                      (q.categoryEstimate.confidence === "medium" ? "média" : "baixa") +
-                      ")."
-                    : "",
-                  item?.referenceOffer
-                    ? "Cotação estimada usando a oferta vencedora como referência."
-                    : "",
                   item?.categorySource === "suggestion" || q.partial ? "Tarifa de referência." : "",
-                  Number.isFinite(q.automaticReference) && q.shippingCost == null && !manualShipping
-                    ? "Frete estimado pela tabela para produto novo e reputação verde; categorias especiais podem variar."
+                  q.fixedFee > 0
+                    ? "Parcela fixa de " + money(q.fixedFee) + " incluída na tarifa."
                     : "",
-                  item?.dimensionsSource === "specification" &&
-                  Number.isFinite(shipping) &&
-                  !manualShipping
-                    ? "Frete simulado pelas medidas do produto, sem embalagem."
-                    : "",
-                  item?.dimensionsSource === "product" &&
-                  q?.shippingSource === "dimensions" &&
-                  Number.isFinite(shipping) &&
-                  !manualShipping
-                    ? "Frete estimado pelas dimensões da embalagem do produto."
-                    : "",
-                  q.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída." : "",
                 ]
                   .filter(Boolean)
                   .join(" ")
@@ -427,7 +472,12 @@
         item_id: item.itemId || item.quoteItemId,
         category_id: item.category,
         price: String(value("price")),
-        free_shipping: String(freeForBuyer()),
+        free_shipping: String(sellerFree()),
+        variation_id: item.variationId,
+        product_id: item.productId,
+        ...(item.specialCategory ? { special_category: "true" } : {}),
+        ...(item.dimensionsSource ? { dimensions_source: item.dimensionsSource } : {}),
+        ...(item.volumeWeight?.grams ? { volume_weight: String(item.volumeWeight.grams) } : {}),
         auto_shipping: "true",
       }
       if (/^[a-z_]+$/.test(item.logistics || "")) params.logistic_type = item.logistics
@@ -451,7 +501,12 @@
               if (!r?.ok) throw new Error(r?.error || "Tarifa indisponível.")
               if (r.organizationId !== item.organizationId)
                 throw new Error("Empresa alterada. Recarregue o anúncio.")
-              if (!Number.isFinite(r.fee) || r.fee < 0) throw new Error("Tarifa indisponível.")
+              if (
+                (!Number.isFinite(r.fee) || r.fee < 0) &&
+                !Number.isFinite(r.shippingEstimate?.cost) &&
+                !Number.isFinite(r.shippingCost)
+              )
+                throw new Error("Confira a tarifa de venda.")
               quotes[key] = r
             } catch (e) {
               if (alive() && seq === revision)
@@ -496,15 +551,10 @@
           previous = raw
         }
         written.add(el.id)
-        if (el.id === "price") refresh(220)
-        else if (
-          el.type === "radio" &&
-          item?.itemId &&
-          !item.mandatoryFreeShipping &&
-          !item.freeShipping
-        )
-          refresh()
-        else render()
+        if (el.id === "price") {
+          $("manualFeeValue").value = ""
+          refresh(220)
+        } else render()
       })
       if (el.inputMode === "decimal" && el.id !== "tax")
         el.addEventListener("blur", () => {
@@ -515,8 +565,19 @@
     async function loadItem() {
       clearTimeout(timer)
       const offer = page.readOffer()
+      if (
+        (reading.item_id && offer.item_id && reading.item_id !== offer.item_id) ||
+        (reading.variation_id && reading.variation_id !== offer.variation_id)
+      ) {
+        for (const key of ["price", "shipping", "cost", "manualFeeValue"]) {
+          written.delete(key)
+          $(key).value = ""
+        }
+        $("free").checked = true
+      }
+      reading = offer
       offerKey = JSON.stringify(offer)
-      const pagePrice = page.extractPriceFromPage()
+      const pagePrice = (lastPagePrice = page.extractPriceFromPage())
       if (!written.has("price")) $("price").value = ""
       setPrice(pagePrice)
       const seq = ++revision
@@ -530,17 +591,13 @@
           throw new Error("Aguarde o anúncio carregar e tente novamente.")
         const data = await request("BRANCH_ITEM", offer)
         if (!alive() || seq !== revision) return
-        if (!data?.ok || !data.category || !data.organizationId)
+        if (!data?.ok || !data.organizationId)
           throw new Error(data?.error || "Dados do anúncio indisponíveis.")
         item = data
         shadow.querySelector(".brand").title = item.company || "Branch Hunter"
         if (!Number.isFinite(value("price"))) setPrice(item.price)
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
-        if (!written.has("free") && !written.has("custom")) {
-          const mode =
-            item.freeShipping === false && !item.mandatoryFreeShipping ? "custom" : "free"
-          $(mode).checked = true
-        }
+        // Only the user can select the manual mode.
         refresh()
       } catch (error) {
         if (alive() && seq === revision) {
@@ -561,9 +618,14 @@
     $("retry").onclick = loadItem
     checkOffer = () => {
       if (JSON.stringify(page.readOffer()) !== offerKey) void loadItem()
-      else if (!written.has("price") && !Number.isFinite(value("price"))) {
-        setPrice(page.extractPriceFromPage())
-        if (value("price") > 0) refresh()
+      else if (!written.has("price")) {
+        const next = page.extractPriceFromPage()
+        if (next > 0 && next !== lastPagePrice) {
+          lastPagePrice = next
+          setPrice(next)
+          $("manualFeeValue").value = ""
+          refresh()
+        }
       }
     }
     void loadItem()

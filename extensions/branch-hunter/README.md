@@ -1,15 +1,14 @@
-# Branch Hunter 0.4.5
+# Branch Hunter 0.6.0
 
-Baixe e extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Se já usa a extensão, substitua os arquivos na pasta instalada e clique em **Recarregar**. Recarregue o anúncio. A extensão consulta a aba da BranchCommerce mesmo que ela já estivesse aberta antes da atualização.
+Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.6.0 no cabeçalho da calculadora.
 
-Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão usa a permissão de execução de scripts para consultar a empresa nessa aba, sem enviar os dados de acesso ao anúncio. No Mercado Livre, a calculadora aparece abaixo do preço. O atalho da extensão leva até ela.
+Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
-- **Clássico e Premium** mostram a tarifa total em reais. O percentual aparece quando informado. A tarifa fixa já está incluída no total.
-- **Payout** é o preço menos a tarifa e o frete líquido simulados. O valor aparece mesmo sem preencher o custo de compra.
-- **Lucro líquido estimado** desconta do payout o custo informado e o imposto sobre o preço de venda. Inclua no custo do produto os gastos por unidade que quiser considerar.
-- Selecione **Frete grátis** para usar a cotação de frete do vendedor ou **Frete personalizado** para informar o custo final. O cálculo considera apenas o valor da opção selecionada.
-- **Margem** usa o preço de venda como base. **ROI** usa o custo do produto e fica em branco quando esse custo é zero.
+- **Frete grátis** indica o benefício para o comprador. A calculadora procura o custo do vendedor para a oferta e a variação. A cotação pode mudar com o preço e o plano.
+- Se a cotação não vier, a calculadora pode usar peso faturável, embalagem, medidas parciais ou amostras de produtos comparáveis. O cálculo por medidas usa o maior entre o peso físico e o volumétrico.
+- **Frete simulado** identifica uma aproximação. Sem dados suficientes, usamos um peso suposto pelo tipo de produto ou 2 kg por padrão. Confira a origem e o peso logo abaixo do valor. A referência usa as condições de produto novo com envio comum e reputação verde, MercadoLíder ou sem reputação. Categorias especiais e outras modalidades podem ter regras diferentes.
+- **Frete personalizado** substitui a estimativa pelo custo informado. Para Flex ou Turbo, confira o custo contratado e eventuais créditos. Sem contrato configurado, a simulação de envio comum pode divergir.
+- **Clássico e Premium** exibem a tarifa total. A parcela fixa informada já está incluída. Verifique o preço quando houver desconto condicionado à forma de pagamento.
+- **Lucro estimado** desconta os custos informados, a tarifa, o frete e o imposto. Preencha o custo do produto antes de decidir a compra. A margem usa o preço de venda como base. O ROI usa o custo do produto.
 
-Confira o preço na tela, especialmente em anúncios com desconto condicionado ao pagamento. A cotação usa a oferta aberta. Se os dados da oferta não estiverem disponíveis, a calculadora tenta obter as tarifas por categoria e preço. Quando a categoria é sugerida pelo Mercado Livre a partir do título, o valor aparece como referência. Se faltar o frete, selecione **Frete personalizado** e informe o custo final para calcular o payout e o lucro. O traço indica dado indisponível. A simulação não altera anúncios nem registros financeiros.
-
-O frete grátis é um benefício para o comprador. O custo mostrado é a cotação estimada do vendedor. Se não houver cotação, a tabela pode ser usada como referência após confirmar as condições e informar o peso faturável, caso ele não esteja disponível. Confira as exceções na tabela do Mercado Livre.
+Em **Financeiro → Resultado e custos → Validação de fretes**, compare a simulação atual com cobranças de envios individuais já entregues. A calculadora não altera os anúncios nem os registros financeiros.

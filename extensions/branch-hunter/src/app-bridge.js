@@ -29,14 +29,21 @@ export async function queryBranch(origin, type, fields) {
     const allowed = item
       ? [
           "item_id",
+          "variation_id",
           "category_id",
           "title",
           "product_id",
           "page_dimensions",
           "page_dimensions_source",
+          "page_weight",
+          "page_weight_source",
+          "page_volume",
+          "page_volume_source",
         ]
       : [
           "item_id",
+          "variation_id",
+          "product_id",
           "price",
           "category_id",
           "listing_type_id",
@@ -44,6 +51,9 @@ export async function queryBranch(origin, type, fields) {
           "shipping_mode",
           "billable_weight",
           "physical_weight",
+          "volume_weight",
+          "dimensions_source",
+          "special_category",
           "dimensions",
           "condition",
           "free_shipping",

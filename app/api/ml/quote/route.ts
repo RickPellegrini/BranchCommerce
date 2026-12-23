@@ -1,9 +1,9 @@
+import { calculateShipping } from "@/lib/mercadolivre/calculator-shipping"
 import {
-  categoryPackageEstimate,
-  billableGrams,
-} from "@/lib/mercadolivre/category-shipping-estimate"
-import { quoteSellerShipping } from "@/lib/mercadolivre/seller-shipping-quote"
-import { estimateGreenShipping } from "@/lib/mercadolivre/shipping-reference"
+  estimateGreenShipping,
+  parcelGrams,
+  standardDelivery,
+} from "@/lib/mercadolivre/shipping-reference"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -18,7 +18,21 @@ const quoteInput = z.object({
     .regex(/^MLB\d+$/)
     .optional(),
   price: z.coerce.number().positive().finite(),
-  category_id: z.string().regex(/^MLB\d+$/),
+  category_id: z
+    .string()
+    .regex(/^MLB\d+$/)
+    .optional(),
+  product_id: z
+    .string()
+    .regex(/^MLB\d{1,18}$/)
+    .optional(),
+  variation_id: z
+    .string()
+    .regex(/^\d{1,18}$/)
+    .optional(),
+  dimensions_source: z.enum(["product", "specification"]).optional(),
+  volume_weight: z.coerce.number().int().positive().max(9999999).optional(),
+  special_category: z.enum(["true", "false"]).optional(),
   listing_type_id: z.enum(["gold_special", "gold_pro"]),
   logistic_type: z
     .string()
@@ -31,7 +45,7 @@ const quoteInput = z.object({
   physical_weight: z.coerce.number().int().positive().max(10000000).optional(),
   billable_weight: z.preprocess(
     (v) => (v === "" ? undefined : v),
-    z.coerce.number().positive().finite().optional(),
+    z.coerce.number().positive().finite().max(9999999).optional(),
   ),
   dimensions: z
     .string()
@@ -57,304 +71,176 @@ const feeSchema = z.object({
     .catch(null),
 })
 
+type Quote = z.infer<typeof quoteInput>
+type Fee = z.infer<typeof feeSchema>
+async function fetchFee(
+  input: Quote,
+  weight: number | null,
+  token: string,
+  signal: AbortSignal,
+): Promise<{ fee: Fee | null; partial: boolean }> {
+  const { category_id, price, listing_type_id, shipping_mode, logistic_type } = input
+  if (!category_id) return { fee: null, partial: true }
+  const base = { category_id, price: String(price), listing_type_id, currency_id: "BRL" }
+  const params = new URLSearchParams(base)
+  if (shipping_mode) params.set("shipping_mode", shipping_mode)
+  if (logistic_type) params.set("logistic_type", logistic_type)
+  if (weight) params.set("billable_weight", String(Math.ceil(weight)))
+  for (const detailed of [true, false]) {
+    if (signal.aborted || (!detailed && params.size === 4)) break
+    try {
+      const raw = await fetchMlApi<unknown>(
+        "/sites/MLB/listing_prices?" + (detailed ? params : new URLSearchParams(base)),
+        token,
+        AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+      )
+      for (const candidate of Array.isArray(raw) ? raw : [raw]) {
+        const fee = feeSchema.safeParse(candidate)
+        if (fee.success && fee.data.listing_type_id === listing_type_id)
+          return {
+            fee: fee.data,
+            partial: !detailed || !shipping_mode || !logistic_type || !weight,
+          }
+      }
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "status" in error &&
+        [401, 403, 429].includes(Number(error.status))
+      )
+        break
+    }
+  }
+  return { fee: null, partial: true }
+}
+
 export async function GET(request: Request) {
-  const parsed = quoteInput.safeParse(Object.fromEntries(new URL(request.url).searchParams))
+  const search = new URL(request.url).searchParams
+  for (const key of ["shipping_mode", "logistic_type", "dimensions", "category_id"])
+    if (search.get(key) === "") search.delete(key)
+  const parsed = quoteInput.safeParse(Object.fromEntries(search))
   if (!parsed.success) return jsonError("Confira o preço e os dados do anúncio.", 400)
   const input = parsed.data
-  // With no shipping context, listing_prices can quote the fee independently.
-  // Keep validation for callers that submit a manual shipping simulation.
-  const feeOnly =
-    !input.item_id &&
-    !input.dimensions &&
-    !input.billable_weight &&
-    !input.shipping_mode &&
-    !input.logistic_type
+  const {
+    organizationId,
+    item_id,
+    category_id,
+    free_shipping,
+    price,
+    logistic_type,
+    shipping_mode,
+    reference_grams,
+    billable_weight,
+  } = input
+  const auto = input.auto_shipping === "true"
+  const dimensions = parcelGrams(input.dimensions) ? input.dimensions : undefined
+  if (item_id && item_id === input.product_id) return jsonError("Informe o código da oferta.", 400)
+  if (input.dimensions && !dimensions && !item_id)
+    return jsonError("Confira as medidas da embalagem.", 400)
   if (
-    !feeOnly &&
-    !input.item_id &&
-    !input.dimensions &&
-    !(input.shipping_mode && input.logistic_type)
+    !category_id &&
+    !(
+      auto &&
+      (item_id ||
+        dimensions ||
+        input.physical_weight ||
+        input.volume_weight ||
+        billable_weight ||
+        ["self_service", "turbo"].includes(logistic_type ?? ""))
+    )
+  )
+    return jsonError("Confira a categoria do anúncio.", 400)
+  if (
+    !auto &&
+    !item_id &&
+    !dimensions &&
+    (billable_weight || shipping_mode || logistic_type) &&
+    !(shipping_mode && logistic_type && billable_weight)
   )
     return jsonError("Confira os dados de envio para cotar o frete.", 400)
   try {
     const userId = await requireAuthenticatedAppUserId()
-    const {
-      organizationId,
-      dimensions,
-      physical_weight,
-      free_shipping,
-      condition,
-      item_id,
-      auto_shipping,
-      reference_green,
-      reference_grams,
-      reference_fast,
-      ...siteParams
-    } = parsed.data
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
     const connection = await getValidMlConnection(userId, current.organization._id)
-    // Catalog pages frequently omit condition and dimensions. For a pre-sale
-    // simulation, default to new only when the caller has not supplied a condition.
-    const shippingCondition =
-      condition === "not_specified" && auto_shipping === "true"
-        ? "new"
-        : (condition ?? (auto_shipping === "true" ? "new" : undefined))
-    const shippingAttempts: { source: "item" | "dimensions"; outcome: string; status?: number }[] =
-      []
-    let shippingCost: number | null = null
-    let shippingSource: "item" | "dimensions" | null = null
-    let billableWeight = siteParams.billable_weight
-    // Keep the item ID separate from listing_prices. It can be used instead
-    // of dimensions for shipping, including listings with no package attributes.
-    const contexts: Record<string, string>[] = []
-    if (dimensions) {
-      const measures = dimensions.split(/[x,]/).map(Number)
-      if (!measures.every((v) => Number.isSafeInteger(v) && v > 0)) {
-        if (!item_id) return jsonError("Dimensões e peso precisam ser positivos.", 400)
-      } else contexts.push({ dimensions })
-    }
-    if (item_id) contexts.push({ item_id })
-    const shippingSchema = z.object({
-      coverage: z.object({
-        all_country: z.object({
-          list_cost: z.number().finite().nonnegative().nullish(),
-          currency_id: z.literal("BRL"),
-          billable_weight: z.number().finite().positive().nullish(),
-        }),
-      }),
-    })
-    if (free_shipping != null)
-      for (const source of contexts) {
-        const shippingParams = new URLSearchParams({
-          ...source,
-          verbose: "true",
-          item_price: String(siteParams.price),
-          listing_type_id: siteParams.listing_type_id,
-          ...(siteParams.shipping_mode ? { mode: siteParams.shipping_mode } : {}),
-          ...(siteParams.logistic_type ? { logistic_type: siteParams.logistic_type } : {}),
-          ...(shippingCondition ? { condition: shippingCondition } : {}),
-          free_shipping,
-        })
-        try {
-          const response = shippingSchema.parse(
-            await fetchMlApi<unknown>(
-              `/users/${connection.mlUserId}/shipping_options/free?${shippingParams}`,
-              connection.accessToken,
-              AbortSignal.timeout(4500),
-            ),
-          )
-          const shipping = response.coverage.all_country
-          shippingCost = shipping.list_cost ?? null
-          billableWeight = shipping.billable_weight ?? billableWeight
-          shippingAttempts.push({
-            source: source.item_id ? "item" : "dimensions",
-            outcome: shippingCost === null ? "no_cost" : "quoted",
-          })
-          if (shippingCost !== null) {
-            shippingSource = source.item_id ? "item" : "dimensions"
-            break
-          }
-        } catch (error) {
-          const status =
-            error &&
-            typeof error === "object" &&
-            "status" in error &&
-            typeof error.status === "number"
-              ? error.status
-              : undefined
-          shippingAttempts.push({
-            source: source.item_id ? "item" : "dimensions",
-            outcome: "failed",
-            ...(status ? { status } : {}),
-          })
-        }
-      }
-    if (!billableWeight && !item_id && !dimensions && !feeOnly)
-      return jsonError("Informe o peso faturável real ou dimensões válidas para cotar.", 400)
-    // If the direct quote has no cost, offer a clearly labelled table estimate
-    // only for eligible sellers and a known or explicitly simulated package.
-    let automaticReference: number | null = null
-    let referenceWeightSource: "ml" | "package" | null = null
-    if (
-      auto_shipping === "true" &&
-      shippingCost === null &&
-      free_shipping === "true" &&
-      shippingCondition === "new" &&
-      !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
-    ) {
-      let weight = billableWeight ?? null
-      if (weight != null) referenceWeightSource = "ml"
-      if (weight == null && dimensions) {
-        const [height, width, length, grams] = dimensions.split(/[x,]/).map(Number)
-        if ([height, width, length, grams].every((n) => Number.isSafeInteger(n) && n > 0)) {
-          weight = Math.max(grams, Math.ceil(((height * width * length) / 6000) * 1000))
-          referenceWeightSource = "package"
-        }
-      }
-      if (weight != null && Number.isFinite(weight)) {
-        const seller = z
-          .object({ reputation: z.object({ level_id: z.string().nullish() }).nullish() })
-          .safeParse(
-            await fetchMlApi<unknown>(
-              `/users/${connection.mlUserId}`,
-              connection.accessToken,
-              AbortSignal.timeout(4000),
-            ).catch(() => null),
-          )
-        if (seller.success && seller.data.reputation?.level_id === "5_green")
-          automaticReference = estimateGreenShipping(siteParams.price, weight)
-      }
-    }
-    // Only after direct quotes and observed measurements fail, use a representative
-    // package from comparable listings belonging to this seller.
-    let categoryEstimate: {
-      cost: number
-      count: number
-      confidence: "low" | "medium"
-      method: "quote" | "table"
-      source: "account" | "marketplace"
-    } | null = null
-    let shippingDiagnostic: "no_sample" | "quote_failed" | null = null
-    if (
-      auto_shipping === "true" &&
-      free_shipping === "true" &&
-      shippingCondition === "new" &&
-      shippingCost === null &&
-      automaticReference === null &&
-      !billableWeight &&
-      !["self_service", "turbo"].includes(siteParams.logistic_type ?? "")
-    ) {
-      const sample = await categoryPackageEstimate(
-        organizationId,
-        connection.mlUserId,
-        siteParams.category_id,
-        siteParams.logistic_type,
-        (path, signal) => fetchMlApi(path, connection.accessToken, signal),
+    const condition =
+      auto && (!input.condition || input.condition === "not_specified") ? "new" : input.condition
+    const fast = input.reference_fast === "true" && price < 79 && free_shipping === "true"
+    const flex = ["self_service", "turbo"].includes(logistic_type ?? "")
+    let flexCost: number | null = null
+    if (auto && flex) {
+      const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
+        new Date(),
       )
-      if (!sample) shippingDiagnostic = "no_sample"
-      if (sample) {
-        const quote = await quoteSellerShipping(
-          connection.mlUserId,
-          {
-            price: siteParams.price,
-            listingType: siteParams.listing_type_id,
-            mode: siteParams.shipping_mode,
-            logistics: sample.logistics,
-            condition: shippingCondition,
-            freeShipping: true,
-            dimensions: sample.dimensions,
-          },
-          (path, signal) => fetchMlApi(path, connection.accessToken, signal),
-        )
-        let cost = quote.cost
-        let method: "quote" | "table" = "quote"
-        if (cost == null) {
-          const seller = z
-            .object({ reputation: z.object({ level_id: z.string().nullish() }).nullish() })
-            .safeParse(
-              await fetchMlApi<unknown>(
-                `/users/${connection.mlUserId}`,
-                connection.accessToken,
-                AbortSignal.timeout(4000),
-              ).catch(() => null),
-            )
-          if (seller.success && seller.data.reputation?.level_id === "5_green") {
-            cost = estimateGreenShipping(siteParams.price, billableGrams(sample.dimensions) ?? 0)
-            method = "table"
-          }
-        }
-        if (cost == null) shippingDiagnostic = "quote_failed"
-        if (cost != null)
-          categoryEstimate = {
-            cost,
-            count: sample.count,
-            confidence: sample.confidence,
-            method,
-            source: sample.source,
-          }
-      }
+      const rules = await client
+        .query(api.finance.getMarketplaceCostDefaults, { organizationId: current.organization._id })
+        .catch(() => null)
+      if (Array.isArray(rules)) flexCost = rules.find((x) => x.validFrom <= today)?.flexCost ?? null
     }
-    // Physical weight alone is a lower-detail scenario, not a confirmed
-    // billable weight. Keep the green-table assumption explicit in the UI.
-    const weightReference =
-      auto_shipping === "true" &&
-      free_shipping === "true" &&
-      shippingCondition === "new" &&
-      shippingCost === null &&
-      automaticReference === null &&
-      categoryEstimate === null &&
-      physical_weight &&
-      (!siteParams.logistic_type ||
-        ["drop_off", "cross_docking", "xd_drop_off", "fulfillment"].includes(
-          siteParams.logistic_type,
-        ))
-        ? { cost: estimateGreenShipping(siteParams.price, physical_weight), grams: physical_weight }
-        : null
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries({
-      ...siteParams,
-      billable_weight: billableWeight,
-      currency_id: "BRL",
-    })) {
-      if (value != null) params.set(key, String(value))
-    }
-    const raw = await fetchMlApi<unknown>(
-      `/sites/MLB/listing_prices?${params}`,
-      connection.accessToken,
-      AbortSignal.timeout(7000),
+    // Bound the provider budget independently from login. A slow or failed
+    // listing price lookup must not discard a successful shipping quote.
+    const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(14000)])
+    const shipDeadline = AbortSignal.any([deadline, AbortSignal.timeout(9500)])
+    const shipping = await calculateShipping(
+      {
+        seller: connection.mlUserId,
+        organizationId,
+        price,
+        listingType: input.listing_type_id,
+        condition,
+        itemId: item_id,
+        productId: input.product_id,
+        variationId: input.variation_id,
+        categoryId: category_id,
+        mode: shipping_mode,
+        logistics: logistic_type,
+        auto,
+        simulate: free_shipping != null,
+        freeShipping: free_shipping === "true",
+        dimensions,
+        specification: input.dimensions_source === "specification",
+        physical: input.physical_weight,
+        volume: input.volume_weight,
+        billable: billable_weight,
+        fast,
+        flexCost,
+        special: input.special_category === "true",
+        preferDimensions: !auto,
+        requireContextForZero: auto,
+      },
+      (path, signal) =>
+        fetchMlApi(path, connection.accessToken, AbortSignal.any([signal, shipDeadline])),
     )
-    const candidates = (Array.isArray(raw) ? raw : [raw]).flatMap((entry) => {
-      const parsedFee = feeSchema.safeParse(entry)
-      return parsedFee.success ? [parsedFee.data] : []
-    })
-    const fee = candidates.find((x) => x.listing_type_id === siteParams.listing_type_id)
-    if (!fee) return jsonError("O Mercado Livre não retornou a tarifa solicitada.", 502)
+    const { fee, partial } = await fetchFee(
+      input,
+      shipping.billableWeight,
+      connection.accessToken,
+      deadline,
+    )
+    if (!fee && !shipping.shippingEstimate)
+      return jsonError("Não foi possível consultar a tarifa. Confira a conexão.", 502)
     return jsonOk({
       organizationId,
-      saleFee: fee.sale_fee_amount,
-      partial: !billableWeight || !siteParams.logistic_type || !siteParams.shipping_mode,
-      commissionPercent: fee.sale_fee_details?.percentage_fee ?? null,
-      fixedFee: fee.sale_fee_details?.fixed_fee ?? null,
-      shippingCost,
-      shippingSource,
-      automaticReference,
-      categoryEstimate,
-      weightReference,
-      shippingDiagnostic,
-      shippingDebug: {
-        attempts: shippingAttempts,
-        hasDimensions: Boolean(dimensions),
-        hasBillableWeight: Boolean(billableWeight),
-        hasItem: Boolean(item_id),
-        condition: shippingCondition ?? null,
-        logistics: siteParams.logistic_type ?? null,
-        categoryFallback: shippingDiagnostic ?? (categoryEstimate ? "estimated" : "not_used"),
-      },
-      referenceWeightSource: automaticReference != null ? referenceWeightSource : null,
-      // Table is an explicitly confirmed reference for eligible new goods.
-      // A package's physical weight alone is not a billable weight.
+      saleFee: fee?.sale_fee_amount ?? null,
+      partial,
+      commissionPercent: fee?.sale_fee_details?.percentage_fee ?? null,
+      fixedFee: fee?.sale_fee_details?.fixed_fee ?? null,
+      ...shipping,
       referenceShipping:
-        reference_green === "true" &&
+        input.reference_green === "true" &&
         free_shipping === "true" &&
-        shippingCondition === "new" &&
-        (!siteParams.logistic_type ||
-          ["drop_off", "cross_docking", "fulfillment", "xd_drop_off"].includes(
-            siteParams.logistic_type,
-          ))
-          ? estimateGreenShipping(
-              siteParams.price,
-              reference_grams ?? billableWeight ?? 0,
-              reference_fast === "true",
-            )
+        condition === "new" &&
+        input.special_category !== "true" &&
+        standardDelivery(shipping_mode, logistic_type)
+          ? estimateGreenShipping(price, reference_grams ?? shipping.billableWeight ?? 0, fast)
           : null,
-      billableWeight,
-      currency: fee.currency_id,
+      currency: "BRL",
       fetchedAt: new Date().toISOString(),
     })
   } catch {
-    return jsonError("Tarifa indisponível. Confirme a conexão e as informações do anúncio.", 502)
+    return jsonError("Confira sua conexão com o Mercado Livre.", 502)
   }
 }

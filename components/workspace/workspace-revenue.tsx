@@ -700,14 +700,14 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
                 </section>
               </div>
               <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
-              {!home && (
-                <ShippingValidation
-                  key={organizationId + month}
-                  organizationId={organizationId}
-                  month={month}
-                />
-              )}
             </>
+          )}
+          {!home && (
+            <ShippingValidation
+              key={organizationId + month}
+              organizationId={organizationId}
+              month={month}
+            />
           )}
           {financial && !financial.complete && (
             <p className="bc-alert">

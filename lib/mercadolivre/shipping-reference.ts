@@ -1,7 +1,7 @@
-// Official ML Help 40538, checked 2026-12-22. Amounts in cents. New products only,
+// Official ML Help 40538, checked 2026-12-23. Amounts in cents. New products only,
 // green / MercadoLíder / no reputation; excludes special categories. Reference only.
 export const SHIPPING_REFERENCE_URL = "https://www.mercadolivre.com.br/ajuda/40538"
-export const SHIPPING_REFERENCE_CHECKED = "22/12/2026"
+export const SHIPPING_REFERENCE_CHECKED = "23/12/2026"
 export const SHIPPING_PRICE_BANDS = [
   "Até R$ 18,99",
   "R$ 19–48,99",
@@ -12,55 +12,33 @@ export const SHIPPING_PRICE_BANDS = [
   "R$ 150–199,99",
   "R$ 200+",
 ]
-export const SHIPPING_REFERENCE_ROWS: [number | null, ...number[]][] = [
-  [300, 565, 685, 815, 1295, 1495, 1695, 1905, 2165],
-  [500, 595, 695, 825, 1385, 1615, 1815, 2045, 2325],
-  [1000, 605, 715, 845, 1445, 1685, 1905, 2135, 2445],
-  [1500, 615, 735, 865, 1475, 1715, 1945, 2175, 2545],
-  [2000, 625, 745, 875, 1505, 1765, 1985, 2225, 2555],
-  [3000, 635, 865, 915, 1645, 1915, 2165, 2435, 2705],
-  [4000, 645, 875, 975, 1785, 2075, 2335, 2635, 2925],
-  [5000, 655, 885, 1025, 1975, 2285, 2605, 2925, 3245],
-  [6000, 665, 895, 1035, 2595, 2915, 3335, 3645, 4085],
-  [7000, 675, 905, 1045, 2755, 3165, 3675, 4085, 4525],
-  [8000, 685, 925, 1055, 2945, 3435, 3925, 4415, 4935],
-  [9000, 695, 935, 1065, 3025, 3525, 4035, 4535, 5075],
-  [10000, 705, 945, 1085, 3825, 4505, 5195, 5875, 6585],
-  [11000, 705, 965, 1105, 4165, 4855, 5545, 6235, 6935],
-  [13000, 715, 1005, 1145, 4255, 4975, 5685, 6385, 7095],
-  [15000, 725, 1025, 1165, 4555, 5295, 6055, 6815, 7565],
-  [17000, 735, 1045, 1185, 4895, 5655, 6405, 7135, 7935],
-  [20000, 745, 1065, 1205, 5515, 6435, 7355, 8275, 9195],
-  [25000, 765, 1105, 1225, 6455, 7575, 8545, 9625, 10685],
-  [30000, 775, 1125, 1245, 6645, 7605, 8625, 9715, 10785],
-  [40000, 785, 1145, 1265, 6835, 7965, 8975, 10005, 10795],
-  [50000, 795, 1165, 1285, 7095, 8185, 9285, 10345, 11165],
-  [60000, 805, 1185, 1305, 7555, 8725, 9905, 11025, 11905],
-  [70000, 815, 1205, 1325, 8095, 9375, 10595, 11805, 12745],
-  [80000, 825, 1225, 1345, 8465, 9795, 11075, 12335, 13315],
-  [90000, 835, 1245, 1365, 9405, 10835, 12295, 13695, 14785],
-  [100000, 845, 1265, 1385, 10745, 12485, 14045, 15645, 16885],
-  [125000, 855, 1285, 1405, 12015, 13895, 15695, 17485, 18885],
-  [150000, 865, 1285, 1425, 12745, 14705, 16655, 18555, 20035],
-  [null, 875, 1285, 1445, 16705, 19335, 21845, 24345, 26285],
-]
-export function estimateGreenShipping(
-  price: number,
-  billableGrams: number,
-  optionalFast = false,
-): number | null {
+export {
+  estimateGreenShipping,
+  SHIPPING_REFERENCE_ROWS,
+  parcelGrams,
+  standardScenario,
+} from "@/extensions/branch-hunter/src/domain/shipping-reference"
+export type { ShippingEstimate } from "@/extensions/branch-hunter/src/domain/shipping-reference"
+
+// An absent seller profile is different from an explicitly unrated account.
+export function greenEligibility(raw: unknown): boolean | null {
+  if (!raw || typeof raw !== "object") return null
+  const profile =
+    "seller_reputation" in raw ? raw.seller_reputation : "reputation" in raw ? raw.reputation : null
+  if (!profile || typeof profile !== "object") return null
   if (
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    !Number.isFinite(billableGrams) ||
-    billableGrams <= 0
+    "power_seller_status" in profile &&
+    ["silver", "gold", "platinum"].includes(String(profile.power_seller_status))
   )
-    return null
-  const cents = Math.round(price * 100)
-  const index = [1900, 4900, 7900, 10000, 12000, 15000, 20000].findIndex((limit) => cents < limit)
-  const row = SHIPPING_REFERENCE_ROWS.find(([weight]) => weight === null || billableGrams <= weight)
-  if (!row) return null
-  if (optionalFast && cents < 7900) return row[4] / 100
-  const charge = row[(index === -1 ? 7 : index) + 1] as number
-  return (cents < 1900 ? Math.min(charge, Math.floor(cents / 2)) : charge) / 100
+    return true
+  if (!("level_id" in profile)) return null
+  if (profile.level_id === null || profile.level_id === "5_green") return true
+  return typeof profile.level_id === "string" && /^[1-4]_/.test(profile.level_id) ? false : null
+}
+
+export function standardDelivery(mode?: string | null, logistics?: string | null) {
+  return (
+    (!mode || mode === "me2") &&
+    (!logistics || ["drop_off", "cross_docking", "xd_drop_off", "fulfillment"].includes(logistics))
+  )
 }

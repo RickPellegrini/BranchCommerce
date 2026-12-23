@@ -1,0 +1,204 @@
+import { createContext, runInContext } from "node:vm"
+import { load } from "cheerio"
+import { unzipSync, strFromU8 } from "fflate"
+import { it, expect, vi, beforeAll, afterEach, describe } from "vitest"
+vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
+vi.mock("@/lib/auth/convex-http", () => ({
+  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+}))
+import { GET } from "@/app/api/branch-hunter/download/route"
+
+let files: Record<string, Uint8Array>
+const file = (name: string) => strFromU8(files["branch-hunter/" + name])
+beforeAll(async () => {
+  vi.stubEnv("VERCEL_ENV", "production")
+  try {
+    const res = await GET(new Request("https://branchcommercehub.com/api/branch-hunter/download"))
+    expect(res.status).toBe(200)
+    files = unzipSync(new Uint8Array(await res.arrayBuffer()))
+    const version = JSON.parse(file("manifest.json")).version
+    expect(res.headers.get("X-Branch-Hunter-Version")).toBe(version)
+    expect(res.headers.get("Content-Disposition")).toContain("branch-hunter-" + version + ".zip")
+    expect(res.headers.get("Cache-Control")).toContain("no-store")
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+afterEach(() => vi.useRealTimers())
+type Field = {
+  id: string
+  value: string
+  textContent: string
+  checked: boolean
+  hidden: boolean
+  onclick?: () => void
+  events: Record<string, () => void>
+}
+type Fields = Record<string, Field>
+type Message = { type: string; params: Record<string, string> }
+function calculator(
+  title: string,
+  price: number,
+  quote?: (params: Message["params"]) => unknown,
+  weight?: string,
+) {
+  vi.useFakeTimers()
+  const manifest = JSON.parse(file("manifest.json"))
+  const widgets: Fields = {}
+  const inputs: Field[] = []
+  // Minimal DOM for the content scripts actually shipped by the download route.
+  const shadow = {
+    set innerHTML(html: string) {
+      const $ = load(html)
+      $("[id]").each((_, node) => {
+        const attr = $(node).attr()!
+        const events: Field["events"] = {}
+        const el = {
+          id: attr.id,
+          events,
+          value: attr.value ?? "",
+          inputMode: attr.inputmode,
+          checked: "checked" in attr,
+          textContent: $(node).text(),
+          hidden: "hidden" in attr,
+          classList: { toggle: vi.fn() },
+          setAttribute: vi.fn(),
+          addEventListener: (type: string, fn: () => void) => {
+            events[type] = fn
+          },
+        }
+        widgets[attr.id] = el
+        if (node.tagName === "input") inputs.push(el)
+      })
+    },
+    addEventListener: vi.fn(),
+    getElementById: (id: string) => widgets[id],
+    querySelector: () => ({}),
+    querySelectorAll: () => inputs,
+  }
+  const anchor = { insertAdjacentElement: vi.fn() }
+  const document = {
+    body: {},
+    getElementById: () => null,
+    createElement: () => ({ isConnected: true, attachShadow: () => shadow }),
+    querySelector: (q: string) =>
+      q === ".ui-pdp-price"
+        ? anchor
+        : q.includes("h1.ui-pdp-title")
+          ? { textContent: title }
+          : q === 'meta[itemprop="price"]'
+            ? { getAttribute: () => String(price) }
+            : null,
+    querySelectorAll: (q: string) =>
+      q.startsWith("tr,") && weight
+        ? [{ children: [{ textContent: "Peso" }, { textContent: weight }] }]
+        : [],
+  }
+  const sendMessage = vi.fn(async ({ type, params }: Message) => {
+    if (!quote) throw new Error("offline")
+    return type === "BRANCH_ITEM"
+      ? {
+          ok: true,
+          organizationId: "org",
+          category: "MLB42",
+          categorySource: "suggestion",
+          productId: params.product_id,
+        }
+      : {
+          ok: true,
+          organizationId: "org",
+          fee: params.listing_type_id === "gold_special" ? 45.1 : 65.6,
+          ...((await quote(params)) as object),
+        }
+  })
+  const sandbox = createContext({
+    URL,
+    URLSearchParams,
+    document,
+    location: new URL("https://www.mercadolivre.com.br/produto/p/MLB68773047/"),
+    MutationObserver: class {
+      observe() {}
+    },
+    chrome: {
+      runtime: { sendMessage, getManifest: () => manifest, onMessage: { addListener: vi.fn() } },
+    },
+    setTimeout,
+    clearTimeout,
+  })
+  for (const path of manifest.content_scripts[0].js)
+    runInContext(file(path), sandbox, { filename: path })
+  const input = (id: string, value: string) => {
+    const el = widgets[id]
+    el.value = value
+    el.events.input()
+  }
+  const select = (custom: boolean) => {
+    widgets.custom.checked = custom
+    widgets.free.checked = !custom
+    widgets[custom ? "custom" : "free"].events.input()
+  }
+  return {
+    widgets,
+    input,
+    select,
+    text: (id: string) => widgets[id].textContent.replace(/\s/g, " "),
+    sendMessage,
+  }
+}
+describe("ZIP baixado no site", () => {
+  it.each([
+    ["Ferro a Vapor Arno Ultragliss Plus", 410, "27,05"],
+    ["Geladeira Brastemp Frost Free 385 Litros Duplex", 2469.05, "200,35"],
+    ["Bola de Beach Tennis", 37.9, "6,95"],
+    ["Produto sem dados", 259.99, "25,55"],
+  ] as const)("simulação explícita sem amostra para %s", async (title, price, expected) => {
+    const { text, widgets } = calculator(title, price, () => ({
+      shippingEstimate: null,
+      shippingDebug: { categoryFallback: "no_sample" },
+    }))
+    expect(text("freight")).toContain(expected)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(text("freight")).toContain(expected)
+    expect(text("freightSource")).toContain("suposto")
+    expect(text("freightLabel")).toBe("Frete simulado")
+    expect(widgets.manual.hidden).toBe(true)
+  })
+  it("preserva o peso lido na ficha mesmo sem conexão", async () => {
+    const { text } = calculator("Produto", 410, undefined, "4,2 kg")
+    await vi.advanceTimersByTimeAsync(50)
+    expect(text("freight")).toContain("32,45")
+    expect(text("freightSource")).toContain("4,2 kg")
+    expect(text("profit")).toBe("—")
+  })
+  it("desconta o frete uma vez e nunca substitui o personalizado", async () => {
+    const { widgets, input, text, select } = calculator("Ferro a Vapor Arno", 410, () => ({
+      shippingEstimate: { source: "item", cost: 27.05, grams: 2500 },
+    }))
+    input("cost", "273,00")
+    input("tax", "4")
+    select(true)
+    expect(text("profit")).toBe("—")
+    input("shipping", "12,90")
+    await vi.advanceTimersByTimeAsync(50)
+    expect(text("freight")).toContain("12,90")
+    expect(text("profit")).toContain("62,60")
+    select(false)
+    expect(text("freightSource")).toContain("Cotação")
+    expect(text("profit")).toContain("48,45")
+    expect(text("margin")).toBe("11,82%")
+    expect(text("roi")).toBe("17,75%")
+    widgets.gold_pro.onclick?.()
+    expect(text("profit")).toContain("27,95")
+  })
+  it("descarta resposta atrasada quando o preço muda", async () => {
+    const { text, input } = calculator("Produto", 410, async (params) => {
+      const old = params.price === "410"
+      if (old) await new Promise((resolve) => setTimeout(resolve, 600))
+      return { shippingEstimate: { source: "item", cost: old ? 27.05 : 14.75 } }
+    })
+    await vi.advanceTimersByTimeAsync(10)
+    input("price", "89,90")
+    await vi.advanceTimersByTimeAsync(700)
+    expect(text("freight")).toContain("14,75")
+  })
+})

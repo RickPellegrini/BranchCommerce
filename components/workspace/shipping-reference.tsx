@@ -28,8 +28,8 @@ export function ShippingReference({
       <div>
         <h3 className="font-semibold">Referência oficial de frete Mercado Livre</h3>
         <p className="bc-subtle">
-          Agências, Coleta e Full · tabela consultada em {SHIPPING_REFERENCE_CHECKED}. Não substitui
-          a cobrança real da API.
+          Agências, Coleta e Full · tabela consultada em {SHIPPING_REFERENCE_CHECKED}. A cobrança
+          final aparece no detalhe da venda.
         </p>
       </div>
       <label className="flex items-start gap-2 text-sm">
