@@ -264,6 +264,77 @@ const itemEntry = (itemId: string, overrides: Record<string, unknown> = {}) => (
 })
 
 const reportedWinner = { ...row, available_quantity: 18 }
+it("recovers an offer including agency and Flex from a code-only bulk response", async () => {
+  const { body } = itemEntry(row.item_id, {
+    shipping: { logistic_type: "xd_drop_off", tags: ["self_service_in"] },
+  })
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, name: "Ferro" })
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce([{ code: 200, body }])
+    .mockResolvedValueOnce([])
+  const { data } = await (await query("product_id=MLB100&candidate_ids=MLB111")).json()
+  expect(data).toMatchObject({
+    restricted: true,
+    partial: true,
+    offers: [{ itemId: row.item_id, logistics: "xd_drop_off", flexActive: true, winner: false }],
+  })
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(4)
+})
+it.each(["xd_drop_off", "cross_docking", "drop_off"])(
+  "retains %s when Flex was reported first",
+  async (logistic_type) => {
+    const { body } = itemEntry(row.item_id, { shipping: { logistic_type } })
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ id: meta.id })
+      .mockResolvedValueOnce(page([{ ...row, shipping: { logistic_type: "self_service" } }]))
+      .mockResolvedValueOnce([{ code: 200, body }])
+    const { data } = await (await query()).json()
+    expect(data.offers).toMatchObject([{ logistics: logistic_type, flexActive: true }])
+  },
+)
+it.each([
+  {},
+  { code: 206 },
+  { code: 200, status_code: 403 },
+  { code: 429, status_code: 200 },
+  { code: 200, id: "MLB222" },
+  { code: 200, body: itemEntry(row.item_id, { item_id: "MLB222" }).body },
+  { code: 200, body: itemEntry(row.item_id, { catalog_product_id: "MLB222" }).body },
+])("declines conflicting or unsuccessful bulk responses %o", async (override) => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, name: "Ferro" })
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce([{ body: itemEntry(row.item_id).body, ...override }])
+  const { data } = await (await query("product_id=MLB100&candidate_ids=MLB111")).json()
+  expect(data.offers).toEqual([])
+  if (override.code === 429 || override.status_code === 403)
+    expect(data.validationStopped).toBe(true)
+})
+it("does not let another positive signal mask contradictory Flex tags", async () => {
+  const { body } = itemEntry(row.item_id, {
+    shipping: { logistic_type: "self_service", tags: ["self_service_out"] },
+  })
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockResolvedValueOnce(
+      page([{ ...row, shipping: { logistic_type: "cross_docking", tags: ["self_service_in"] } }]),
+    )
+    .mockResolvedValueOnce([{ code: 200, body }])
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([{ logistics: "cross_docking", flexActive: null }])
+})
+it("checks quantity contradictions for code-only responses too", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: reportedWinner })
+    .mockResolvedValueOnce(page([reportedWinner]))
+    .mockResolvedValueOnce([
+      { code: 200, body: itemEntry(row.item_id, { available_quantity: 100 }).body },
+    ])
+  const { data } = await (await query()).json()
+  expect(data.offers[0]).not.toHaveProperty("reportedQuantity")
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
+})
 it("keeps the winner's reported quantity separate from Items buckets and sibling listings", async () => {
   ml.fetchMlApi
     .mockResolvedValueOnce({ ...meta, buy_box_winner: reportedWinner })
@@ -560,6 +631,85 @@ it("enriches a partial catalog with validated item IDs, keeping stock buckets se
     "/users/bulk?ids=42",
   ])
 })
+const ownedLead = {
+  item_id: row.item_id,
+  catalog_product_id: meta.id,
+  current_price: row.price,
+  currency_id: "BRL",
+  status: "winning",
+  consistent: true,
+  visit_share: "maximum",
+  competitors_sharing_first_place: 0,
+  winner: { item_id: row.item_id, price: row.price, currency_id: "BRL" },
+}
+async function ownedCompetition(
+  override: Record<string, unknown>,
+  product: unknown = { id: meta.id },
+  detail = itemEntry(row.item_id),
+) {
+  ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "token" })
+  ml.fetchMlApi
+    .mockResolvedValueOnce(product)
+    .mockResolvedValueOnce(page([row]))
+    .mockResolvedValueOnce([detail])
+    .mockResolvedValueOnce({ ...ownedLead, ...override })
+    .mockResolvedValueOnce([])
+  return (await (await query()).json()).data
+}
+it("accepts the verified account's full winning status without inventing product metadata", async () => {
+  const data = await ownedCompetition({})
+  expect(data).toMatchObject({
+    winnerId: null,
+    winnerDetails: null,
+    offers: [{ winner: true, sharedWinner: false }],
+  })
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(5)
+})
+it.each([
+  { item_id: "MLB999" },
+  { seller_id: 777 },
+  { site_id: "MLA" },
+  { currency_id: "USD" },
+  { current_price: 10 },
+  { catalog_product_id: "MLB222" },
+  { catalog_product_id: null },
+  { consistent: false },
+  { consistent: undefined },
+  { visit_share: "minimum" },
+  { visit_share: undefined },
+  { competitors_sharing_first_place: 2 },
+  { winner: null },
+  { winner: { ...ownedLead.winner, seller_id: 777 } },
+  { winner: { ...ownedLead.winner, item_id: "MLB222" } },
+  { winner: { ...ownedLead.winner, price: 1 } },
+  { winner: { ...ownedLead.winner, currency_id: "USD" } },
+  { winner: { ...ownedLead.winner, catalog_product_id: "MLB222" } },
+])("rejects incomplete or inconsistent owned leads %o", async (change) => {
+  expect((await ownedCompetition(change)).offers[0].winner).toBe(false)
+})
+it("does not promote an owned item against conflicting product, bulk, or segment evidence", async () => {
+  for (const data of [
+    await ownedCompetition({}, { id: meta.id, buy_box_winner: { ...row, item_id: "MLB999" } }),
+    await ownedCompetition({}, { id: meta.id, buy_box_winner: { ...row, seller_id: 777 } }),
+    await ownedCompetition({}, meta, itemEntry(row.item_id, { price: 45 })),
+    await ownedCompetition({ visit_share: "minimum" }, meta),
+    await ownedCompetition({ status: "competing", visit_share: "minimum" }, meta),
+  ])
+    expect(data).toMatchObject({ winnerId: null, winnerDetails: null, offers: [{ winner: false }] })
+})
+it("does not crown conflicting owned listings when both claim an exclusive lead", async () => {
+  ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "token" })
+  const item_id = "MLB222"
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockResolvedValueOnce(page([row, { ...row, item_id }]))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(ownedLead)
+    .mockResolvedValueOnce({ ...ownedLead, item_id, winner: { ...ownedLead.winner, item_id } })
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([{ winner: false }, { winner: false }])
+})
 it("accepts exact units only for the token owner and verifies their shared first place", async () => {
   ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "private-token" })
   ml.fetchMlApi
@@ -600,6 +750,7 @@ it.each([
     .mockResolvedValueOnce({
       item_id: row.item_id,
       status: "sharing_first_place",
+      catalog_product_id: meta.id,
       current_price: row.price,
       currency_id: "BRL",
       ...override,

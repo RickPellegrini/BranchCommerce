@@ -30,6 +30,8 @@ beforeAll(async () => {
 })
 afterEach(() => vi.useRealTimers())
 class ElementStub {
+  title?: string
+  className?: string
   children: ElementStub[] = []
   textContent = ""
   open = false
@@ -57,6 +59,7 @@ type Field = ElementStub & {
   disabled?: boolean
   onchange?: () => void
   onclick?: () => void
+  setAttribute: (key: string, value: string) => void
   events: Record<string, () => void>
 }
 type Fields = Record<string, Field>
@@ -474,6 +477,99 @@ it("combina pelo código, preservando a reputação e a oferta vencedora confirm
   expect(row[1].children).toHaveLength(0)
 })
 
+describe("Destaque da oferta e logística por anúncio", () => {
+  const box = (id: string, store: string, disabled = false) =>
+    `<div class="ui-pdp-buybox"><button class="ui-pdp-action--primary" ${disabled ? "disabled" : ""}>Comprar agora</button><svg class="ui-pdp-icon ui-pdp-icon--full"></svg><a href="/loja/${store}?item_id=${id}">Loja</a></div>`
+  async function view(html: string, offers: Record<string, unknown>[] = []) {
+    const { document, readPage, widgets, sendMessage } = calculator("Ferro", 259.99, () => ({}))
+    await vi.advanceTimersByTimeAsync(25)
+    const template = new TestTemplate()
+    template.innerHTML = html
+    const elements = template.content as Pick<typeof document, "querySelectorAll">
+    const original = document.querySelectorAll
+    document.querySelectorAll = (q) =>
+      q.startsWith(".ui-pdp-buybox,") ? elements.querySelectorAll(q) : original(q)
+    readPage.mockResolvedValueOnce(
+      publicResponse(
+        publicCard("MLB1", "/loja/arno", "250") + publicCard("MLB2", "/loja/arno", "269", "99"),
+      ),
+    )
+    sendMessage.mockResolvedValueOnce({ ...catalog, offers })
+    await widgets.seeOffers.onclick?.()
+    return widgets.offerRows.children
+  }
+  it("identifica o anúncio principal pelo vendedor e ID mesmo sem quantidade e com outra oferta mais barata na mesma loja", async () => {
+    const rows = await view(box("MLB2", "arno"))
+    expect(rows[0].className).toBe("featured")
+    expect(rows[0].children[0].children.map((c) => c.textContent)).toContain("Oferta principal")
+    expect(rows[0].children[1].textContent).toContain("269,99")
+    expect(rows[0].children[2].textContent).toBe("—")
+    expect(rows[0].children[4].children[0].textContent).toBe("FULL")
+    expect(rows[1].children[4].textContent).toBe("—")
+    expect(rows.some((r) => r.className === "winner")).toBe(false)
+  })
+  it.each([
+    box("MLB2", "outra"),
+    box("MLB2", "arno", true),
+    box("MLB2", "arno") + box("MLB1", "arno"),
+  ])("não transfere destaque para lojas, ações ou IDs ambíguos (%#)", async (html) => {
+    expect((await view(html)).every((r) => !r.className)).toBe(true)
+  })
+  it("preserva a prioridade da liderança confirmada pela API", async () => {
+    const rows = await view(box("MLB2", "arno"), [
+      { itemId: "MLB1", sellerId: "42", price: 250, winner: true },
+    ])
+    expect(rows[0].className).toBe("winner")
+    expect(rows[0].children[0].children.map((c) => c.textContent)).toContain("Oferta vencedora")
+    expect(rows[1].className).toBe("")
+  })
+  it("aceita o ID explícito do vendedor, sem usar o ID da loja oficial no lugar dele", async () => {
+    const { readPage, sendMessage, widgets } = calculator("Ferro", 410, () => ({}))
+    await vi.advanceTimersByTimeAsync(25)
+    readPage.mockResolvedValueOnce(
+      publicResponse(
+        publicCard("MLB1", "/loja/a", "280").replace(
+          "item_id=MLB1",
+          "item_id=MLB1&amp;seller_id=42",
+        ),
+      ),
+    )
+    sendMessage.mockResolvedValueOnce({
+      ...catalog,
+      winnerId: "MLB1",
+      winnerDetails: { itemId: "MLB1", price: 280, currency: "BRL", sellerId: "42" },
+    })
+    await widgets.seeOffers.onclick?.()
+    expect(widgets.offerRows.children[0].className).toBe("winner")
+  })
+  it("lê modalidades declaradas no novo bloco e não confunde retirada nem prazo", async () => {
+    const { readPage, sendMessage, widgets } = calculator("Ferro", 410, () => ({}))
+    await vi.advanceTimersByTimeAsync(25)
+    const labels = [
+      "Mercado Envios Coleta",
+      "Envios Flex",
+      "Mercado Envios Turbo",
+      "Envios ME1",
+      "Despacho na agência",
+      "Retire na agência",
+      "Chegará hoje",
+    ]
+    const cards = labels.map((label, i) =>
+      publicCard("MLB" + (i + 1), "/loja/s" + i, String(210 + i)).replace(
+        '<div class="ui-pdp-shipping">',
+        '<div class="xprod-lib-shipping-section"><span>' + label + "</span>",
+      ),
+    )
+    readPage.mockResolvedValueOnce(publicResponse(cards.join("")))
+    sendMessage.mockResolvedValueOnce(catalog)
+    await widgets.seeOffers.onclick?.()
+    expect(
+      widgets.offerRows.children.map(
+        (r) => r.children[4].children[0]?.textContent ?? r.children[4].textContent,
+      ),
+    ).toEqual(["Coleta", "Flex", "Turbo", "ME1", "Agência", "—", "—"])
+  })
+})
 it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", async () => {
   const { widgets, readPage, sendMessage } = calculator("Ferro", 410, () => ({}))
   await vi.advanceTimersByTimeAsync(25)
@@ -902,6 +998,10 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     | "iron-filter"
     | "limited-three"
     | "all-prices"
+    | "shipping-cutoff"
+    | "disabled-at-32"
+    | "temporary-price"
+    | "mixed-delivery"
   async function start(
     scenario: Scenario,
     limits: number[],
@@ -929,6 +1029,30 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         // The 10-row cap can hide a different seller that appears at 4 units.
         html = list(current, current >= 4 ? [...limits, 4] : limits)
       }
+      if (
+        (scenario === "shipping-cutoff" && qty > 32) ||
+        (scenario === "disabled-at-32" && qty === 32) ||
+        (scenario === "mixed-delivery" && qty > 8)
+      ) {
+        const disabled =
+          '<span>No momento, não podemos enviar este produto para sua localização atual. Escolha outro produto ou altere o endereço de entrega.</span><button disabled class="ui-pdp-action--primary">'
+        const selector = '<button class="ui-pdp-action--primary">'
+        html =
+          scenario === "mixed-delivery"
+            ? html
+                .split('<div class="ui-pdp-s-table__row">')
+                .map((row) =>
+                  row.includes("item_id=MLB3&") ? row.replace(selector, disabled) : row,
+                )
+                .join('<div class="ui-pdp-s-table__row">')
+            : html.replaceAll(
+                selector,
+                scenario === "disabled-at-32"
+                  ? '<button aria-disabled="true" class="ui-pdp-action--primary">'
+                  : disabled,
+              )
+      }
+      if (scenario === "temporary-price" && qty === 100) html = html.replaceAll(">290<", ">320<")
       if (scenario === "all-prices" && qty > 1)
         html = html.replaceAll(
           'class="andes-money-amount__fraction">',
@@ -1026,6 +1150,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     await widgets.seeOffers.onclick?.()
     const count = readPage.mock.calls.length
     const remaining = () => Number(text("offerTime").match(/em (\d+) s/)?.[1])
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "true")
     const seconds = remaining()
     expect(seconds).toBeGreaterThan(10)
     await vi.advanceTimersByTimeAsync(1000)
@@ -1035,6 +1160,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     await vi.advanceTimersByTimeAsync(30000)
     expect(values(widgets)).toEqual(["≈ 2", "≥ 100"])
     expect(text("offerTime")).toContain("Limites de compra conferidos")
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
     const calls = readPage.mock.calls.map(([url]) => String(url))
     expect(calls.slice(count - 1)).toEqual(calls.slice(0, count - 1))
   })
@@ -1083,6 +1209,66 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(text("offerTime")).toContain("Limites de compra conferidos")
   })
 
+  it("preserva as 32 unidades já aceitas nas duas ofertas iguais e continua nas outras lojas após a recusa de entrega de 100", async () => {
+    const { widgets, finish, text } = await start(
+      "shipping-cutoff",
+      [18, 100, 100, 11, 10, 14, 3, 2, 2, 2],
+    )
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "true")
+    await vi.advanceTimersByTimeAsync(9100)
+    expect(values(widgets)).toEqual([
+      "≥ 16",
+      "≥ 32",
+      "≥ 32",
+      "≥ 8",
+      "≥ 8",
+      "≥ 8",
+      "≈ 3",
+      "≈ 2",
+      "≈ 2",
+      "≈ 2",
+    ])
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "true")
+    const requests = await finish()
+    expect(requests.slice(0, 8)).toEqual([1, 2, 4, 3, 8, 16, 32, 100])
+    expect(requests).toContain(19)
+    expect(values(widgets)).toEqual([
+      "≈ 18",
+      "≥ 32",
+      "≥ 32",
+      "≈ 11",
+      "≈ 10",
+      "≈ 14",
+      "≈ 3",
+      "≈ 2",
+      "≈ 2",
+      "≈ 2",
+    ])
+    expect(text("offerTime")).toContain("entrega limitada")
+    expect(widgets.offerRows.children[1].children[2].title).toContain("neste destino")
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
+  })
+  it("um botão desativado não prova ausência nem cancela os outros intervalos", async () => {
+    const { widgets, finish, text } = await start("disabled-at-32", [18, 100, 100, 14, 3, 2])
+    const requests = await finish()
+    expect(requests).toContain(32)
+    expect(values(widgets)[0]).toBe("≈ 18")
+    expect(values(widgets)[1]).toBe("≥ 31")
+    expect(values(widgets).slice(3)).toEqual(["≈ 14", "≈ 3", "≈ 2"])
+    expect(text("offerTime")).not.toContain("preços")
+  })
+  it("uma compra recusada não é confundida com uma compra possível em outra linha do mesmo lote", async () => {
+    const { widgets, finish } = await start("mixed-delivery", [14, 100, 100])
+    await finish()
+    expect(values(widgets)).toEqual(["≈ 14", "≥ 100", "≥ 8"])
+  })
+  it("não perde a quantidade válida após preços diferentes em uma consulta posterior", async () => {
+    const { widgets, finish, text } = await start("temporary-price", [18, 100, 100])
+    await finish()
+    expect(values(widgets)[0]).toBe("≈ 18")
+    expect(values(widgets).slice(1)).toEqual(["≥ 99", "≥ 99"])
+    expect(text("offerTime")).toContain("preços mudaram")
+  })
   it("uma página parcial com três unidades não interrompe os demais anúncios", async () => {
     const { widgets, finish } = await start("limited-three", [2, 100])
     await finish()
@@ -1117,6 +1303,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     async (scenario) => {
       const { widgets, finish } = await start(scenario, [2, 100, 4])
       expect(await finish()).toHaveLength(2)
+      expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
       expect(values(widgets)).toEqual(["≥ 1", "≥ 1", "≥ 1"])
     },
   )
@@ -1126,6 +1313,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       await vi.advanceTimersByTimeAsync(100)
     expect(readPage).toHaveBeenCalledTimes(2)
     widgets.closeOffers.onclick?.()
+    expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
     const [input, init] = readPage.mock.calls[1]
     expect((init?.signal ?? (input instanceof Request ? input.signal : undefined))?.aborted).toBe(
       true,

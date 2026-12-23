@@ -108,19 +108,24 @@
     const groups = new Map()
     for (const s of states.values()) {
       if (s.conflict || s.low >= maxQuantity || s.high - s.low <= 1) continue
-      let q = Number.isFinite(s.high)
-        ? Math.floor((s.low + s.high) / 2)
+      // A disabled purchase button is not an upper bound on stock. Only
+      // narrow the search below that quantity, after checking other rows.
+      const end = Math.min(s.high, s.searchEnd)
+      if (end - s.low <= 1) continue
+      let q = Number.isFinite(end)
+        ? Math.floor((s.low + end) / 2)
         : s.low >= 32
           ? maxQuantity
           : s.low * 2
       if (done.has(q)) {
         // This group had an inconclusive response. Never retry that page.
-        if (!Number.isFinite(s.high)) continue
+        if (!Number.isFinite(end)) continue
         q = s.low + 1
-        while (q < s.high && done.has(q)) q++
-        if (q >= s.high) continue
+        while (q < end && done.has(q)) q++
+        if (q >= end) continue
       }
-      const priority = s.high - s.low <= 2 ? 40 : !Number.isFinite(s.high) ? 20 : 10
+      const priority =
+        s.searchEnd < s.high ? 1 : s.high - s.low <= 2 ? 40 : !Number.isFinite(s.high) ? 20 : 10
       groups.set(q, (groups.get(q) || 0) + priority)
     }
     return [...groups].sort(([a, x], [b, y]) => y - x || a - b)[0]?.[0]
@@ -185,6 +190,8 @@
         price: row.price,
         low: 1,
         high: Infinity,
+        searchEnd: Infinity,
+        deliveryAt: null,
         conflict: false,
       })
     }
@@ -213,7 +220,13 @@
             s.high +
             ". Limite de compra observado para este destino. O estoque físico pode ser diferente.",
         }
-      if (s.low <= s.min) return original
+      const deliveryHint = s.deliveryAt
+        ? " O Mercado Livre não oferece entrega de " +
+          s.deliveryAt +
+          " un. neste destino. Isso não determina o estoque físico."
+        : ""
+      if (s.low <= s.min)
+        return deliveryHint ? { ...original, hint: (original.hint || "") + deliveryHint } : original
       const range =
         original.style === "stockRange" &&
         original.value.split("–").map((n) => Number(n.replaceAll(".", "")))
@@ -223,47 +236,56 @@
           return {
             ...original,
             value: s.low + "–" + range[1].toLocaleString("pt-BR"),
-            hint: "Mínimo observado na compra dentro da faixa informada.",
+            hint: "Mínimo observado na compra dentro da faixa informada." + deliveryHint,
           }
       }
       return {
         value: "≥ " + s.low,
         style: "stockLower",
-        hint: "Oferta disponível com " + s.low + " unidades. O total pode ser maior.",
+        hint:
+          "Oferta disponível com " + s.low + " unidades. O total pode ser maior." + deliveryHint,
       }
     }
     function apply(batch) {
       const q = batch.quantity
-      let matched = 0
+      const matched = new Set()
+      let changed = false
       let comparable = !batch.limited
       for (const card of batch.cards.values()) {
         const former = base.cards.get(card.itemId)
         if (!former) continue
-        if (
-          !card.canBuy ||
-          !card.publicUnits ||
-          card.ignoreMain ||
-          former.price !== card.price ||
-          former.store !== card.store
-        ) {
-          const s = states.get(card.itemId)
-          if (s) s.conflict = true
+        const s = states.get(card.itemId)
+        if (former.price !== card.price || former.store !== card.store || card.ignoreMain) {
+          // Never use another seller, price or variation as a match.
+          changed = true
           comparable = false
-        } else matched++
+          continue
+        }
+        if (!card.canBuy || !card.publicUnits) {
+          if (s && card.deliveryBlocked && q > s.low)
+            s.deliveryAt = Math.min(s.deliveryAt ?? Infinity, q)
+          if (!card.deliveryBlocked) comparable = false
+          continue
+        }
+        matched.add(card.itemId)
       }
-      if (!matched && !batch.empty) return false
+      if (!matched.size && !batch.empty) comparable = false
       for (const [id, s] of states) {
         if (s.conflict) continue
-        if (batch.cards.has(id)) {
+        if (matched.has(id)) {
           s.low = Math.max(s.low, q)
-        } else if (comparable && q < s.high) {
+          if (s.low >= s.searchEnd) s.searchEnd = Infinity
+          if (s.deliveryAt && s.low >= s.deliveryAt) s.deliveryAt = null
+        } else if (comparable && !batch.cards.has(id) && q < s.high) {
           s.high = q
+        } else if (q > s.low && q < s.high && (batch.cards.has(id) || !matched.size)) {
+          // Inconclusive responses only affect scheduling. Neither mark
+          // the offer absent nor discard its previously verified minimum.
+          s.searchEnd = Math.min(s.searchEnd, q)
         }
         if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
       }
-      // A partial list can be inconclusive for one offer while other
-      // groups still have untested quantities. next() skips completed checks.
-      return true
+      return changed
     }
 
     async function run() {
@@ -275,6 +297,7 @@
       const abort = () => stop.abort()
       let timeout
       let note = "Conferência parcial"
+      let changedOffers = false
       const inactive = () => {
         if (document.hidden) {
           note = "Conferência interrompida ao sair da aba"
@@ -369,10 +392,12 @@
             note = "Variação ou destino mudou"
             break
           }
-          if (!apply(batch)) {
-            note = "Ofertas ou preços mudaram · comparação interrompida"
-            break
-          }
+          if (apply(batch)) changedOffers = true
+          note = [...states.values()].some((s) => s.deliveryAt && s.high !== s.low + 1)
+            ? "Conferência parcial · entrega limitada para algumas quantidades"
+            : changedOffers
+              ? "Ofertas ou preços mudaram · dados parciais"
+              : "Conferência parcial"
           if (
             [...states.values()].every(
               (s) => !s.conflict && (s.low === maxQuantity || s.low + 1 === s.high),

@@ -119,14 +119,14 @@ const user = z.object({
   address,
   site_id: z.literal("MLB").optional(),
 })
-const entry = z
-  .object({
-    status_code: z.literal(200).optional(),
-    code: z.literal(200).optional(),
-    id: numeric.optional(),
-    body: user,
-  })
-  .refine((e) => e.status_code === 200 || e.code === 200)
+// The two bulk endpoints can use either envelope. If both codes are present
+// neither can override a denial or a failed entry.
+const bulkStatus = z.object({
+  status_code: z.literal(200).optional(),
+  code: z.literal(200).optional(),
+})
+const succeeded = (e: z.infer<typeof bulkStatus>) => e.status_code === 200 || e.code === 200
+const entry = bulkStatus.extend({ id: numeric.optional(), body: user }).refine(succeeded)
 // The public Items resource reports reference buckets, not physical quantities.
 // https://developers.mercadolivre.com.br/itens-e-buscas
 const stockRanges = new Map<number, string>([
@@ -152,11 +152,7 @@ const itemDetails = z
     variations: z.array(z.unknown()).optional().nullable().catch(null),
   })
   .passthrough()
-const itemEntry = z.object({
-  status_code: z.literal(200),
-  id: id.optional(),
-  body: itemDetails,
-})
+const itemEntry = bulkStatus.extend({ id: id.optional(), body: itemDetails }).refine(succeeded)
 type Offer = z.infer<typeof offer>
 type Winner = NonNullable<z.infer<typeof product>["buy_box_winner"]>
 
@@ -177,6 +173,22 @@ const catalogAvailability = singleItem.extend({
     .refine((q) => !stockRanges.has(q)),
 })
 const winnerIdentity = z.object({ buy_box_winner: z.object({ item_id: id }) })
+const noProductWinner = z.object({ buy_box_winner: z.null().optional() })
+const competitionScope = z.object({
+  seller_id: numeric.optional(),
+  site_id: z.literal("MLB").optional(),
+  visit_share: z.string().nullish(),
+  winner: z
+    .object({
+      item_id: id,
+      seller_id: numeric.optional(),
+      site_id: z.literal("MLB").optional(),
+      catalog_product_id: id.optional(),
+      price: money.nullish(),
+      currency_id: z.literal("BRL").nullish(),
+    })
+    .nullish(),
+})
 
 function agreesWithItem(quantity: number, reference: number | null | undefined) {
   if (reference == null) return true
@@ -260,7 +272,10 @@ export async function GET(request: Request) {
       try {
         const data = await get(url, timeout)
         if (Array.isArray(data)) {
-          for (const raw of data) checkAccess(raw?.status_code ?? raw?.code)
+          for (const raw of data) {
+            checkAccess(raw?.status_code)
+            checkAccess(raw?.code)
+          }
         }
         return data
       } catch (error) {
@@ -353,6 +368,7 @@ export async function GET(request: Request) {
       .filter((x) => x !== catalog)
       .slice(0, 20)
     const details = new Map<string, Offer>()
+    const disputed = new Set<string>()
     const stock = new Map<string, string>()
     const sold = new Map<string, number>()
     let recovered = false
@@ -360,7 +376,7 @@ export async function GET(request: Request) {
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
       for (const raw of Array.isArray(bulk) ? bulk : []) {
         const response = itemEntry.safeParse(raw).data
-        if (raw?.status_code === 200) {
+        if (raw?.status_code === 200 || raw?.code === 200) {
           for (const key of new Set([raw.id, raw.body?.id])) {
             const quantity =
               quantities.get(key) ?? (key === winnerItemId ? reportedQuantity : undefined)
@@ -382,6 +398,7 @@ export async function GET(request: Request) {
         const body = response.body
         if (
           (response.id && response.id !== body.id) ||
+          (body.item_id != null && body.item_id !== body.id) ||
           body.catalog_product_id !== catalog ||
           !candidates.includes(body.id) ||
           details.has(body.id)
@@ -394,6 +411,7 @@ export async function GET(request: Request) {
         const listed = rows.find((r) => r.item_id === detail.item_id)
         if (listed && (listed.seller_id !== detail.seller_id || listed.price !== detail.price)) {
           ambiguous.add(detail.item_id)
+          disputed.add(detail.item_id)
           if (winner?.item_id === detail.item_id) winner = null
           continue
         }
@@ -449,23 +467,74 @@ export async function GET(request: Request) {
       ids.slice(i * 20, i * 20 + 20),
     )
     const competition = new Map<string, string>()
+    const leaders = new Set<string>()
+    if (winnerItemId) leaders.add(winnerItemId)
+    let conflictingLead = false
     const ownRows =
       !stop && !end.aborted && mlUserId
         ? rows.filter((r) => r.seller_id === String(mlUserId)).slice(0, 2)
         : []
     await Promise.all([
       ...ownRows.map(async (r) => {
-        const status = parseCatalogCompetition(
-          await read("/items/" + r.item_id + "/price_to_win?version=v2", "competition", 3000),
-          r.item_id,
+        const raw = await read(
+          "/items/" + r.item_id + "/price_to_win?version=v2",
+          "competition",
+          3000,
         )
-        if (
-          !status ||
-          status.currency_id !== "BRL" ||
-          status.current_price !== r.price ||
-          (status.catalog_product_id && status.catalog_product_id !== catalog)
-        )
+        const status = parseCatalogCompetition(raw, r.item_id)
+        if (!status || disputed.has(r.item_id)) return
+        if (status.catalog_product_id !== catalog) {
+          if (winner?.item_id === r.item_id) conflictingLead = true
           return
+        }
+        const scope = competitionScope.safeParse(raw).data
+        if (
+          !scope ||
+          (scope.seller_id && scope.seller_id !== r.seller_id) ||
+          status.currency_id !== "BRL" ||
+          status.current_price !== r.price
+        ) {
+          if (winner?.item_id === r.item_id) conflictingLead = true
+          return
+        }
+        // A lead in one segment is insufficient. The nested winner must identify
+        // the same owned offer. Never promote another seller from this endpoint.
+        const lead = scope.winner
+        if (lead) {
+          const listed = rows.find((row) => row.item_id === lead.item_id)
+          if (
+            (lead.catalog_product_id && lead.catalog_product_id !== catalog) ||
+            (listed &&
+              ((lead.seller_id && lead.seller_id !== listed.seller_id) ||
+                (lead.price != null && lead.price !== listed.price)))
+          ) {
+            conflictingLead = true
+            return
+          }
+          leaders.add(lead.item_id)
+        }
+        if (
+          status.status === "winning" &&
+          (status.consistent !== true ||
+            scope.visit_share !== "maximum" ||
+            (status.competitors_sharing_first_place ?? 0) !== 0 ||
+            !lead ||
+            lead.item_id !== r.item_id ||
+            lead.price !== r.price ||
+            lead.currency_id !== "BRL" ||
+            (!winner && !noProductWinner.safeParse(meta).success))
+        ) {
+          conflictingLead = true
+          return
+        }
+        if (
+          status.status === "sharing_first_place" &&
+          ((scope.visit_share != null && scope.visit_share !== "medium") ||
+            status.competitors_sharing_first_place === 0)
+        ) {
+          conflictingLead = true
+          return
+        }
         competition.set(r.item_id, status.status)
       }),
       ...batches.map(async (batch) => {
@@ -482,8 +551,16 @@ export async function GET(request: Request) {
         }
       }),
     ])
-    if (winner && ["listed", "competing"].includes(competition.get(winner.item_id) ?? ""))
+    const statuses = new Set(competition.values())
+    if (
+      conflictingLead ||
+      leaders.size > 1 ||
+      [...leaders].some((key) => ["listed", "competing"].includes(competition.get(key) ?? "")) ||
+      (statuses.has("winning") && statuses.has("sharing_first_place"))
+    ) {
       winner = null
+      competition.clear()
+    }
     const next = offset + page.results.length
     const total = page.paging?.total
     const offers = rows.map((r) => {
@@ -517,7 +594,7 @@ export async function GET(request: Request) {
         price: r.price,
         plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,
         ...resolveShipping(shipping),
-        winner: won || sharedWinner,
+        winner: won || sharedWinner || competition.get(r.item_id) === "winning",
         sharedWinner,
       }
     })

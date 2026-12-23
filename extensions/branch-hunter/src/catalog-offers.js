@@ -11,6 +11,11 @@
  #offers .stockChecked{color:#086a50;font-weight:700}
  #offers .stockLower,#offers .stockRange{color:#245f98}
  #offers .stockMuted{color:var(--muted);font-weight:450}
+ #offers #colStock{white-space:nowrap}
+ @keyframes branchStockSpin{to{transform:rotate(1turn)}}
+ #offers #colStock[aria-busy=true]::after,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{content:"";display:inline-block;box-sizing:border-box;width:12px;height:12px;margin-left:6px;vertical-align:-2px;border:2px solid #b9dfd2;border-top-color:#087352;border-right-color:#087352;border-radius:50%;animation:branchStockSpin .8s linear infinite}
+ @media(min-width:736px){#offers:has(#offerTable:not([hidden])) #offerStatus::after{display:none}}
+ @media(prefers-reduced-motion:reduce){#offers #colStock[aria-busy=true]::after,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{animation:none}}
  #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
  #seeOffers:hover,#moreOffers:hover{background:#dff3e8;border-color:#71b49a}
  #offers {margin:auto;width:min(710px,94vw);max-width:none;max-height:85dvh;overflow:hidden;border:none;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 20px 70px #072d2533; font:inherit}
@@ -63,9 +68,14 @@
  #offers #offerEmpty{padding:18px;color:var(--muted);text-align:center}
  #offers th,#offers td{padding:11px 14px;vertical-align:middle}
  #offers th{z-index:1}
- #offers .winner{background:#eefaf1;box-shadow:inset 3px 0 #289560}
- #offers .winning{display:flex;align-items:center;gap:4px;font-size:11px;color:#106749;margin-top:3px}
- #offers .winning svg{width:14px;height:14px;color:#a66b0e}
+ #offers .winner{--row-color:#fff8e7;--stripe:#d69312;--tag-bg:#ffeabb;--tag-ink:#784404}
+ #offers .featured{--row-color:#edf9f6;--stripe:#14836c;--tag-bg:#d1f1e8;--tag-ink:#095844}
+ #offers :is(.winner,.featured){background:var(--row-color)}
+ #offers :is(.winner,.featured)>td:first-child{box-shadow:inset 4px 0 var(--stripe)}
+ #offers .winning{display:flex;width:fit-content;align-items:center;gap:5px;font-size:11px;line-height:1.35;font-weight:650;color:var(--tag-ink);background:var(--tag-bg);border-radius:6px;padding:3px 7px;margin-top:5px}
+ #offers .winning svg{width:15px;height:15px;flex:none}
+ #offers .winner .winning svg{color:#945804}
+ @media(max-width:735px){#offers :is(.winner,.featured){box-shadow:inset 4px 0 var(--stripe)}#offers :is(.winner,.featured)>td:first-child{box-shadow:none}}
  #offers .level{display:flex;align-items:center;gap:6px;margin-top:3px}
  #offers .level i{display:inline-block;width:43px;height:4px;border-radius:2px;background:linear-gradient(to right,#ef6959 0 17%,transparent 17% 21%,#fb984a 21% 38%, transparent 38% 42%,#e2bc17 42% 59%,transparent 59% 63%,#89c466 63% 80%,transparent 80% 84%,#049064 84%);position:relative}
  #offers .level i:after{content:'';position:absolute;width:6px;height:6px;top:-2px;border:1px solid white;border-radius:50%;box-shadow:0 0 0 1px currentColor;background:currentColor;left:var(--pos)}
@@ -105,7 +115,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada ou limite de compra observado, ≥ mínimo, — sem confirmação. Passe o mouse sobre o número para conferir a origem. O estoque físico pode ser diferente. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. Flex aparece quando confirmado, inclusive junto de outra modalidade. Um traço indica que o envio não foi identificado. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada ou limite de compra observado, ≥ mínimo, — sem confirmação. Passe o mouse sobre o número para conferir a origem. O estoque físico pode ser diferente. A disponibilidade pode variar por destino e horário. A coroa indica liderança confirmada pelo Mercado Livre, inclusive quando compartilhada. A estrela marca a oferta principal exibida para você quando não há confirmação de liderança. Flex aparece quando confirmado, inclusive junto de outra modalidade. Um traço indica que o envio não foi identificado. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -123,11 +133,14 @@
     "4_light_green": "Verde-clara",
     "5_green": "Verde",
   }
-  function publicLogistics(card) {
+  function publicLogistics(card, rendered = false) {
     const found = new Set()
     const hidden =
       '[hidden],[aria-hidden="true"],[inert],[style*="display:none" i],[style*="display: none" i]'
-    for (const scope of card.querySelectorAll(".ui-pdp-shipping, .ui-pdp-s-shipping-summary")) {
+    const sections = ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section"
+    for (const scope of card.querySelectorAll(
+      rendered ? sections + ", .ui-pdp-icon--full, .ui-pdp-icon--flex" : sections,
+    )) {
       if (scope.closest(hidden)) continue
       for (const node of [
         scope,
@@ -135,7 +148,7 @@
           "[aria-label], [title], img[alt], svg, svg title, span, .ui-pdp-icon--full, .ui-pdp-icon--flex",
         ),
       ]) {
-        if (node.closest(hidden)) continue
+        if (node.closest(hidden) || (rendered && !node.getClientRects?.().length)) continue
         const classes = (node.getAttribute("class") || "").split(/\s+/)
         if (classes.includes("ui-pdp-icon--full")) found.add("fulfillment")
         if (classes.includes("ui-pdp-icon--flex")) found.add("self_service")
@@ -149,6 +162,12 @@
           const label = value?.trim().replace(/\s+/g, " ")
           if (/^(?:mercado )?(?:envios? )?flex$/i.test(label)) found.add("self_service")
           if (/^(?:mercado )?(?:envios? )?full$/i.test(label)) found.add("fulfillment")
+          if (
+            /^(?:mercado )?envios? (?:com )?coletas?$|^coletado pelo mercado livre$/iu.test(label)
+          )
+            found.add("cross_docking")
+          if (/^(?:mercado )?envios? turbo$/iu.test(label)) found.add("turbo")
+          if (/^(?:mercado )?envios? (?:1|me1)$/iu.test(label)) found.add("me1")
           if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/i.test(label))
             found.add("xd_drop_off")
         }
@@ -252,6 +271,14 @@
       const account =
         url.origin === "https://lista.mercadolivre.com.br" && path.match(/^\/_CustId_(\d+)$/)
       if (!account && !(url.origin === origin && /^\/(loja|pagina)\/[\w-]+$/.test(path))) continue
+      const sellerIds = url.searchParams.getAll("seller_id")
+      if (sellerIds.length > 1 || (account && sellerIds.length && sellerIds[0] !== account[1]))
+        continue
+      const sellerId = account
+        ? account[1]
+        : /^[1-9]\d{0,17}$/.test(sellerIds[0])
+          ? sellerIds[0]
+          : null
       const amounts = card.querySelectorAll(
         ".ui-pdp-price__second-line .andes-money-amount:not(.andes-money-amount--previous)",
       )
@@ -295,6 +322,13 @@
         sales,
         ignoreMain,
         canBuy: !ignoreMain && !!stockTools.buyable(card, doc === document, selected),
+        deliveryBlocked:
+          !!card.querySelector(
+            'button.ui-pdp-action--primary[disabled],button.ui-pdp-action--primary[aria-disabled="true"]',
+          ) &&
+          /não podemos enviar este produto para sua localização atual/iu.test(
+            card.textContent.replace(/\s+/g, " "),
+          ),
         publicUnits: ignoreMain
           ? null
           : stockTools.fromCard(card, doc === document, matched, selected),
@@ -303,10 +337,10 @@
         nickname,
         price: value / 100,
         store: url.origin + path,
-        sellerId: account ? account[1] : null,
+        sellerId,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        ...publicLogistics(card),
+        ...publicLogistics(card, doc === document),
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
@@ -373,7 +407,13 @@
   const labelFor = (dict, key) => (Object.hasOwn(dict, key) ? dict[key] : null)
   const clock = (at) =>
     new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
-  function combine(rows, visible, winner) {
+  function readMain(product, selected) {
+    const result = stockTools.primary(product, selected)
+    if (!result?.buybox) return result
+    const { buybox, ...main } = result
+    return { ...main, shipping: publicLogistics(buybox, true) }
+  }
+  function combine(rows, visible, winner, main) {
     const merged = new Map(),
       stores = new Map()
     for (const card of visible.values()) {
@@ -404,13 +444,22 @@
         inStock: samePrice && card.inStock,
         delivery: card.delivery,
         payment: samePrice ? card.payment : null,
-        logistics: row.logistics || card.logistics,
+        logistics: row.logistics || (samePrice && !card.ignoreMain ? card.logistics : null),
         flexActive: row.flexActive ?? (samePrice && !card.ignoreMain ? card.flexActive : null),
       })
+    }
+    // The primary purchase box is local to this page and destination. It
+    // never becomes an official winner or a winner event in history.
+    const primary = main?.shipping && merged.get(main.id)
+    if (primary && primary.store === main.store && !primary.ignoreMain) {
+      if (!primary.logistics) primary.logistics = main.shipping.logistics
+      if (primary.flexActive == null && main.shipping.flexActive === true) primary.flexActive = true
+      if (!winner?.itemId && ![...merged.values()].some((r) => r.winner)) primary.featured = true
     }
     const sorted = [...merged.values()].sort(
       (a, b) =>
         Number(!!b.winner) - Number(!!a.winner) ||
+        Number(!!b.featured) - Number(!!a.featured) ||
         a.price - b.price ||
         a.itemId.localeCompare(b.itemId),
     )
@@ -440,6 +489,7 @@
     ]
     const matchesFilters = (row) =>
       filters.every(([select, , keys]) => !select.value || keys(row).includes(select.value))
+    const stockBusy = (active) => $("colStock").setAttribute("aria-busy", String(active))
     let generation = 0,
       controller
     const close = () => {
@@ -501,16 +551,27 @@
       }
       const medal = labelFor(medals, row.medal)
       if (medal) add(seller, "small", medal, "medal")
-      if (row.winner) {
+      if (row.winner || row.featured) {
         const mark = add(
           seller,
           "small",
-          row.sharedWinner ? "Liderança compartilhada" : "Oferta vencedora",
+          row.featured
+            ? "Oferta principal"
+            : row.sharedWinner
+              ? "Liderança compartilhada"
+              : "Oferta vencedora",
           "winning",
         )
+        mark.title = row.featured
+          ? "Oferta exibida no botão Comprar agora para você. A liderança do catálogo não foi confirmada pela API."
+          : row.sharedWinner
+            ? "O Mercado Livre confirmou a liderança compartilhada."
+            : "O Mercado Livre confirmou a liderança desta oferta."
         mark.insertAdjacentHTML(
           "afterbegin",
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 4 4-7 4 7 5-4-2 11H5zM5 21h14"/></svg>',
+          row.featured
+            ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3 6.4 7 1-5 5 1.2 7L12 18l-6.2 3.4L7 14.4l-5-5 7-1z"/></svg>'
+            : '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 6l5.5 4L12 3l4.5 7L22 6l-2.6 11H4.6zM5 19h14v2H5z"/></svg>',
         )
       }
       if (row.city || row.state)
@@ -553,6 +614,9 @@
         history = new Map()
       controller = new AbortController()
       const signal = controller.signal
+      const finishStock = () => {
+        if (generation === seq) stockBusy(false)
+      }
       let org = company(),
         product = product_id,
         visible = new Map(),
@@ -604,7 +668,7 @@
           add(el, "span", "Estoque", "mobileName")
         }
       }
-      let mainUnits = !variation_id && product ? stockTools.primary(product, item_id) : null
+      let mainUnits = !variation_id && product ? readMain(product, item_id) : null
       function clear() {
         stockCells.clear()
         body.replaceChildren()
@@ -625,8 +689,10 @@
       status.textContent = "Consultando ofertas…"
       $("offerTime").textContent = ""
       modal.showModal()
+      stockBusy(true)
+      signal.addEventListener("abort", () => stockBusy(false), { once: true })
       function paint(updateFilters = true) {
-        const all = combine(rows, visible, winner)
+        const all = combine(rows, visible, winner, mainUnits)
         if (updateFilters)
           for (const [select, name, keys, label] of filters) {
             const selected = select.value,
@@ -680,7 +746,7 @@
         stockCells.clear()
         body.replaceChildren()
         for (const row of list) {
-          const tr = add(body, "tr", "", row.winner ? "winner" : "")
+          const tr = add(body, "tr", "", row.winner ? "winner" : row.featured ? "featured" : "")
           sellerCell(tr, row)
           const price = add(tr, "td", money(row.price))
           price.title = rows.has(row.itemId) ? "Preço do catálogo" : "Preço na página de ofertas"
@@ -703,7 +769,9 @@
           if (quantity.hint) stockCell.title = quantity.hint
           cell(tr, fields.colDelivery, row.delivery, "Entrega")
           const target = cell(tr, fields.colMode, row.modes.length ? "" : null)
-          if (!row.modes.length) target.title = "Logística sem confirmação para esta oferta"
+          if (!row.modes.length)
+            target.title =
+              "O ML não identificou a logística desta oferta. O prazo de entrega sozinho não confirma Flex, Coleta ou Agência."
           for (const mode of row.modes) {
             const pill = add(target, "span", modes[mode], "pill " + mode)
             if (mode === "self_service")
@@ -824,7 +892,7 @@
         responseReady = true
         org = result.organizationId
         product = result.productId
-        if (first && !variation_id) mainUnits = stockTools.primary(product, item_id)
+        if (first && !variation_id) mainUnits = readMain(product, item_id)
         winnerId = result.winnerId
         winner = result.winnerDetails
         restricted = !!result.restricted
@@ -874,19 +942,24 @@
             comparison = limits.create({
               base,
               product,
-              rows: combine(rows, visible, winner),
+              rows: combine(rows, visible, winner, mainUnits),
               main: mainUnits,
               readPublic,
               valid,
               signal,
               update: updateStock,
             })
-            if (comparison) void comparison.run()
+            if (comparison)
+              void comparison
+                .run()
+                .catch(() => updateStock("Não foi possível concluir a conferência"))
+                .finally(finishStock)
           }
         }
+        if (first && !comparison) finishStock()
         if (!result.historyTicket || !(rows.size || visible.size)) return
         ticket = result.historyTicket
-        const entries = first ? combine(rows, visible, winner) : result.offers
+        const entries = first ? combine(rows, visible, winner, mainUnits) : result.offers
         const saved = await request("BRANCH_CATALOG_HISTORY", {
           ticket,
           rows: entries.slice(0, 500).map(({ itemId, price }) => ({ itemId, price })),
@@ -903,11 +976,17 @@
         $("offerHistoryToggle").hidden = !history.size
         paintHistory(
           [...history.values()].sort((a, b) => b.at - a.at),
-          combine(rows, visible, winner).filter(matchesFilters),
+          combine(rows, visible, winner, mainUnits).filter(matchesFilters),
         )
       }
       more.onclick = load
-      return load()
+      return load().catch(() => {
+        // History is independent of an already running stock check.
+        if (!valid() || ticket) return
+        controller.abort()
+        clear()
+        status.textContent = "Não foi possível carregar as ofertas. Abra a consulta novamente."
+      })
     }
     return { reset }
   }

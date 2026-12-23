@@ -168,12 +168,16 @@
         true,
       )
       const value = intersection(values)
-      if (value) results.push({ id, store, value })
+      // Even without a quantity label, a visible seller link and a working
+      // buy button identify the offer currently featured on the page.
+      const buybox = store && buyable(box, true, 1) ? box : null
+      if (value || buybox) results.push({ id, store, value, buybox })
     }
     const first = results[0]
     if (!first || results.some((r) => r.id !== first.id || r.store !== first.store)) return null
     const value = intersection(results.map((r) => r.value))
-    return value ? { ...first, value } : null
+    const buybox = results.find((entry) => entry.buybox)?.buybox || null
+    return value || buybox ? { ...first, value, buybox } : null
   }
   function describe(row, main) {
     const exact = typeof row.stock === "string" && /^\d+$/.test(row.stock)

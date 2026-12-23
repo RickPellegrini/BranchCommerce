@@ -20,31 +20,25 @@ const shippingSchema = z
   .catch(null)
 export { shippingSchema }
 type Shipping = z.infer<typeof shippingSchema>
-function flex(shipping: Shipping) {
-  const enabled =
-    shipping?.logistic_type === "self_service" || shipping?.tags?.includes("self_service_in")
-  if (shipping?.tags?.includes("self_service_out")) return enabled ? null : false
-  if (enabled) return true
-  return shipping?.tags?.includes("self_service_available") ? false : null
+function flexEnabled(shipping: Shipping) {
+  return shipping?.logistic_type === "self_service" || shipping?.tags?.includes("self_service_in")
 }
 
 export function resolveShipping(shipping: Shipping[]) {
+  // Flex can coexist with the base delivery service on the very same listing.
   const main =
-    shipping.find((s) => s?.logistic_type)?.logistic_type ?? shipping.find((s) => s?.mode)?.mode
-  const flags = shipping.map(flex)
-  const flexActive = flags.includes(true)
-    ? flags.includes(false)
-      ? null
-      : true
-    : flags.includes(false)
-      ? false
-      : null
+    shipping.find((s) => s?.logistic_type && s.logistic_type !== "self_service")?.logistic_type ??
+    shipping.find((s) => s?.mode)?.mode
+  const enabled = shipping.some(flexEnabled)
+  const disabled = shipping.some(
+    (s) =>
+      s?.tags?.includes("self_service_out") ||
+      (!flexEnabled(s) && s?.tags?.includes("self_service_available")),
+  )
+  const flexActive = enabled === disabled ? null : enabled
 
   return {
-    logistics:
-      main === "self_service" && !flexActive
-        ? null
-        : (main ?? (flexActive ? "self_service" : null)),
+    logistics: main ?? (flexActive ? "self_service" : null),
     flexActive,
   }
 }
