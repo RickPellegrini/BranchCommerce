@@ -176,6 +176,31 @@ const catalogAvailability = singleItem.extend({
 })
 const winnerIdentity = z.object({ buy_box_winner: z.object({ item_id: id }) })
 const noProductWinner = z.object({ buy_box_winner: z.null().optional() })
+const boostFacts = singleItem.extend({ boosts: z.unknown().optional() })
+const competitionFacts = boostFacts.extend({ winner: boostFacts.nullish() })
+const boostList = z.array(z.object({ id: z.string(), status: z.string() })).max(100)
+
+// Mercado Livre's competition resource also reports conditions that are
+// present without improving rank (not_boosted). Same-day is not a Flex tag.
+// https://developers.mercadolivre.com.br/pt_br/concorrencia-em-catalogo
+function boostLogistics(groups: unknown[]) {
+  const active = new Set<string>()
+  const inactive = new Set<string>()
+  for (const group of groups) {
+    const boosts = boostList.safeParse(group).data
+    if (!boosts) return null
+    for (const { id, status } of boosts) {
+      if (id !== "fulfillment" && id !== "shipping_collect") continue
+      if (status === "boosted" || status === "not_boosted") active.add(id)
+      else inactive.add(id)
+    }
+  }
+  if (active.size !== 1) return null
+  const [service] = active
+  if (inactive.has(service)) return null
+  return service === "shipping_collect" ? "cross_docking" : "fulfillment"
+}
+
 const competitionScope = z.object({
   seller_id: numeric.optional(),
   site_id: z.literal("MLB").optional(),
@@ -493,6 +518,12 @@ export async function GET(request: Request) {
       ids.slice(i * 20, i * 20 + 20),
     )
     const competition = new Map<string, string>()
+    const boostGroups = new Map<string, unknown[]>()
+    function saveBoosts(itemId: string, boosts: unknown) {
+      if (boosts == null || ambiguous.has(itemId) || disputed.has(itemId) || skipFlex.has(itemId))
+        return
+      boostGroups.set(itemId, [...(boostGroups.get(itemId) ?? []), boosts])
+    }
     const leaders = new Set<string>()
     if (winnerItemId) leaders.add(winnerItemId)
     let conflictingLead = false
@@ -562,6 +593,29 @@ export async function GET(request: Request) {
           return
         }
         competition.set(r.item_id, status.status)
+        if (
+          !confirmedCatalog ||
+          status.consistent !== true ||
+          ambiguous.has(r.item_id) ||
+          skipFlex.has(r.item_id)
+        )
+          return
+        const facts = competitionFacts.safeParse(raw).data
+        if (!facts) return
+        saveBoosts(r.item_id, facts.boosts)
+        // Never add a new offer from a winner summary. The same item and
+        // seller must already match the catalog and the exact BRL price.
+        if (lead && lead.currency_id === "BRL" && lead.price != null) {
+          const target = rows.find((row) => row.item_id === lead.item_id)
+          if (
+            target &&
+            target.price === lead.price &&
+            (lead.seller_id === target.seller_id ||
+              target.item_id === r.item_id ||
+              (winner?.item_id === lead.item_id && winner.seller_id === target.seller_id))
+          )
+            saveBoosts(target.item_id, facts.winner?.boosts)
+        }
       }),
       ...batches.map(async (batch) => {
         const users = await read("/users/bulk?ids=" + batch.join(","), "profiles", 3000)
@@ -586,6 +640,7 @@ export async function GET(request: Request) {
     ) {
       winner = null
       competition.clear()
+      boostGroups.clear()
     }
     const next = offset + page.results.length
     const total = page.paging?.total
@@ -603,6 +658,9 @@ export async function GET(request: Request) {
         profile?.address,
       ].find((a) => a?.city || a?.state)
       const shipping = [r.shipping, detail?.shipping, first?.shipping]
+      const resolved = resolveShipping(shipping)
+      const boosts = boostGroups.get(r.item_id)
+      if (boosts && !resolved.logistics) resolved.logistics = boostLogistics(boosts)
       if (shipping.some(hasFlexSignal)) skipFlex.add(r.item_id)
       return {
         itemId: r.item_id,
@@ -620,7 +678,7 @@ export async function GET(request: Request) {
         sold: sold.get(r.item_id) ?? null,
         price: r.price,
         plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,
-        ...resolveShipping(shipping),
+        ...resolved,
         winner: won || sharedWinner || competition.get(r.item_id) === "winning",
         sharedWinner,
       }

@@ -642,6 +642,99 @@ const ownedLead = {
   competitors_sharing_first_place: 0,
   winner: { item_id: row.item_id, price: row.price, currency_id: "BRL" },
 }
+const collectBoost = { id: "shipping_collect", status: "not_boosted" }
+const fullBoost = { id: "fulfillment", status: "boosted" }
+const rival = { ...row, item_id: "MLB222", seller_id: 95, shipping: null }
+const competing = {
+  ...ownedLead,
+  status: "competing",
+  seller_id: row.seller_id,
+  visit_share: "minimum",
+  boosts: [collectBoost, { id: "same_day_shipping", status: "boosted" }],
+  winner: { item_id: rival.item_id, price: rival.price, currency_id: "BRL", boosts: [fullBoost] },
+}
+async function competitionShipping(
+  signal: unknown = competing,
+  listings: unknown[] = [{ ...row, shipping: null }, rival, { ...rival, item_id: "MLB333" }],
+  product: unknown = { id: meta.id, buy_box_winner: rival },
+) {
+  ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "token" })
+  ml.fetchMlApi
+    .mockResolvedValueOnce(product)
+    .mockResolvedValueOnce(page(listings))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(signal)
+    .mockResolvedValueOnce([])
+  return (await (await query()).json()).data.offers
+}
+it("maps existing competition conditions to the owned offer and exact confirmed winner only", async () => {
+  const offers = await competitionShipping()
+  expect(offers).toMatchObject([
+    { itemId: row.item_id, logistics: "cross_docking", flexActive: null, winner: false },
+    { itemId: rival.item_id, logistics: "fulfillment", flexActive: null, winner: true },
+    { itemId: "MLB333", logistics: null, flexActive: null, winner: false },
+  ])
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(5)
+  expect(
+    ml.fetchMlApi.mock.calls.filter(([url]) => url.includes("price_to_win")).map(([url]) => url),
+  ).toEqual(["/items/MLB111/price_to_win?version=v2"])
+})
+it("never replaces an explicit mode or derives Flex from same day shipping", async () => {
+  const offers = await competitionShipping(competing, [
+    { ...row, shipping: { logistic_type: "xd_drop_off" } },
+    { ...rival, shipping: { mode: "me1" } },
+  ])
+  expect(offers).toMatchObject([
+    { logistics: "xd_drop_off", flexActive: null },
+    { logistics: "me1", flexActive: null },
+  ])
+})
+it.each([
+  { boosts: [{ ...fullBoost, status: "opportunity" }] },
+  { boosts: [{ ...collectBoost, status: "not_apply" }] },
+  { boosts: [{ id: "same_day_shipping", status: "boosted" }] },
+  { boosts: [fullBoost, collectBoost] },
+  { boosts: [fullBoost, { ...fullBoost, status: "opportunity" }] },
+  { boosts: [fullBoost, { id: "fulfillment" }] },
+  { consistent: undefined },
+  { consistent: false },
+  { catalog_product_id: "MLB999" },
+  { current_price: 1 },
+  { currency_id: "USD" },
+  { seller_id: "33" },
+  { variation_id: 32 },
+])("skips ambiguous or incomplete competition evidence %o", async (change) => {
+  const offers = await competitionShipping({ ...competing, ...change })
+  expect(offers[0]).toMatchObject({ logistics: null, flexActive: null })
+})
+it.each([
+  { item_id: "MLB333" },
+  { price: 100 },
+  { currency_id: null },
+  { seller_id: 99 },
+  { catalog_product_id: "MLB333" },
+  { variations: [{ id: 12 }] },
+])("ignores a winner boost with conflicting or incomplete identifiers %o", async (change) => {
+  const offers = await competitionShipping({
+    ...competing,
+    winner: { ...competing.winner, ...change },
+  })
+  expect(offers.slice(1)).toMatchObject([{ logistics: null }, { logistics: null }])
+})
+it("rejects contradicting signals from owned and winning conditions for the same item", async () => {
+  const offers = await competitionShipping(
+    { ...ownedLead, boosts: [fullBoost], winner: { ...ownedLead.winner, boosts: [collectBoost] } },
+    [{ ...row, shipping: null }],
+    { id: meta.id },
+  )
+  expect(offers[0]).toMatchObject({ logistics: null, winner: true })
+})
+it("never attributes a winner's service on price alone when the seller cannot be confirmed", async () => {
+  const offers = await competitionShipping(competing, [{ ...row, shipping: null }, rival], {
+    id: meta.id,
+  })
+  expect(offers[1]).toMatchObject({ logistics: null, winner: false })
+})
 async function ownedCompetition(
   override: Record<string, unknown>,
   product: unknown = { id: meta.id },

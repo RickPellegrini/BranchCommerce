@@ -684,6 +684,98 @@ describe("Logística complementar no pacote do site", () => {
     )
     expect(cellModes(widgets)).toEqual([["Flex"], [], [], []])
   })
+  const schemaOffer = (suffix: string, overrides: Record<string, unknown> = {}) => ({
+    "@type": "Offer",
+    url: "https://www.mercadolivre.com.br/ferro/p/MLB68773047/" + suffix,
+    price: "290.50",
+    priceCurrency: "BRL",
+    availability: "https://schema.org/InStock",
+    inventoryLevel: { "@type": "QuantitativeValue", value: 87, unitCode: "C62" },
+    shippingDetails: {
+      "@type": "OfferShippingDetails",
+      hasShippingService: { "@type": "ShippingService", name: "Mercado Envios Flex" },
+    },
+    ...overrides,
+  })
+  async function schemaRows(count: number, offers: unknown[]) {
+    const html =
+      Array.from({ length: count }, (_, i) =>
+        publicCard("MLB" + (i + 1), "https://lista.mercadolivre.com.br/_CustId_42", "290", "50"),
+      ).join("") +
+      '<script type="application/ld+json">' +
+      JSON.stringify({ "@graph": [{ "@type": "Product", offers }] }) +
+      "</script>"
+    return (await show(html)).widgets
+  }
+  it("reconhece serviços por wid, pdp_filters e ShippingService sem mudar o estoque", async () => {
+    const widgets = await schemaRows(5, [
+      schemaOffer("?wid=MLB1&seller_id=42"),
+      schemaOffer("?pdp_filters=item_id%3AMLB2#origin=share&wid=MLB2", {
+        shippingDetails: [
+          {
+            "@type": "OfferShippingDetails",
+            hasShippingService: [
+              { "@type": "ShippingService", name: "Mercado Envios Coleta" },
+              { "@type": "ShippingService", name: "Flex" },
+            ],
+          },
+        ],
+      }),
+      schemaOffer("#wid=MLB3"),
+      schemaOffer("?item_id=MLB4"),
+      schemaOffer("?wid=MLB5", { price: 295 }),
+    ])
+    expect(cellModes(widgets)).toEqual([["Flex"], ["Coleta", "Flex"], ["Flex"], ["Flex"], []])
+    expect(widgets.offerRows.children.map((r) => r.children[2].textContent)).toEqual([
+      "—",
+      "—",
+      "—",
+      "≈ 87",
+      "—",
+    ])
+  })
+  it("não combina dados estruturados de anúncios, variações, lojas ou produtos divergentes", async () => {
+    const widgets = await schemaRows(9, [
+      schemaOffer("?wid=MLB1&wid=MLB1"),
+      schemaOffer("?wid=MLB2#item_id=MLB1"),
+      schemaOffer("?pdp_filters=item_id%3AMLB3%7Cvariation_id%3A21"),
+      schemaOffer("?wid=MLB4#variation_id=12"),
+      schemaOffer("?pdp_filters=item_id:MLB5&seller_id=888"),
+      schemaOffer("?wid=MLB6", { sku: "MLB9" }),
+      schemaOffer("?wid=MLB7", { url: "https://www.mercadolivre.com.br/p/MLB71?wid=MLB7" }),
+      schemaOffer("?wid=MLB8", { url: "https://other.example/p/MLB68773047?wid=MLB8" }),
+      schemaOffer("?wid=MLB9"),
+      schemaOffer("?pdp_filters=item_id:MLB9", { availability: "https://schema.org/OutOfStock" }),
+    ])
+    expect(cellModes(widgets).flat()).toEqual([])
+    expect(widgets.offerRows.children.map((r) => r.children[2].textContent)).toEqual(
+      Array(9).fill("—"),
+    )
+  })
+  it("não infere logística de preço, prazo, retirada ou serviço inelegível no JSON-LD", async () => {
+    const widgets = await schemaRows(7, [
+      schemaOffer("?wid=MLB1", { priceCurrency: "USD" }),
+      schemaOffer("?wid=MLB2", { "@type": "AggregateOffer" }),
+      schemaOffer("?wid=MLB3", {
+        shippingDetails: {
+          "@type": "OfferShippingDetails",
+          shippingLabel: "Flex",
+          transitTimeLabel: "Full",
+        },
+      }),
+      ...[
+        { "@type": "Organization", name: "Flex" },
+        { "@type": "ShippingService", name: "Flex", shippingConditions: [{ doesNotShip: true }] },
+        { "@type": "ShippingService", name: "Retirada na agência" },
+        { "@type": "ShippingService", name: "Full", validForMemberTier: { "@id": "member" } },
+      ].map((service, i) =>
+        schemaOffer("?wid=MLB" + (i + 4), {
+          shippingDetails: { "@type": "OfferShippingDetails", hasShippingService: service },
+        }),
+      ),
+    ])
+    expect(cellModes(widgets).flat()).toEqual([])
+  })
 })
 it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", async () => {
   const { widgets, readPage, sendMessage } = calculator("Ferro", 410, () => ({}))
@@ -1103,6 +1195,204 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     })
     return trigger + (q % 2 ? items : items.reverse()).join("")
   }
+  describe("Páginas individuais de logística no ZIP", () => {
+    const destination = '<span id="nav-global-location-popover-link">SP</span>'
+    const link = '<a href="/produto/p/MLB68773047/?source=other">Ver produto</a>'
+    const amount = (price: number) =>
+      '<span class="andes-money-amount ui-pdp-price__part"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">' +
+      price +
+      "</span></span>"
+    const payment = (id: string) =>
+      '<a href="https://produto.mercadolivre.com.br/noindex/services/' +
+      id +
+      '/payments?new_version=true">Meios de pagamento</a>'
+    function detail(id: string, price = amount(259) + amount(290)) {
+      return (
+        destination +
+        '<div class="ui-pdp-price">' +
+        price +
+        "</div>" +
+        '<div class="ui-pdp-buybox"><button class="ui-pdp-action--primary">Comprar agora</button>' +
+        '<a class="ui-pdp-seller-summary__link" href="/loja/iguais">Loja</a>' +
+        '<div class="ui-pdp-shipping"><span>' +
+        (id === "MLB2" ? "Envios Flex" : "Mercado Envios Coleta") +
+        "</span></div></div>" +
+        payment(id) +
+        '<div class="ui-recommendations"><div class="ui-pdp-buybox"><span class="ui-pdp-icon--full"></span></div>' +
+        payment("MLB999") +
+        "</div>"
+      )
+    }
+    async function openPages(
+      response: (id: string) => string | number = detail,
+      productLink = link,
+      canCheckPurchaseLimits = true,
+    ) {
+      const api = calculator("Ferro", 259.99, () => ({
+        shippingEstimate: { source: "item", cost: 27.05 },
+      }))
+      api.input("cost", "190,00")
+      api.input("tax", "4")
+      await vi.advanceTimersByTimeAsync(50)
+      const simulation = () => ["profit", "margin", "roi", "freight"].map(api.text)
+      const before = simulation()
+      const pages: URL[] = []
+      const quantities: number[] = []
+      api.readPage.mockImplementation(async (input) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), origin)
+        const filter = url.searchParams.get("pdp_filters")
+        let result: string | number
+        if (filter) {
+          pages.push(url)
+          result = response(filter.replace(/^item_id:/, ""))
+        } else {
+          const q = Number(url.searchParams.get("quantity") ?? "1")
+          quantities.push(q)
+          result =
+            destination +
+            productLink +
+            list(q, [0, 2, 3]) +
+            (q > 3 ? '<div role="alert">Não há ofertas para essa quantidade</div>' : "")
+        }
+        return Object.defineProperty(
+          new Response(typeof result === "string" ? result : "", {
+            status: typeof result === "number" ? result : 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+          "url",
+          { value: url.href },
+        )
+      })
+      api.sendMessage.mockResolvedValueOnce({ ...catalog, canCheckPurchaseLimits })
+      const pending = api.widgets.seeOffers.onclick?.()
+      const finish = async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+        await pending
+        expect(simulation()).toEqual(before)
+        for (const url of pages) {
+          expect(url.origin + url.pathname).toBe(origin + "/produto/p/MLB68773047/")
+          expect([...url.searchParams.keys()]).toEqual(["pdp_filters"])
+        }
+        return pages.map((url) => url.searchParams.get("pdp_filters"))
+      }
+      return { ...api, finish, quantities }
+    }
+    it("separa anúncios da mesma loja e preço pelo link de pagamento e ignora recomendações", async () => {
+      const { widgets, finish, quantities } = await openPages()
+      expect(await finish()).toEqual(["item_id:MLB2", "item_id:MLB3"])
+      expect(modes(widgets)).toEqual([["Flex"], ["Coleta"]])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+      expect(quantities).toEqual([1, 2, 4, 3])
+      widgets.byMode.value = "self_service"
+      widgets.byMode.onchange?.()
+      expect(values(widgets)).toEqual(["≈ 2"])
+    })
+    it("não usa o filtro solicitado ou outro anúncio como confirmação da oferta", async () => {
+      const { widgets, finish } = await openPages((id) =>
+        id === "MLB2"
+          ? detail(id).replace(payment(id), "")
+          : detail(id).replace(payment(id), payment("MLB2")),
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], []])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+    })
+    it("rejeita preços antigos ou de parcelas que coincidam com o preço da oferta", async () => {
+      const { widgets, finish } = await openPages((id) =>
+        detail(
+          id,
+          amount(259) +
+            (id === "MLB2"
+              ? "<del>" + amount(290) + "</del>"
+              : '<span class="ui-pdp-price__installments">' + amount(290) + "</span>"),
+        ),
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], []])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+    })
+    it("descarta a oferta se a loja ou o destino da entrega mudar", async () => {
+      const { widgets, finish } = await openPages((id) =>
+        id === "MLB2"
+          ? detail(id).replace("/loja/iguais", "/loja/outra")
+          : detail(id).replace(">SP<", ">RJ<"),
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], []])
+    })
+    it("continua na próxima oferta após 404", async () => {
+      const { widgets, finish } = await openPages((id) => (id === "MLB2" ? 404 : detail(id)))
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], ["Coleta"]])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+    })
+    it("aceita o título, respeita o ID da loja e continua se só uma página exceder o tempo", async () => {
+      const { widgets, finish } = await openPages(
+        (id) => {
+          if (id === "MLB2") throw Object.assign(new Error("timeout"), { name: "TimeoutError" })
+          return detail(id)
+            .replace('class="ui-pdp-buybox"', 'data-testid="buy-box-container"')
+            .replace(
+              'class="ui-pdp-seller-summary__link" href="/loja/iguais"',
+              'href="/loja/iguais?item_id=' + id + '"',
+            )
+            .replace(payment(id), "")
+        },
+        link.replace("Ver produto", '<h1 class="ui-pdp-title">Ferro</h1>'),
+      )
+      expect(await finish()).toEqual(["item_id:MLB2", "item_id:MLB3"])
+      expect(modes(widgets)).toEqual([[], ["Coleta"]])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+    })
+    it("só associa os dados de envio da própria oferta e respeita a negativa de Flex", async () => {
+      const { widgets, finish } = await openPages(
+        (id) =>
+          detail(id).replace("Mercado Envios Coleta", "Chegará amanhã") +
+          '<script type="application/json" id="offers">' +
+          JSON.stringify([
+            {
+              item_id: id,
+              catalog_product_id: "MLB68773047",
+              price: 290,
+              currency_id: "BRL",
+              shipping:
+                id === "MLB2"
+                  ? { logistic_type: "xd_drop_off", tags: ["self_service_out"] }
+                  : { mode: "me1" },
+            },
+          ]) +
+          "</script>",
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([["Agência"], ["ME1"]])
+      expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+    })
+    it.each([403, 429])("para de consultar páginas após negativa %i", async (status) => {
+      const { widgets, finish } = await openPages(() => status)
+      expect(await finish()).toEqual(["item_id:MLB2"])
+      expect(modes(widgets)).toEqual([[], []])
+    })
+    it("fecha o comparativo sem iniciar a leitura pendente", async () => {
+      const { widgets, finish } = await openPages()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(widgets.colMode.setAttribute).toHaveBeenCalledWith("aria-busy", "true")
+      widgets.closeOffers.onclick?.()
+      expect(await finish()).toEqual([])
+    })
+    it.each([
+      [link, false],
+      ["", true],
+      [link.replace("MLB68773047", "MLB999"), true],
+    ] as const)(
+      "exige link do produto e autorização de consulta (%s, %s)",
+      async (productLink, permission) => {
+        const { widgets, finish } = await openPages(detail, productLink, permission)
+        expect(await finish()).toEqual([])
+        expect(modes(widgets)).toEqual([[], []])
+        if (permission) expect(values(widgets)).toEqual(["≈ 2", "≈ 3"])
+      },
+    )
+  })
   type Scenario =
     | "ok"
     | "403"
@@ -1233,13 +1523,21 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       await vi.advanceTimersByTimeAsync(60_000)
       await pending
       expect(simulation()).toEqual(before)
-      const requests = api.readPage.mock.calls.map(([input, init]) => {
+      const requests = api.readPage.mock.calls.flatMap(([input, init]) => {
         const req = input instanceof Request ? input : null
         const url = new URL(req?.url ?? String(input), origin)
         expect(url.origin).toBe(origin)
-        expect(url.pathname).toMatch(/^\/(?:produto\/)?p\/MLB68773047\/s\/?$/)
         expect(init?.method ?? req?.method ?? "GET").toBe("GET")
         expect(init?.body ?? req?.body ?? null).toBeNull()
+        if (url.searchParams.has("pdp_filters")) {
+          expect(["stable", "variant"]).toContain(scenario)
+          expect(url.pathname).toBe("/ferro/p/MLB68773047/")
+          expect([...url.searchParams.keys()]).toEqual(["attributes", "pdp_filters"])
+          expect(url.searchParams.get("attributes")).toBe("VOLTAGE:127V,COLOR:Azul")
+          expect(url.searchParams.get("pdp_filters")).toMatch(/^item_id:MLB\d+$/)
+          return []
+        }
+        expect(url.pathname).toMatch(/^\/(?:produto\/)?p\/MLB68773047\/s\/?$/)
         expect([...url.searchParams.keys()]).toEqual(
           url.searchParams.has("quantity") ? ["quantity"] : [],
         )

@@ -94,12 +94,13 @@
  #offers .stockMuted{color:var(--muted);font-weight:500}
  #offers #colStock{white-space:nowrap;min-width:96px}
  @keyframes branchStockSpin{to{transform:rotate(1turn)}}
- #offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{content:"";display:inline-block;box-sizing:border-box;width:12px;height:12px;vertical-align:-2px;border:2px solid #c5cff4;border-top-color:#4255ba;border-right-color:#4255ba;border-radius:50%;animation:branchStockSpin .8s linear infinite}
- #offers #colStock[aria-busy=true]::before{margin-right:6px}
+ #offers #colMode[aria-busy=true]::before,#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{content:"";display:inline-block;box-sizing:border-box;width:12px;height:12px;vertical-align:-2px;border:2px solid #c5cff4;border-top-color:#4255ba;border-right-color:#4255ba;border-radius:50%;animation:branchStockSpin .8s linear infinite}
+ #offers #colMode[aria-busy=true]::before,#offers #colStock[aria-busy=true]::before{margin-right:6px}
+ #offers #colMode{white-space:nowrap}
  #offers:has(#colStock[aria-busy=true]) #offerStatus::after{margin-left:6px}
  @media(min-width:736px){#offers:has(#offerTable:not([hidden])) #offerStatus::after{display:none}}
- @media(prefers-reduced-motion:reduce){#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{animation:none}}
- @media(forced-colors:active){#offers .winning,#offers .pill{outline:1px solid CanvasText}#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{border-color:CanvasText CanvasText transparent transparent}}
+ @media(prefers-reduced-motion:reduce){#offers #colMode[aria-busy=true]::before,#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{animation:none}}
+ @media(forced-colors:active){#offers .winning,#offers .pill{outline:1px solid CanvasText}#offers #colMode[aria-busy=true]::before,#offers #colStock[aria-busy=true]::before,#offers:has(#colStock[aria-busy=true]) #offerStatus::after{border-color:CanvasText CanvasText transparent transparent}}
 
  #offers .mobileName{display:none}
  @media(max-width:735px){
@@ -182,15 +183,30 @@
       return "xd_drop_off"
     return null
   }
-  function publicLogistics(card, rendered = false, services = []) {
+  function readRecords(doc, product) {
+    try {
+      return globalThis.BranchShippingRecords?.read(doc, product)
+    } catch {
+      return null
+    }
+  }
+  function publicLogistics(card, rendered = false, services = [], record = null) {
     const found = new Set()
+    if (
+      record?.logistics &&
+      Object.hasOwn(modes, record.logistics) &&
+      record.logistics !== "no_flex"
+    )
+      found.add(record.logistics)
     for (const label of services) {
       const mode = serviceLabel(label)
       if (mode) found.add(mode)
     }
-    const hidden = hiddenShipping
+    const hidden =
+      hiddenShipping +
+      ",.ui-pdp-other-sellers-item__buybox,.ui-pdp-other-sellers,.ui-recommendations"
     const sections =
-      ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section, .ui-pdp-icon--full, .ui-pdp-icon--flex, [data-logistic-type]"
+      ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section, .xprod-lib-shipping-promises, .ui-pdp-icon--full, .ui-pdp-icon--flex, [data-logistic-type], [data-shipping-mode]"
     for (const scope of card.querySelectorAll(sections)) {
       if (scope.closest(hidden)) continue
       for (const node of [
@@ -208,6 +224,7 @@
         if (symbol === "#flex_icon") found.add("self_service")
         const code = node.getAttribute("data-logistic-type")
         if (code !== "no_flex" && Object.hasOwn(modes, code)) found.add(code)
+        if (node.getAttribute("data-shipping-mode") === "me1") found.add("me1")
         for (const value of [
           node.getAttribute("aria-label"),
           node.getAttribute("title"),
@@ -219,11 +236,84 @@
         }
       }
     }
-    const flexActive = found.delete("self_service") ? true : null
+    const explicitFlex = found.delete("self_service")
+    const flexActive =
+      record?.flexActive === false
+        ? false
+        : explicitFlex || record?.flexActive === true
+          ? true
+          : null
+    const unclearMode = found.size > 1 || !!record?.unclearMode
     return {
-      logistics: found.size === 1 ? [...found][0] : null,
+      logistics: found.size === 1 && !unclearMode ? [...found][0] : null,
       flexActive,
-      unclearMode: found.size > 1,
+      unclearMode,
+    }
+  }
+
+  // Alternate item links are shipping evidence only. The stock parser below
+  // retains its narrower contract, including its own rejection of filters.
+  function shippingIdentity(url, product, offer) {
+    const parts = [url.searchParams, new URLSearchParams(url.hash.slice(1))]
+    const values = (name) => parts.flatMap((p) => p.getAll(name))
+    if (values("variation_id").length || values("variation").length) return null
+    const ids = new Set()
+    for (const key of ["item_id", "itemId", "wid", "pdp_filters"]) {
+      const fields = values(key)
+      if (!fields.length) continue
+      if (fields.length !== 1) return null
+      const match = (key === "pdp_filters" ? /^item_id:(MLB\d{1,18})$/ : /^(MLB\d{1,18})$/).exec(
+        fields[0],
+      )
+      if (!match || match[1] === product) return null
+      ids.add(match[1])
+    }
+    if (ids.size !== 1) return null
+    const [itemId] = ids
+    if (typeof offer.sku === "string" && /^MLB\d+$/.test(offer.sku) && offer.sku !== itemId)
+      return null
+    const sellers = values("seller_id")
+    if (sellers.length > 1) return null
+    if (offer.seller_id != null) {
+      if (typeof offer.seller_id !== "string" && !Number.isSafeInteger(offer.seller_id)) return null
+      sellers.push(String(offer.seller_id))
+    }
+    if (sellers.some((id) => !/^[1-9]\d{0,17}$/.test(id)) || new Set(sellers).size > 1) return null
+    return { itemId, sellerId: sellers[0] }
+  }
+
+  // Schema.org allows a shipping service object (or list) inside a single
+  // OfferShippingDetails. Never import seller-wide service lists or convert
+  // a shipping rate, pickup point or transit time into a seller badge.
+  function shippingNames(details, services) {
+    const add = (name) => {
+      if (
+        typeof name === "string" &&
+        services.length < 12 &&
+        serviceLabel(name) &&
+        !services.includes(name)
+      )
+        services.push(name)
+    }
+    for (const detail of [].concat(details ?? [])) {
+      if (
+        detail?.["@type"] !== "OfferShippingDetails" ||
+        detail.doesNotShip ||
+        detail.validForMemberTier
+      )
+        continue
+      add(detail.name)
+      for (const service of [].concat(detail.hasShippingService ?? [])) {
+        if (
+          service?.["@type"] !== "ShippingService" ||
+          service.doesNotShip ||
+          service.validForMemberTier
+        )
+          continue
+        const conditions = [].concat(service.shippingConditions ?? [])
+        if (conditions.some((c) => c?.doesNotShip)) continue
+        add(service.name)
+      }
     }
   }
 
@@ -231,6 +321,7 @@
   // AggregateOffer or a Product's stock cannot stand in for any one seller.
   function structuredAvailability(doc, product) {
     const confirmed = new Map()
+    const shipping = new Map()
     for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
       if (script.textContent.length > 500000) continue
       let root
@@ -257,6 +348,32 @@
             url.password
           )
             continue
+          const identity = typeof offer.url === "string" && shippingIdentity(url, product, offer)
+          if (identity) {
+            const { itemId, sellerId } = identity
+            const prior = shipping.get(itemId)
+            const price =
+              typeof offer.price === "number"
+                ? offer.price
+                : typeof offer.price === "string" && /^\d+(?:\.\d{1,2})?$/.test(offer.price)
+                  ? Number(offer.price)
+                  : NaN
+            if (
+              !/^https?:\/\/schema\.org\/InStock$/.test(offer.availability) ||
+              !Number.isFinite(price) ||
+              price <= 0 ||
+              (shipping.has(itemId) &&
+                (!prior ||
+                  prior.price !== price ||
+                  (sellerId && prior.sellerId && prior.sellerId !== sellerId)))
+            )
+              shipping.set(itemId, null)
+            else {
+              const services = prior?.services ?? []
+              shippingNames(offer.shippingDetails, services)
+              shipping.set(itemId, { price, sellerId: sellerId ?? prior?.sellerId, services })
+            }
+          }
           const ids = url.searchParams.getAll("item_id")
           if (
             ids.length !== 1 ||
@@ -284,24 +401,25 @@
                 previous.inventory?.high !== inventory?.high))
           )
             confirmed.set(id, null)
-          else {
-            const services = previous?.services ?? []
-            for (const detail of [].concat(offer.shippingDetails ?? [])) {
-              if (detail?.["@type"] !== "OfferShippingDetails" || detail.doesNotShip === true)
-                continue
-              if (typeof detail.name === "string" && services.length < 12)
-                services.push(detail.name)
-            }
-            confirmed.set(id, { price, inventory, services })
-          }
+          else confirmed.set(id, { price, inventory })
         }
       }
     }
-    return confirmed
+    return {
+      availability: confirmed,
+      shippingServices(itemId, price, sellerId) {
+        const entry = shipping.get(itemId)
+        if (!entry || entry.price !== price || (entry.sellerId && entry.sellerId !== sellerId))
+          return []
+        if (confirmed.has(itemId) && confirmed.get(itemId)?.price !== price) return []
+        return entry.services
+      },
+    }
   }
   function readPublic(doc, product, page) {
     const selected = stockTools.selection(doc, page)
-    const availability = structuredAvailability(doc, product)
+    const { availability, shippingServices } = structuredAvailability(doc, product)
+    const records = readRecords(doc, product)
     const found = new Map(),
       conflicts = new Set()
     for (const card of doc.querySelectorAll(".ui-pdp-s-table__row")) {
@@ -403,7 +521,14 @@
         sellerId,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        ...(ignoreShipping ? {} : publicLogistics(card, doc === document, matched?.services)),
+        ...(ignoreShipping
+          ? {}
+          : publicLogistics(
+              card,
+              doc === document,
+              shippingServices(itemId, value / 100, sellerId),
+              records?.(itemId, value / 100, sellerId),
+            )),
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
@@ -440,7 +565,19 @@
       const cards = readPublic(template.content, product, target)
       if (limits && observe) {
         try {
-          observe(limits.snapshot(template.content, target, product, cards))
+          const base = limits.snapshot(template.content, target, product, cards)
+          if (base) {
+            try {
+              base.link = globalThis.BranchOfferPage?.listingLink(
+                template.content,
+                product,
+                base.variant,
+              )
+            } catch {
+              base.link = null
+            }
+          }
+          observe(base)
         } catch {
           observe(null)
         }
@@ -561,11 +698,13 @@
         if (extra && (!extra.sellerId || !r.sellerId || extra.sellerId === r.sellerId)) {
           if (!r.logistics && !card.unclearMode && extra.mode) {
             r.logistics = extra.mode
-            r.modeSource = "Página da oferta durante a conferência de estoque"
+            r.modeSource = extra.modeSource
           }
-          if (r.flexActive == null && extra.flex) {
+          if (extra.flexDenied && api?.flexActive == null && !checkedFlex.has(r.itemId)) {
+            r.flexActive = null
+          } else if (r.flexActive == null && extra.flex && !extra.flexDenied) {
             r.flexActive = true
-            r.flexSource = "Página da oferta durante a conferência de estoque"
+            r.flexSource = extra.flexSource
           }
         }
       }
@@ -598,6 +737,7 @@
     const close = () => {
       generation++
       controller?.abort()
+      $("colMode").setAttribute("aria-busy", "false")
       if (modal.open) modal.close()
     }
     const reset = (offer = {}) => {
@@ -716,6 +856,7 @@
         rows = new Map(),
         checkedFlex = new Map(),
         observed = new Map(),
+        stopShipping = new AbortController(),
         history = new Map()
       controller = new AbortController()
       const signal = controller.signal
@@ -778,6 +919,7 @@
       function observeShipping(cards) {
         if (!valid()) return
         if (!cards) {
+          stopShipping.abort()
           if (observed.size) {
             observed.clear()
             paint()
@@ -789,7 +931,7 @@
           if (
             card.ignoreShipping ||
             card.deliveryBlocked ||
-            !(card.logistics || card.flexActive || card.unclearMode)
+            !(card.logistics || card.flexActive != null || card.unclearMode)
           )
             continue
           const initial = visible.get(card.itemId)
@@ -813,8 +955,21 @@
             (last?.mode && card.logistics && last.mode !== card.logistics)
           const mode = conflict ? null : card.logistics || last?.mode || null
           const flex = !!(last?.flex || card.flexActive === true)
-          observed.set(card.itemId, { mode, flex, conflict, sellerId: [...ids][0] })
-          if (last?.mode !== mode || last?.flex !== flex) dirty = true
+          const flexDenied = !!(last?.flexDenied || card.flexActive === false)
+          const source = card.individual
+            ? "Página individual do anúncio"
+            : "Página da oferta durante a conferência de estoque"
+          observed.set(card.itemId, {
+            mode,
+            flex,
+            flexDenied,
+            conflict,
+            sellerId: [...ids][0],
+            modeSource: last?.modeSource ?? (card.logistics ? source : null),
+            flexSource: last?.flexSource ?? (card.flexActive === true ? source : null),
+          })
+          if (last?.mode !== mode || last?.flex !== flex || last?.flexDenied !== flexDenied)
+            dirty = true
         }
         if (dirty) paint()
       }
@@ -1148,6 +1303,30 @@
                 .run()
                 .catch(() => updateStock("Não foi possível concluir a conferência"))
                 .finally(finishStock)
+            if (base.link && globalThis.BranchOfferPage) {
+              void globalThis.BranchOfferPage.scan({
+                base,
+                rows: mergedRows(),
+                signal: AbortSignal.any([signal, stopShipping.signal]),
+                valid,
+                apply: observeShipping,
+                busy(active) {
+                  if (seq === generation) $("colMode").setAttribute("aria-busy", String(active))
+                },
+                read(doc, box, row) {
+                  const { shippingServices } = structuredAvailability(doc, product)
+                  const records = readRecords(doc, product)
+                  return publicLogistics(
+                    box,
+                    false,
+                    shippingServices(row.itemId, row.price, row.sellerId),
+                    records?.(row.itemId, row.price, row.sellerId),
+                  )
+                },
+              }).catch(() => {
+                /* Failure to check logistics cannot cancel the stock comparison. */
+              })
+            }
           }
         }
         if (first && !comparison) finishStock()
