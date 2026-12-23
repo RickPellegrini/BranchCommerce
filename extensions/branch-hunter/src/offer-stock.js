@@ -1,4 +1,4 @@
-// Per-offer only. No second request, price simulation, seller totals or shared cache.
+// Per-offer only. Explicit quantities take priority over purchase tests.
 ;(() => {
   const origin = "https://www.mercadolivre.com.br"
   const usable = (n) => Number.isSafeInteger(n) && n > 0 && n < 1000000
@@ -79,7 +79,7 @@
     return { low, high: high === Infinity ? null : high }
   }
   // A native quantity filter only proves a lower bound for rows where the
-  // marketplace actually offers the purchase. Never vary the filter or buy.
+  // marketplace actually offers the purchase. An enabled action does not establish physical stock.
   function selection(doc, page) {
     const triggers = doc.querySelectorAll('.ui-pdp-buybox__quantity__trigger[role="combobox"]')
     if (triggers.length !== 1 || triggers[0].closest(blocked)) return null
@@ -243,5 +243,5 @@
       style: "stockReported",
     }
   }
-  globalThis.BranchOfferStock = { primary, fromCard, inventory, describe, selection }
+  globalThis.BranchOfferStock = { primary, fromCard, inventory, describe, selection, buyable }
 })()

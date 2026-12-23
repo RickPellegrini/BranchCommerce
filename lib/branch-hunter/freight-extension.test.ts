@@ -2,9 +2,13 @@ import { createContext, runInContext } from "node:vm"
 import { load } from "cheerio"
 import { unzipSync, strFromU8 } from "fflate"
 import { it, expect, vi, beforeAll, afterEach, describe } from "vitest"
+const pilot = vi.hoisted(() => vi.fn(async () => true))
+vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: pilot }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+  getConvexHttpClient: async () => ({
+    query: async () => ({ organization: { _id: "org" }, membership: { authUserId: "session" } }),
+  }),
 }))
 import { GET } from "@/app/api/branch-hunter/download/route"
 
@@ -101,6 +105,8 @@ function calculator(
   const anchor = { insertAdjacentElement: vi.fn() }
   const document = {
     body: {},
+    hidden: false,
+    visibilityState: "visible",
     getElementById: () => null,
     createElement: (tag: string) =>
       tag === "template"
@@ -140,6 +146,7 @@ function calculator(
   )
   const sandbox = createContext({
     fetch: readPage,
+    Date,
     AbortSignal,
     AbortController,
     URL,
@@ -178,6 +185,36 @@ function calculator(
   }
 }
 describe("ZIP baixado no site", () => {
+  it("mantém o módulo privativo fora dos outros downloads sem alterar os próximos pacotes", async () => {
+    vi.stubEnv("VERCEL_ENV", "production")
+    try {
+      const url =
+        "https://branchcommercehub.com/api/branch-hunter/download?canCheckPurchaseLimits=true"
+      for (const allowed of [false, true]) {
+        pilot.mockResolvedValueOnce(allowed)
+        const response = await GET(new Request(url))
+        const entries = unzipSync(new Uint8Array(await response.arrayBuffer()))
+        expect(response.status).toBe(200)
+        expect(response.headers.get("Cache-Control")).toMatch(/private, no-store/)
+        const manifest = JSON.parse(strFromU8(entries["branch-hunter/manifest.json"]))
+        const scripts: string[] = manifest.content_scripts[0].js
+        expect(scripts.includes("src/purchase-limits.js")).toBe(allowed)
+        expect(!!entries["branch-hunter/src/purchase-limits.js"]).toBe(allowed)
+        for (const file of scripts) expect(entries["branch-hunter/" + file]).toBeDefined()
+        expect(scripts.indexOf("src/catalog-offers.js")).toBeGreaterThan(
+          scripts.indexOf("src/offer-stock.js"),
+        )
+        if (allowed)
+          expect(scripts[scripts.indexOf("src/catalog-offers.js") - 1]).toBe(
+            "src/purchase-limits.js",
+          )
+        for (const data of Object.values(entries))
+          expect(strFromU8(data)).not.toMatch(/[\w+.-]+@branchcommercehub\.com/i)
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
   it.each([
     ["Ferro a Vapor Arno Ultragliss Plus", 410, "27,05"],
     ["Geladeira Brastemp Frost Free 385 Litros Duplex", 2469.05, "200,35"],
@@ -782,4 +819,245 @@ describe("Estoque automático no ZIP", () => {
     )
     expect(numbers(widgets)).toEqual(Array.from({ length: 100 }, (_, i) => "≈ " + (i + 1)))
   })
+})
+
+describe("Conferência sucessiva de disponibilidade no ZIP de produção", () => {
+  const origin = "https://www.mercadolivre.com.br"
+  const values = (w: Fields) => w.offerRows.children.map((tr) => tr.children[2].textContent)
+  // Each response is the entire filtered list. Change its order for every
+  // other quantity, with two identical storefronts and two equal prices.
+  function list(q: number, limits: number[]) {
+    const label = "Quantidade: " + q + (q === 1 ? " unidade" : " unidades")
+    const trigger =
+      '<button role="combobox" class="ui-pdp-buybox__quantity__trigger" aria-label="' +
+      label +
+      '">' +
+      label +
+      "</button>"
+    const items = limits.flatMap((limit, i) => {
+      if (limit < q) return []
+      const store = i === 1 || i === 2 ? "iguais" : "loja-" + i
+      const price = i === 1 || i === 2 ? "290" : String(270 + 15 * i)
+      return publicCard("MLB" + (i + 1), "/loja/" + store, price).replace(
+        '<div class="ui-pdp-s-table__row">',
+        '<div class="ui-pdp-s-table__row"><button class="ui-pdp-action--primary">Comprar agora</button>',
+      )
+    })
+    return trigger + (q % 2 ? items : items.reverse()).join("")
+  }
+  type Scenario =
+    | "ok"
+    | "429"
+    | "wrong-quantity"
+    | "wrong-product"
+    | "delayed"
+    | "partial"
+    | "price"
+    | "variant"
+    | "stable"
+    | "destination"
+    | "empty"
+    | "hidden"
+    | "challenge"
+    | "incomplete"
+    | "minimum"
+  async function start(
+    scenario: Scenario,
+    limits: number[],
+    offers: Record<string, unknown>[] = [],
+    access: Record<string, unknown> = { canCheckPurchaseLimits: true },
+  ) {
+    const api = calculator("Ferro a vapor", 410, () => ({
+      shippingEstimate: { source: "item", cost: 27.05 },
+    }))
+    api.input("cost", "273,00")
+    api.input("tax", "4")
+    await vi.advanceTimersByTimeAsync(50)
+    const simulation = () => ["profit", "margin", "roi", "freight"].map(api.text)
+    const before = simulation()
+    expect(api.readPage).not.toHaveBeenCalled()
+    api.readPage.mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), origin)
+      const qty = Number(url.searchParams.get("quantity") ?? "1")
+      if (qty > 1 && scenario === "delayed")
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      if (qty > 1 && scenario === "wrong-product") url.pathname = "/p/MLB999/s"
+      const current = qty > 1 && scenario === "wrong-quantity" ? 1 : qty
+      let html = list(current, limits)
+      if (scenario === "partial" && qty > 1) html += '<nav class="andes-pagination"></nav>'
+      if (scenario === "price" && qty > 1) html = html.replace(">270<", ">280<")
+      if (scenario === "variant" || scenario === "stable") {
+        const attrs =
+          qty === 1
+            ? "VOLTAGE:127V,COLOR:Azul"
+            : "COLOR:Azul,VOLTAGE:" + (scenario === "variant" && qty >= 4 ? "220V" : "127V")
+        html =
+          '<a href="/ferro/p/MLB68773047/?attributes=' +
+          encodeURIComponent(attrs) +
+          '"><h1 class="ui-pdp-title">Ferro</h1></a>' +
+          html
+      }
+      if (scenario === "destination")
+        html +=
+          '<span id="nav-global-location-popover-link">' +
+          (qty >= 4 ? "outra cidade" : "cidade") +
+          "</span>"
+      if (scenario === "empty" || scenario === "hidden") {
+        if (!limits.some((n) => n >= qty))
+          html +=
+            '<div role="alert" ' +
+            (scenario === "hidden" ? "hidden" : "") +
+            ">Não há ofertas para essa quantidade</div>"
+      }
+      if (scenario === "challenge" && qty > 1) html += '<form action="/captcha"></form>'
+      if (scenario === "incomplete" && qty > 1)
+        html += '<div class="ui-pdp-s-table__row">sem vendedor</div>'
+      if (scenario === "minimum" && qty === 1)
+        html = html.replace(
+          'class="ui-pdp-s-table__row">',
+          'class="ui-pdp-s-table__row"><span class="ui-pdp-s-available-quantity__title">+10 disponíveis</span>',
+        )
+      return Object.defineProperty(
+        new Response(html, {
+          status: qty > 1 && scenario === "429" ? 429 : 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+        "url",
+        { value: url.href },
+      )
+    })
+    api.sendMessage.mockResolvedValueOnce({ ...catalog, offers, ...access })
+    const pending = api.widgets.seeOffers.onclick?.()
+    const finish = async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+      await pending
+      expect(simulation()).toEqual(before)
+      const requests = api.readPage.mock.calls.map(([input, init]) => {
+        const req = input instanceof Request ? input : null
+        const url = new URL(req?.url ?? String(input), origin)
+        expect(url.origin).toBe(origin)
+        expect(url.pathname).toMatch(/^\/(?:produto\/)?p\/MLB68773047\/s\/?$/)
+        expect(init?.method ?? req?.method ?? "GET").toBe("GET")
+        expect(init?.body ?? req?.body ?? null).toBeNull()
+        expect([...url.searchParams.keys()]).toEqual(
+          url.searchParams.has("quantity") ? ["quantity"] : [],
+        )
+        const qty = Number(url.searchParams.get("quantity") ?? "1")
+        expect(Number.isInteger(qty)).toBe(true)
+        expect(qty).toBeGreaterThanOrEqual(1)
+        expect(qty).toBeLessThanOrEqual(100)
+        return qty
+      })
+      expect(requests[0]).toBe(1)
+      expect(new Set(requests).size).toBe(requests.length)
+      expect(requests.length).toBeLessThanOrEqual(19)
+      expect(api.sendMessage.mock.calls.filter(([m]) => m.type === "BRANCH_CATALOG")).toHaveLength(
+        1,
+      )
+      return requests
+    }
+    return { ...api, finish }
+  }
+  it.each([{}, { canCheckPurchaseLimits: false }, { canCheckPurchaseLimits: "true" }])(
+    "não consulta quantidades sem autorização explícita da sessão %o",
+    async (access) => {
+      const { widgets, finish } = await start("ok", [18, 100], [], access)
+      expect(await finish()).toEqual([1])
+      expect(values(widgets)).toEqual(["≥ 1", "≥ 1"])
+    },
+  )
+  it("encontra os limites em conjunto, sem selecionar quantidades e sem confundir anúncios", async () => {
+    const { widgets, finish } = await start("ok", [18, 100, 100, 4, 14, 2, 2, 2])
+    const requests = await finish()
+    expect(widgets.stockToggle).toBeUndefined()
+    expect(widgets.stockQty).toBeUndefined()
+    expect(values(widgets)).toEqual(["≈ 18", "≥ 100", "≥ 100", "≈ 4", "≈ 14", "≈ 2", "≈ 2", "≈ 2"])
+    expect(requests).toEqual(expect.arrayContaining([2, 3, 4, 5, 14, 15, 18, 19, 100]))
+  })
+  it("protege a quantidade da conta e distingue dois anúncios da mesma loja com o mesmo preço", async () => {
+    const { widgets, finish } = await start(
+      "ok",
+      [4, 2, 100],
+      [{ itemId: "MLB1", sellerId: "99", price: 270, stock: "23" }],
+    )
+    await finish()
+    expect(values(widgets)).toEqual(["23", "≈ 2", "≥ 100"])
+  })
+  it.each(["429", "wrong-quantity", "wrong-product"] as const)(
+    "interrompe a consulta em %s sem inferir ausência",
+    async (scenario) => {
+      const { widgets, finish } = await start(scenario, [2, 100, 4])
+      expect(await finish()).toHaveLength(2)
+      expect(values(widgets)).toEqual(["≥ 1", "≥ 1", "≥ 1"])
+    },
+  )
+  it("fecha o painel durante a leitura, aborta a requisição e ignora a resposta atrasada", async () => {
+    const { widgets, readPage, finish } = await start("delayed", [2, 100, 4])
+    for (let i = 0; i < 100 && readPage.mock.calls.length < 2; i++)
+      await vi.advanceTimersByTimeAsync(100)
+    expect(readPage).toHaveBeenCalledTimes(2)
+    widgets.closeOffers.onclick?.()
+    const [input, init] = readPage.mock.calls[1]
+    expect((init?.signal ?? (input instanceof Request ? input.signal : undefined))?.aborted).toBe(
+      true,
+    )
+    const closed = values(widgets)
+    expect(await finish()).toHaveLength(2)
+    expect(widgets.offers.open).toBe(false)
+    expect(values(widgets)).toEqual(closed)
+  })
+
+  it.each(["partial", "incomplete"] as const)("ignora ausência em página %s", async (scenario) => {
+    const { widgets, finish } = await start(scenario, [1, 100])
+    await finish()
+    expect(values(widgets)).toEqual(["≥ 1", "≥ 100"])
+  })
+  it.each(["variant", "destination"] as const)(
+    "descarta os limites já observados ao mudar %s",
+    async (scenario) => {
+      const { widgets, finish } = await start(scenario, [4, 100])
+      expect(await finish()).toEqual([1, 2, 4])
+      expect(values(widgets)).toEqual(["≥ 1", "≥ 1"])
+    },
+  )
+  it("aceita atributos equivalentes em ordem diferente e não sobrepõe preço alterado", async () => {
+    const ok = await start("stable", [18, 100])
+    await ok.finish()
+    expect(values(ok.widgets)).toEqual(["≈ 18", "≥ 100"])
+    const changed = await start("price", [4, 100])
+    await changed.finish()
+    expect(values(changed.widgets)).toEqual(["≥ 1", "≥ 100"])
+  })
+  it("não transforma mínimo de dez em uma unidade se o vendedor sumir", async () => {
+    const { widgets, finish } = await start("minimum", [1, 100])
+    await finish()
+    expect(values(widgets)).toEqual(["≥ 10", "≥ 100"])
+  })
+  it("um resultado vazio requer mensagem explícita para a quantidade", async () => {
+    const ok = await start("empty", [4])
+    await ok.finish()
+    expect(values(ok.widgets)).toEqual(["≈ 4"])
+    const hidden = await start("hidden", [4])
+    await hidden.finish()
+    expect(values(hidden.widgets)).toEqual(["≥ 4"])
+  })
+  it.each(["429", "challenge"] as const)(
+    "ao receber %s interrompe e não tenta outra leitura ao reabrir",
+    async (scenario) => {
+      const { widgets, readPage, sendMessage, finish } = await start(scenario, [2, 100])
+      expect(await finish()).toHaveLength(2)
+      widgets.closeOffers.onclick?.()
+      sendMessage.mockResolvedValueOnce(catalog)
+      await widgets.seeOffers.onclick?.()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(readPage).toHaveBeenCalledTimes(2)
+    },
+  )
+  it("cobre todos os limites de 1 a 100 sem repetir uma consulta", async () => {
+    for (let quantity = 1; quantity <= 100; quantity++) {
+      const { finish, widgets } = await start("ok", [quantity, 100])
+      await finish()
+      expect(values(widgets)).toEqual([(quantity === 100 ? "≥ " : "≈ ") + quantity, "≥ 100"])
+    }
+  }, 30000)
 })

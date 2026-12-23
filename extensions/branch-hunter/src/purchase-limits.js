@@ -1,0 +1,370 @@
+// Owner pilot. Compare buyer-facing availability in one open dialog.
+// An observed ceiling is neither seller inventory nor a reservation.
+;(() => {
+  const origin = "https://www.mercadolivre.com.br"
+  const maxQuantity = 100
+  const maxChecks = 18
+  const spacing = 1250
+  const stock = globalThis.BranchOfferStock
+  let cooldown = 0
+  let blockedUntil = 0
+  const blocked = () => Date.now() < blockedUntil
+  function pauseOnDenial(res) {
+    const retry = res.headers.get("retry-after")
+    if (![401, 403, 429].includes(res.status) && !(retry && !res.ok)) return false
+    const until =
+      retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry || "")
+    blockedUntil = Math.max(blockedUntil, Date.now() + 300000, Number.isFinite(until) ? until : 0)
+    return true
+  }
+  function challenge(doc) {
+    if (
+      !doc.querySelector(
+        'form[action*="captcha" i], iframe[src*="captcha" i], input[name="captcha"], [data-testid="challenge"], form[action*="/login" i] input[type="password"]',
+      )
+    )
+      return false
+    blockedUntil = Date.now() + 300000
+    return true
+  }
+
+  function attributes(url) {
+    const params = url.searchParams
+    const values = params.getAll("attributes")
+    if (values.length > 1 || params.has("variation_id")) return null
+    return (values[0] || "")
+      .split(",")
+      .map((v) => v.trim())
+      .sort()
+      .join(",")
+  }
+
+  function snapshot(doc, page, product, cards) {
+    const quantity = stock.selection(doc, page)
+    if (
+      !quantity ||
+      quantity > maxQuantity ||
+      page.origin !== origin ||
+      !page.pathname.replace(/\/$/, "").endsWith("/p/" + product + "/s")
+    )
+      return null
+    if (doc.querySelector("[aria-busy=true].ui-pdp-s-table")) return null
+    const heads = [...doc.querySelectorAll("a[href]")].filter((a) =>
+      a.querySelector("h1.ui-pdp-title"),
+    )
+    if (heads.length > 1) return null
+    let variant = ""
+    if (heads.length) {
+      const url = new URL(heads[0].getAttribute("href"), origin)
+      if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith("/p/" + product))
+        return null
+      variant = attributes(url)
+      if (variant === null) return null
+    }
+    const destination =
+      doc
+        .querySelector("#nav-global-location-popover-link")
+        ?.textContent?.replace(/\s+/g, " ")
+        .trim() || ""
+    const count = doc.querySelectorAll(".ui-pdp-s-table__row").length
+    // An empty shell, login, truncated response or different UI isn't a negative.
+    const empty =
+      !count &&
+      [
+        ...doc.querySelectorAll(
+          ".ui-pdp-s-empty, .ui-pdp-s-no-results, .andes-message__text, [role='alert']",
+        ),
+      ].some(
+        (el) =>
+          !el.closest(
+            '[hidden],[aria-hidden="true"],[inert],[style*="display:none" i],[style*="display: none" i]',
+          ) &&
+          /(?:no hay|não (?:há|encontramos|temos|existem)).{0,60}(?:ofertas|vendedores|opções de compra|anúncios).{0,80}quantidade/iu.test(
+            el.textContent.replace(/\s+/g, " "),
+          ),
+      )
+    if (!cards.size && !empty) return null
+    // A missing row is never an upper bound if the result may be capped.
+    const limited =
+      count >= 10 ||
+      count !== cards.size ||
+      !!doc.querySelector(
+        ".andes-pagination, [rel='next'], [aria-label='Próxima página'], .ui-pdp-s-table__show-more, [data-testid='load-more']",
+      ) ||
+      [...doc.querySelectorAll("button, a")].some(
+        (el) =>
+          /^(?:ver|mostrar|carregar) mais (?:ofertas|anúncios|vendedores|opções de compra)$/iu.test(
+            el.textContent.trim(),
+          ) ||
+          (el.closest(".ui-pdp-s-table") &&
+            /^(?:ver|mostrar|carregar) mais$/iu.test(el.textContent.trim())),
+      )
+    return { quantity, variant, destination, empty, limited, cards, path: page.pathname }
+  }
+
+  // All offers benefit from the same page. Split a bounded interval, or
+  // expand the unbounded group. Finish tightly bracketed groups first.
+  function next(states, done) {
+    const groups = new Map()
+    for (const s of states.values()) {
+      if (s.conflict || s.low >= maxQuantity || s.high - s.low <= 1) continue
+      let q = Number.isFinite(s.high)
+        ? Math.floor((s.low + s.high) / 2)
+        : s.low >= 32
+          ? maxQuantity
+          : s.low * 2
+      if (done.has(q)) {
+        // This group had an inconclusive response. Never retry that page.
+        if (!Number.isFinite(s.high)) continue
+        q = s.low + 1
+        while (q < s.high && done.has(q)) q++
+        if (q >= s.high) continue
+      }
+      const priority = s.high - s.low <= 2 ? 40 : !Number.isFinite(s.high) ? 20 : 10
+      groups.set(q, (groups.get(q) || 0) + priority)
+    }
+    return [...groups].sort(([a, x], [b, y]) => y - x || a - b)[0]?.[0]
+  }
+
+  function pause(signal) {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve()
+      const timer = setTimeout(finish, spacing)
+      function finish() {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", finish)
+        resolve()
+      }
+      signal.addEventListener("abort", finish, { once: true })
+    })
+  }
+
+  function create({ base, product, rows, main, readPublic, valid, signal, update }) {
+    if (
+      !base ||
+      base.quantity !== 1 ||
+      location.origin !== origin ||
+      !/^MLB\d{1,18}$/.test(product) ||
+      document.hidden
+    )
+      return null
+    const here = new URL(location.href)
+    const path = here.pathname.replace(/\/$/, "")
+    const root = "/p/" + product
+    if (!path.endsWith(root) || attributes(here) === null) return null
+    if (attributes(here) && base.variant !== attributes(here)) return null
+    const states = new Map()
+    for (const row of rows) {
+      const card = base.cards.get(row.itemId)
+      const original = stock.describe(row, main)
+      if (
+        !card?.canBuy ||
+        row.ignoreMain ||
+        !row.store ||
+        !row.publicUnits ||
+        ["stockExact", "stockReported"].includes(original.style)
+      )
+        continue
+      const range =
+        original.style === "stockRange"
+          ? original.value.split("–").map((n) => Number(n.replaceAll(".", "")))
+          : null
+      const primary =
+        main?.id === row.itemId && (!main.store || main.store === row.store) ? main.value : null
+      const min = Math.max(row.publicUnits.low, primary?.low ?? 1, range?.[0] ?? 1)
+      const max = Math.min(
+        row.publicUnits.high ?? Infinity,
+        primary?.high ?? Infinity,
+        range?.[1] ?? Infinity,
+      )
+      if (min > max || min >= maxQuantity) continue
+      states.set(row.itemId, {
+        min,
+        max,
+        store: row.store,
+        price: row.price,
+        low: 1,
+        high: Infinity,
+        conflict: false,
+      })
+    }
+    if (!states.size) return null
+
+    function describe(row, original) {
+      const s = states.get(row.itemId)
+      if (
+        !s ||
+        s.conflict ||
+        row.ignoreMain ||
+        row.price !== s.price ||
+        row.store !== s.store ||
+        ["stockExact", "stockReported"].includes(original.style)
+      )
+        return original
+      const cutoff = s.low + 1 === s.high
+      if (cutoff)
+        return {
+          style: "stockChecked",
+          value: "≈ " + s.low,
+          hint:
+            "Oferta disponível com " +
+            s.low +
+            " e ausente com " +
+            s.high +
+            ". Limite de compra observado para este destino. O estoque físico pode ser diferente.",
+        }
+      if (s.low <= s.min) return original
+      const range =
+        original.style === "stockRange" &&
+        original.value.split("–").map((n) => Number(n.replaceAll(".", "")))
+      if (range && s.low <= range[1]) {
+        if (s.low <= range[0]) return original
+        if (s.low < range[1])
+          return {
+            ...original,
+            value: s.low + "–" + range[1].toLocaleString("pt-BR"),
+            hint: "Mínimo observado na compra dentro da faixa informada.",
+          }
+      }
+      return {
+        value: "≥ " + s.low,
+        style: "stockLower",
+        hint: "Oferta disponível com " + s.low + " unidades. O total pode ser maior.",
+      }
+    }
+    function apply(batch) {
+      const q = batch.quantity
+      let matched = 0
+      let comparable = !batch.limited
+      for (const card of batch.cards.values()) {
+        const former = base.cards.get(card.itemId)
+        if (!former) continue
+        if (
+          !card.canBuy ||
+          !card.publicUnits ||
+          card.ignoreMain ||
+          former.price !== card.price ||
+          former.store !== card.store
+        ) {
+          const s = states.get(card.itemId)
+          if (s) s.conflict = true
+          comparable = false
+        } else matched++
+      }
+      if (!matched && !batch.empty) return false
+      let changed = false
+      for (const [id, s] of states) {
+        if (s.conflict) continue
+        if (batch.cards.has(id)) {
+          if (q > s.low) {
+            s.low = q
+            changed = true
+          }
+        } else if (comparable && q < s.high) {
+          s.high = q
+          changed = true
+        }
+        if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
+      }
+      return changed
+    }
+
+    async function run() {
+      if (Date.now() < cooldown || blocked()) {
+        update(
+          blocked()
+            ? "Consulta pausada pelo Mercado Livre"
+            : "Nova conferência em " + Math.ceil((cooldown - Date.now()) / 1000) + " s",
+        )
+        return
+      }
+      const stop = new AbortController()
+      const abort = () => stop.abort()
+      const timeout = setTimeout(abort, 45000)
+      const inactive = () => {
+        if (document.hidden) abort()
+      }
+      const active = AbortSignal.any([stop.signal, signal])
+      const current = () =>
+        !active.aborted && !document.hidden && location.href === here.href && valid()
+      const completed = new Set([1])
+      let note = "Conferência parcial"
+      document.addEventListener?.("visibilitychange", inactive)
+      globalThis.addEventListener?.("pagehide", abort, { once: true })
+      try {
+        for (let i = 0; i < maxChecks && current(); i++) {
+          const quantity = next(states, completed)
+          if (!quantity) break
+          update("Conferindo estoque · " + quantity + " un.")
+          await pause(active)
+          if (!current()) break
+          const url = new URL(base.path === root + "/s" ? path + "/s" : base.path, origin)
+          if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith(root + "/s")) break
+          url.searchParams.set("quantity", String(quantity))
+          completed.add(quantity)
+          const res = await fetch(url.href, {
+            method: "GET",
+            mode: "same-origin",
+            cache: "no-store",
+            redirect: "error",
+            signal: AbortSignal.any([active, AbortSignal.timeout(5500)]),
+          })
+          if (pauseOnDenial(res)) {
+            note = "Consulta pausada pelo Mercado Livre"
+            break
+          }
+          if (!current()) break
+          if (
+            !res.ok ||
+            res.redirected ||
+            !res.headers.get("content-type")?.includes("text/html")
+          ) {
+            break
+          }
+          const target = new URL(res.url)
+          if (target.href !== url.href) break
+          const html = await res.text()
+          if (!current() || !html || html.length > 5000000) break
+          const template = document.createElement("template")
+          template.innerHTML = html
+          const doc = template.content
+          if (challenge(doc)) {
+            note = "Consulta pausada pelo Mercado Livre"
+            break
+          }
+          if (stock.selection(doc, target) !== quantity) {
+            note = "Quantidade não confirmada pelo ML"
+            break
+          }
+          const cards = readPublic(doc, product, target)
+          const batch = snapshot(doc, target, product, cards)
+          if (!batch) break
+          if (batch.variant !== base.variant || batch.destination !== base.destination) {
+            states.clear()
+            note = "Variação ou destino mudou"
+            break
+          }
+          if (!apply(batch)) break
+          if (
+            [...states.values()].every(
+              (s) => !s.conflict && (s.low === maxQuantity || s.low + 1 === s.high),
+            )
+          ) {
+            note = "Limites de compra conferidos"
+            break
+          }
+        }
+      } catch {
+        // A transport error or a changed page ends the run with only verified observations.
+      } finally {
+        clearTimeout(timeout)
+        document.removeEventListener?.("visibilitychange", inactive)
+        globalThis.removeEventListener?.("pagehide", abort)
+        if (completed.size > 1) cooldown = Math.max(cooldown, Date.now() + 30000)
+        if (!signal.aborted && valid()) update(note)
+      }
+    }
+    return { run, describe }
+  }
+  globalThis.BranchPurchaseLimits = { snapshot, create, blocked, pauseOnDenial, challenge }
+})()

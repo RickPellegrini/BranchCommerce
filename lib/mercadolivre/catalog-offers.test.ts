@@ -1,8 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest"
+const checkAccess = vi.hoisted(() => vi.fn(async () => false))
+vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: checkAccess }))
 const ml = vi.hoisted(() => ({ fetchMlApi: vi.fn(), getValidMlConnection: vi.fn() }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+  getConvexHttpClient: async () => ({
+    query: async () => ({ organization: { _id: "org" }, membership: { authUserId: "session" } }),
+  }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => ml)
 import { GET } from "@/app/api/ml/catalog-offers/route"
@@ -692,4 +696,23 @@ it("uses ME1 only when explicitly returned and leaves contradictory Flex status 
     { logistics: null, flexActive: null },
     { logistics: "self_service", flexActive: true },
   ])
+})
+
+it.each([true, false])(
+  "returns the verified stock pilot permission %s without exposing the account",
+  async (allowed) => {
+    checkAccess.mockResolvedValueOnce(allowed)
+    ml.fetchMlApi.mockResolvedValueOnce(meta).mockResolvedValueOnce(page([]))
+    const result = await query()
+    expect(result.status).toBe(200)
+    const { data } = await result.json()
+    expect(data.canCheckPurchaseLimits).toBe(allowed)
+    expect(checkAccess).toHaveBeenCalledWith("user", { authUserId: "session" })
+    expect(JSON.stringify(data)).not.toContain("@branchcommercehub.com")
+  },
+)
+it("forbids enabling the stock pilot via URL or from another organization", async () => {
+  expect((await query("product_id=MLB100&canCheckPurchaseLimits=true")).status).toBe(400)
+  expect((await query("product_id=MLB100", "other")).status).toBe(403)
+  expect(checkAccess).not.toHaveBeenCalled()
 })

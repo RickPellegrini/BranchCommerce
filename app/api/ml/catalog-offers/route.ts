@@ -1,3 +1,4 @@
+import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
 import { createHash } from "node:crypto"
 import { z } from "zod"
@@ -215,6 +216,10 @@ export async function GET(request: Request) {
       return jsonError("Empresa não selecionada.", 403)
     stage = "connection"
     const { accessToken, mlUserId } = await getValidMlConnection(me, current.organization._id)
+    const allowChecks =
+      !offset && product_id && !variation_id
+        ? canCheckPurchaseLimits(me, current.membership)
+        : false
     const end = AbortSignal.any([request.signal, AbortSignal.timeout(14000)])
     const get = (path: string, ms = 5500) =>
       fetchMlApi<unknown>(path, accessToken, AbortSignal.any([end, AbortSignal.timeout(ms)]))
@@ -518,6 +523,7 @@ export async function GET(request: Request) {
     })
     return jsonOk({
       organizationId,
+      canCheckPurchaseLimits: !stop && (await allowChecks),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))
         .digest("hex"),

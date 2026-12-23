@@ -4,9 +4,11 @@
     '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 6"/></svg>'
   const button = `<button type="button" id="seeOffers" aria-haspopup="dialog" hidden>${people}Ver concorrentes<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
   const stockTools = globalThis.BranchOfferStock
+  const limits = globalThis.BranchPurchaseLimits
   const dialog = `<style>
  #offers .stockData{min-width:78px;font-weight:650;white-space:nowrap}
  #offers .stockExact,#offers .stockReported{color:#09654b}
+ #offers .stockChecked{color:#086a50;font-weight:700}
  #offers .stockLower,#offers .stockRange{color:#245f98}
  #offers .stockMuted{color:var(--muted);font-weight:450}
  #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
@@ -102,7 +104,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada, ≥ mínimo disponível para compra, — sem confirmação. Um intervalo mostra a faixa informada. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada ou limite de compra observado, ≥ mínimo, — sem confirmação. Passe o mouse sobre o número para conferir a origem. O estoque físico pode ser diferente. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -283,6 +285,7 @@
         payment,
         sales,
         ignoreMain,
+        canBuy: !ignoreMain && !!stockTools.buyable(card, doc === document, selected),
         publicUnits: ignoreMain
           ? null
           : stockTools.fromCard(card, doc === document, matched, selected),
@@ -303,25 +306,40 @@
     for (const id of conflicts) found.delete(id)
     return found
   }
-  async function publicPage(product, signal) {
+  async function publicPage(product, signal, observe) {
     const empty = new Map()
     if (location.origin !== origin || !/^MLB\d+$/.test(product)) return empty
     const suffix = "/p/" + product + "/s"
     try {
       if (location.pathname.replace(/\/$/, "").endsWith(suffix))
         return readPublic(document, product, new URL(location.href))
+      if (limits?.blocked()) return empty
       const res = await fetch(origin + suffix, {
         mode: "same-origin",
         cache: "no-store",
         signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
       })
-      if (!res.ok || !res.headers.get("content-type")?.includes("text/html")) return empty
+      if (
+        limits?.pauseOnDenial(res) ||
+        !res.ok ||
+        !res.headers.get("content-type")?.includes("text/html")
+      )
+        return empty
       const target = new URL(res.url)
       if (target.origin !== origin || !target.pathname.replace(/\/$/, "").endsWith(suffix))
         return empty
       const template = document.createElement("template")
       template.innerHTML = await res.text()
-      return readPublic(template.content, product, target)
+      if (limits?.challenge(template.content)) return empty
+      const cards = readPublic(template.content, product, target)
+      if (limits && observe) {
+        try {
+          observe(limits.snapshot(template.content, target, product, cards))
+        } catch {
+          observe(null)
+        }
+      }
+      return cards
     } catch {
       return empty
     }
@@ -546,8 +564,35 @@
         }
         return true
       }
+      let base = null,
+        comparison = null,
+        stockNote = ""
+      const stockCells = new Map()
+      function quantityFor(row) {
+        const original = stockTools.describe(row, mainUnits)
+        return comparison?.describe(row, original) ?? original
+      }
+      function updateStock(note) {
+        if (!valid()) return
+        stockNote = note
+        $("offerTime").textContent = "Consulta das " + clock(Date.now()) + " · " + stockNote
+        for (const { row, el } of stockCells.values()) {
+          const q = quantityFor(row)
+          if (
+            el.title === (q.hint || "Sem confirmação para esta oferta") &&
+            el.className === "number stockData " + q.style &&
+            el.firstChild?.nodeValue === (q.value ?? "—")
+          )
+            continue
+          el.textContent = q.value ?? "—"
+          el.className = "number stockData " + q.style
+          el.title = q.hint || "Sem confirmação para esta oferta"
+          add(el, "span", "Estoque", "mobileName")
+        }
+      }
       let mainUnits = !variation_id && product ? stockTools.primary(product, item_id) : null
       function clear() {
+        stockCells.clear()
         body.replaceChildren()
         $("offerTable").hidden =
           $("offerFilters").hidden =
@@ -615,6 +660,7 @@
           colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
         for (const [key, shown] of Object.entries(fields)) $(key).hidden = !shown
+        stockCells.clear()
         body.replaceChildren()
         for (const row of list) {
           const tr = add(body, "tr", "", row.winner ? "winner" : "")
@@ -628,7 +674,7 @@
               row.payment,
               /sem juros/i.test(row.payment) ? "detail interest" : "detail",
             )
-          const quantity = stockTools.describe(row, mainUnits)
+          const quantity = quantityFor(row)
           const stockCell = cell(
             tr,
             fields.colStock,
@@ -636,6 +682,7 @@
             "Estoque",
             "number stockData " + quantity.style,
           )
+          stockCells.set(row.itemId, { row, el: stockCell })
           if (quantity.hint) stockCell.title = quantity.hint
           cell(tr, fields.colDelivery, row.delivery, "Entrega")
           const mode = labelFor(modes, row.logistics)
@@ -697,7 +744,9 @@
         // The page already has a deadline and shares this dialog's abort signal.
         let responseReady = false
         const readVisible = async (id) => {
-          const cards = await publicPage(id, signal)
+          const cards = await publicPage(id, signal, (data) => {
+            base = data
+          })
           if (signal.aborted || !valid() || !cards.size) return
           if (variation_id)
             for (const card of cards.values()) {
@@ -789,8 +838,30 @@
         busy = false
         more.disabled = false
         more.textContent = "Carregar mais"
-        $("offerTime").textContent = "Consultado às " + clock(Date.now()) + " · Atualiza ao abrir"
+        $("offerTime").textContent =
+          "Consultado às " + clock(Date.now()) + " · " + (stockNote || "Atualiza ao abrir")
         paint()
+        if (
+          limits &&
+          result.canCheckPurchaseLimits === true &&
+          first &&
+          base &&
+          !variation_id &&
+          product_id === product &&
+          !candidate_ids
+        ) {
+          comparison = limits.create({
+            base,
+            product,
+            rows: combine(rows, visible, winner),
+            main: mainUnits,
+            readPublic,
+            valid,
+            signal,
+            update: updateStock,
+          })
+          if (comparison) void comparison.run()
+        }
         if (!result.historyTicket || !(rows.size || visible.size)) return
         ticket = result.historyTicket
         const entries = first ? combine(rows, visible, winner) : result.offers

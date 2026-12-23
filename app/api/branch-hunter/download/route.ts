@@ -1,3 +1,4 @@
+import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { promises as fs } from "fs"
 import path from "path"
 
@@ -33,14 +34,33 @@ async function collectFiles(
 
 export async function GET(request: Request) {
   try {
-    await requireAuthenticatedAppUserId()
+    const userId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
-    if (!(await client.query(api.organizations.getCurrent, {})))
+    const current = await client.query(api.organizations.getCurrent, {})
+    if (!current)
       return NextResponse.json({ ok: false, error: "Empresa nao selecionada." }, { status: 403 })
 
     const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
     const zipFiles: Record<string, Uint8Array> = {}
     await collectFiles(extensionRoot, extensionRoot, zipFiles)
+    if (!(await canCheckPurchaseLimits(userId, current.membership))) {
+      // The shared calculator is still usable without the private pilot.
+      const pilot = "src/purchase-limits.js"
+      delete zipFiles["branch-hunter/" + pilot]
+      zipFiles["branch-hunter/manifest.json"] = new TextEncoder().encode(
+        JSON.stringify(
+          {
+            ...extensionManifest,
+            content_scripts: extensionManifest.content_scripts.map((group) => ({
+              ...group,
+              js: group.js.filter((file) => file !== pilot),
+            })),
+          },
+          null,
+          2,
+        ),
+      )
+    }
     bindExtensionOrigin(
       zipFiles,
       extensionOrigin(
