@@ -40,8 +40,6 @@
         target:
           '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
         box: '<path d="m12 3 9 5-9 5-9-5 9-5zM3 8v9l9 5 9-5V8m-9 5v9"/>',
-        receipt: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8"/>',
-        wallet: '<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5l14-3v3m0 7h4"/>',
       }
       return `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
     }
@@ -54,130 +52,140 @@
       </label>`
     const hint = (label, description) =>
       `<details class="hint"><summary aria-label="Ajuda: ${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.5 1-1.5 1.5-1.5 3m0 2v1"/></svg></summary><span class="hint-text">${description}</span></details>`
-    const modeCard = (id, title, description, help, checked = false) =>
-      `<div class="mode-card"><div class="mode-copy"><div class="mode-heading">${title}${hint(title, help)}</div><small>${description}</small></div>
-      <label class="switch"><input type="radio" name="freight" id="${id}" aria-label="${title}" ${checked ? "checked" : ""}><span></span></label></div>`
+    const modeCard = (id, title, label, checked = false) =>
+      `<label class="mode-card"><input type="radio" name="freight" id="${id}" aria-label="${label}" ${checked ? "checked" : ""}><span>${title}</span></label>`
     const types = { gold_special: "Clássico", gold_pro: "Premium" }
     shadow.innerHTML = `<style>
-      :host {display:block; width:100%; max-width:490px; min-width:0; margin:16px 0;
+      :host {
+        --ink:#162d29;--muted:#566b65;--stroke:#dce5e1;--light:#f2f6f4;--primary:#10694f;--tint:#eaf8f0;
+        display:block;width:100%;max-width:490px;min-width:0;margin:14px 0;
         font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
-        color:#1e332d;text-align:left;letter-spacing:normal;font-variant-numeric:tabular-nums;container-type:inline-size}
+        color:var(--ink);text-align:left;letter-spacing:normal;font-variant-numeric:tabular-nums;
+        container-type:inline-size;color-scheme:light
+      }
       * {box-sizing:border-box}
-      [hidden],#message:empty {display:none!important}
-      article {background:#fff;border:1px solid #dce4df;border-radius:14px; padding:15px;display:grid;
-        gap:13px;grid-template-columns:minmax(0,1fr);box-shadow:0 3px 12px #163b290b}
-      header,.row,.line,.input,.plan-title,.fees,.brand {display:flex;align-items:center;justify-content:space-between;gap:6px}
-      .ico {width:16px;height:16px;flex:none;vertical-align:middle}
-      header {justify-content:flex-start!important;gap:8px!important}
-      header>.ico {width:21px;height:21px;color:#16775b;background:#dcf3e7;box-sizing:content-box;padding:5px;border-radius:8px}
-      header .brand {margin-left:auto}
-      .caption .ico {color:#8b5e12;margin-right:4px}
-      .freight-title {display:flex;align-items:center;gap:6px;color:#176b79;font-weight:650}
-      .freight-title .ico {background:#dff3f6;padding:4px;box-sizing:content-box;border-radius:6px}
-      .plans button:last-child {border-color:#d7c9ea}
-      .plans button:last-child[aria-pressed=true] {background:#f2ebfc;color:#66409a;border-color:#8055b5;box-shadow:inset 0 0 0 .5px #8055b5}
-      .plans button:last-child[aria-pressed=true] .plan-title:after {background:#8055b5;border-color:#8055b5}
-      header {font-size:17px;letter-spacing:-.45px;font-weight:700}
-      .brand {font-size:11px;letter-spacing:-.15px;color:#345548;font-weight:600;white-space:nowrap}
-      .brand b {display:grid;place-items:center;background:#acf084;color:#154532;width:19px;height:19px;border-radius:6px;font-size:14px;line-height:1;letter-spacing:-.6px}
+      [hidden],#inlineError:empty,#freightSource:empty,.amount small:empty,.fees small:empty {display:none!important}
+      article {
+        display:grid;grid-template-columns:minmax(0,1fr);gap:12px;
+        background:#fff;border:1px solid var(--stroke);border-radius:15px;
+        box-shadow:0 4px 18px #163b290b,0 1px 3px #163b2905;padding:15px
+      }
+      header,.brand,.input,.line,.line-label,.amount,.caption,.plan-title,.fees,.metric-label {
+        display:flex;align-items:center;gap:6px;min-width:0
+      }
+      header,.line,.plan-title,.fees {justify-content:space-between}
+      header {font-size:16px;font-weight:700;letter-spacing:-.4px;gap:8px}
+      header>.ico {color:var(--primary);background:#e1f6e9;width:28px;height:28px;padding:5px;border-radius:8px}
+      .ico {width:15px;height:15px;flex:none}
+      .brand {margin-left:auto;gap:4px;font-size:11px;letter-spacing:-.2px;color:#3e574d;font-weight:600;white-space:nowrap}
+      .brand b {display:grid;place-items:center;background:#b3ee89;color:#163923;width:17px;height:17px;border-radius:5px;font-size:13px;letter-spacing:-.5px}
+      .brand small {font-size:10px;font-weight:500;color:var(--muted)}
       label,.caption {font-size:12px;font-weight:600;color:#30453c;min-width:0}
-      .field {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
-      .pair,.plans {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:9px}
-      .plans {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:5px}
+      .caption {position:relative;min-height:19px}
+      .caption>.ico {color:#9e6719}
+      .caption.freight>.ico,.freight-line .ico {color:#0c7c8c}
+      .field {display:grid;gap:4px;grid-template-columns:minmax(0,1fr)}
+      .pair,.plans,.modes,.stats {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+      .pair {grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);row-gap:9px}
+      .pair>.field:first-child {grid-column:1/-1}
       input,button {margin:0;color:inherit;font:inherit;min-width:0}
-      .input {border:1px solid #cad7cf;border-radius:8px;min-width:0;padding:0 10px;height:39px;background:#fff;gap:7px}
-      .unit {white-space:nowrap;word-break:normal;overflow-wrap:normal;flex:0 0 auto;font-size:13px;color:#52685e;font-weight:500;line-height:1}
+      .input {border:1px solid #cfdad5;border-radius:8px;padding:0 10px;height:37px;background:white;gap:7px}
+      .unit {white-space:nowrap;word-break:normal;overflow-wrap:normal;flex:none;font-size:12px;color:#63766e;font-weight:500}
       .percent .unit {order:1}
-      .input input {flex:1 1 0;width:0;line-height:1.3;font-size:15px;font-weight:600;color:#162e25;outline:0;border:0;background:transparent;padding:0}
-      .input input::placeholder {color:#87978f;font-weight:400}
-      .input:focus-within,button:focus-visible,input[type=radio]:focus-visible {outline:2px solid #248467;outline-offset:2px}
-      button,.row {cursor:pointer}
-      .plans button {border:1px solid #d2dcd6;background:#fff;border-radius:9px;padding:8px 10px;display:grid;gap:4px;text-align:left}
-      .plans button:hover {border-color:#40916d}
-      .plans [aria-pressed=true] {color:#0a6045;border-color:#137854;background:#edf9f1;box-shadow:inset 0 0 0 0.5px #137854}
-      .plan-title {font-weight:600;font-size:12px}
-      .plan-title:after {content:"";width:11px;height:11px;flex:none;border:1px solid #b1c3b9;background:white;border-radius:50%}
-      [aria-pressed=true] .plan-title:after {border-color:#147653;background:#147653;box-shadow:inset 0 0 0 2px #fff}
-      .fees {gap:3px 6px;flex-wrap:wrap;line-height:1.3}
-      .fees b {font-size:14px;white-space:nowrap;letter-spacing:-.25px}
-      small {font-weight:500;font-size:11px;color:#52685e}
-      .fees small:empty {display:none}
-      .modes {display:flex;flex-wrap:wrap;gap:2px 16px;justify-content:space-between}
-      .row {min-height:32px;justify-content:flex-start;font-weight:500}
-      .row:has(:checked) {color:#0a6045;font-weight:600}
-      .modes {display:grid;background:transparent;padding:0;gap:8px}
-      .mode-card {position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;
-        padding:10px;border:1px solid #dce4df;border-radius:10px;background:#fff}
-      .mode-card:has(input:checked) {border-color:#b9d9ca;background:#f4faf6}
-      .mode-copy {min-width:0}
-      .mode-heading {display:flex;align-items:center;gap:3px;font-weight:650;color:#253e32}
-      .mode-copy small {display:block;font-weight:400;line-height:1.35}
-      .switch {position:relative;display:block;width:38px;height:22px;flex:none;cursor:pointer}
-      .switch input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0}
-      .switch span {display:block;width:100%;height:100%;background:#c5d0c9;border-radius:20px;pointer-events:none}
-      .switch span:after {content:"";display:block;width:16px;height:16px;margin:3px;background:white;border-radius:50%;transition:transform .15s}
-      .switch input:checked + span {background:#21805d}
-      .switch input:checked + span:after {transform:translateX(16px)}
-      .switch input:focus-visible + span {outline:2px solid #21805d;outline-offset:2px}
-      .hint {position:relative;display:inline-block;font-size:12px;font-weight:400}
-      .hint summary {list-style:none;display:grid;place-items:center;width:22px;height:22px;color:#687970;cursor:pointer}
+      .input input {flex:1 1 0;width:0;line-height:1.3;font-size:15px;font-weight:600;color:var(--ink);outline:none;border:0;background:none;padding:0}
+      .pair>.field:first-child input {font-size:17px;font-weight:650}
+      .input input::placeholder {color:#778980;font-weight:400}
+      .input:focus-within,.plans button:focus-visible,.mode-card:has(:focus-visible),.hint summary:focus-visible {outline:2px solid #27856c;outline-offset:2px}
+      .plans,.modes {margin-top:5px}
+      .plans button {--accent:#147553;--selected:#edfaf2;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;text-align:left;border:1px solid var(--stroke);border-radius:10px;padding:8px 9px;cursor:pointer;background:#fff}
+      .plans button:last-child {--accent:#7251a9;--selected:#f5f0fc}
+      .plans button:hover {border-color:var(--accent)}
+      .plans button[aria-pressed=true] {color:var(--accent);background:var(--selected);border-color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent)}
+      .plan-title {font-size:12px;font-weight:650}
+      .plan-title:after {content:"";width:13px;height:13px;flex:none;box-sizing:border-box;border:1px solid #b6c5bf;border-radius:50%;background:white}
+      [aria-pressed=true] .plan-title:after {border:4px solid var(--accent)}
+      .fees {gap:3px 5px;flex-wrap:wrap}
+      .fees b {font-size:14px;font-weight:650;white-space:nowrap;letter-spacing:-.2px}
+      .fees small,.amount small {font-size:11px;font-weight:500;color:var(--muted);white-space:nowrap}
+      .badge {margin-left:auto;font-size:10.5px;font-weight:600;line-height:18px;padding:0 7px;border-radius:6px;color:#13684d;background:var(--tint)}
+      .modes {grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);gap:4px;padding:3px;border-radius:10px;background:#eef3f1}
+      .mode-card {display:flex;align-items:center;justify-content:center;position:relative;min-height:33px;gap:5px;cursor:pointer;border:1px solid transparent;border-radius:8px;font-size:12px;color:var(--muted);font-weight:550;padding:4px}
+      .mode-card input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+      .mode-card:has(:checked) {background:white;border-color:#d8e6de;color:var(--primary);box-shadow:0 1px 3px #173d2b12;font-weight:650}
+      .mode-card:has(:checked):before {content:"";width:8px;height:4px;border-left:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg) translateY(-1px)}
+      #manual {margin-top:8px}
+      #inlineError {font-size:11px;line-height:1.4;color:#864604;margin-bottom:6px;overflow-wrap:anywhere}
+      .hint {display:inline-block;font-size:12px;font-weight:400;color:#6e8179;flex:none}
+      .hint summary {list-style:none;display:grid;place-items:center;width:19px;height:20px;cursor:pointer;border-radius:5px}
       .hint summary::-webkit-details-marker {display:none}
-      .hint summary:focus-visible {outline:2px solid #21805d;border-radius:50%}
-      .hint svg {width:15px;height:15px}
-      .hint-text {position:absolute;top:100%;left:0;z-index:5;width:190px;padding:9px 11px;border-radius:8px;background:#20372d;color:white;box-shadow:0 4px 12px #10271c26}
-      @media (prefers-reduced-motion:reduce) {.switch span:after {transition:none}}
-      #manual {margin-top:7px}
-      .summary {display:grid;gap:0}
-      .line {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;
-        border-bottom:1px solid #e4e9e6;font-size:12px;color:#52665d}
-      .line:last-child {border-bottom:0}
-      .line-label,.amount {display:flex;align-items:center;gap:4px;min-width:0}
-      .line-label {flex-wrap:wrap}
-      .line-label > .ico {width:14px;height:14px;margin:0;color:#537466}
-      .line .hint summary {width:17px;height:20px}
-      .line .hint svg {width:13px;height:13px}
-      .line b {color:#20372d;font-weight:650;white-space:nowrap}
-      .amount {flex:none}
-      .amount small {font-size:10px;font-weight:400}
-      .badge {padding:2px 5px;border-radius:5px;background:#e4f5eb;color:#17694d;font-size:10px;font-weight:600;white-space:nowrap}
-      .result-line,.result-line b,.result-line .line-label > .ico {color:#265fc2}
-      .mode-card {padding:6px 9px;min-height:40px}
-      .modes {gap:5px}
-      .mode-copy small {font-size:10px}
-      .modes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:5px}
-      .mode-card {min-width:0;min-height:34px;padding:5px 7px;gap:4px}
-      .mode-heading {font-size:11px;gap:1px}
-      .mode-copy small {display:none}
-      .mode-heading .hint summary {width:16px;height:18px}
-      .mode-heading .hint svg {width:12px;height:12px}
-      .switch {width:15px;height:15px}
-      .switch input {opacity:1;appearance:auto;accent-color:#21805d}
-      .switch span {display:none}
-      .summary {border-top:1px solid #e4e9e6}
-      .cost-line .line-label > .ico {color:#8055a3}
-      .freight-line .line-label > .ico {color:#167788}
-      .fee-line .line-label > .ico {color:#a66a16}
-      .tax-line .line-label > .ico {color:#a65360}
-      .metric-line .line-label > .ico {color:#426fba}
-      .profit-line .line-label > .ico {color:#168057}
-      .profit-line {border-top:1px solid #bdd9c9;margin-top:3px;color:#126348;font-weight:650}
-      .profit-line b {color:#126348;font-size:16px}
-      .profit-line.loss,.profit-line.loss b {color:#a02822}
-      #freightSource {font-size:11px;line-height:1.35;color:#116257;margin:-2px 0 7px;overflow-wrap:anywhere}
-      #freightSource.warning {color:#8a4b07}
-      #freightSource:empty {display:none}
-      #diagnostic {font-size:11px;color:#546962} #diagnostic summary{cursor:pointer}
-      .summary-note {font-size:11px;color:#52665d;line-height:1.4}
-      .summary-note:empty {display:none}
-      #message {font-size:12px;color:#52665d;line-height:1.45;overflow-wrap:anywhere}
-      #retry {font-size:12px;font-weight:600;background:transparent;padding:0;border:0;color:#116346;text-decoration:underline;text-underline-offset:2px}
-      @container (max-width: 292px) {article{padding:12px;gap:11px}.plans button{padding:8px}.fees small{width:100%}.input{padding:0 7px;gap:4px}}
-      @container (max-width: 230px) {.brand{display:none}.pair{grid-template-columns:minmax(0,1fr)}.plan-title:after{display:none}.fees b{font-size:12px}.plans button{padding:6px}.payout small{display:none}}
+      .hint summary:hover,.hint[open] summary {background:var(--light);color:var(--primary)}
+      .hint svg {width:14px;height:14px}
+      .hint-text {position:absolute;left:0;top:100%;z-index:5;max-width:100%;width:245px;text-align:left;
+        padding:9px 11px;border-radius:8px;background:#18372e;color:white;box-shadow:0 4px 12px #10271c26;line-height:1.45}
+      .summary {display:grid;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--stroke);padding-top:3px}
+      .line,.stats {position:relative}
+      .line {gap:8px;min-height:33px}
+      .line+.line,.fee-line {border-top:1px solid #edf2ef}
+      .line-label,.metric-label {font-size:12.5px;color:#435951;gap:5px}
+      .line-label .hint,.metric-label .hint {margin-left:-3px}
+      .amount {flex-wrap:wrap;justify-content:flex-end;gap:2px 5px}
+      .line b {font-weight:650;white-space:nowrap;letter-spacing:-.1px}
+      .line,.profit-line {flex-wrap:wrap;row-gap:1px}
+      .line>.amount,.line>b {margin-left:auto}
+      .fees b,.line b {max-width:100%;overflow-wrap:anywhere;white-space:normal}
+      .profit-line b {line-height:1.35}
+      .fee-line .ico {color:#ac701b}
+      .tax-line .ico {color:#b05469}
+      .cost-line .ico {color:#8055a3}
+      #freightSource {font-size:11px;line-height:1.4;color:var(--primary);margin:-2px 0 5px 20px;overflow-wrap:anywhere}
+      #freightSource.warning {color:#92570e}
+      .results {--result:#117355;border-top:1px solid #cfded6;margin-top:1px;padding-top:5px}
+      .results.loss {--result:#b33836}
+      .profit-line .line-label {color:var(--result);font-weight:650;font-size:13px}
+      .profit-line b {font-size:19px;font-weight:700;letter-spacing:-.45px;color:var(--result)}
+      .stats {margin-top:7px;gap:0}
+      .stat {display:grid;gap:1px;min-width:0}
+      .stat+.stat {border-left:1px solid var(--stroke);padding-left:16px}
+      .metric-label {font-size:12px}
+      .metric-label .ico {color:#386fb3}
+      .stat:last-child .ico {color:#7852aa}
+      .stat b {font-size:16px;font-weight:650;overflow-wrap:anywhere}
+      .loss .stat b {color:var(--result)}
+      .summary .hint-text,.stats .hint-text {top:auto;bottom:100%}
+      .stat:last-child .hint-text {right:0;left:auto}
+      @container (max-width:310px) {
+        article{padding:12px;gap:10px}
+        .plans button{padding:7px}
+        .input{padding:0 8px}
+        .fees b{font-size:13px}
+        .brand small{font-size:9px}
+        .mode-card{font-size:11.5px}
+      }
+      @container (max-width:275px) {
+        .brand small{display:none}
+        .fees small{width:100%}
+        .line{flex-wrap:wrap;gap:1px 5px;padding:4px 0}
+        .line>.amount,.line>b{margin-left:auto}
+        .mode-card{font-size:11px}
+        .mode-card:has(:checked):before{display:none}
+        .pair {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+      }
+      @container (max-width:230px) {
+        .brand{display:none}
+        .pair,.plans,.modes,.stats{grid-template-columns:minmax(0,1fr)}
+        .fees small{width:auto}
+        .stat+.stat{border:0;padding:6px 0 0}
+      }
     </style>
     <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
-      <header>${icon("calculator")}Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter ${chrome.runtime.getManifest().version}</span></header>
-      ${field("price", "Preço de venda")}
-      <div><span class="caption">${icon("tag")}Tipo de anúncio</span>
+      <header>${icon("calculator")}Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter <small>${chrome.runtime.getManifest().version}</small></span></header>
+      <div class="pair">
+        ${field("price", "Preço de venda")}
+        ${field("cost", "Custo do produto")}
+        ${field("tax", "Imposto", "%", "0")}
+      </div>
+      <div>
+        <div class="caption">${icon("tag")}Tipo de anúncio ${hint("Tipo de anúncio", "Escolha Clássico ou Premium para comparar os custos. O símbolo ≈ indica uma estimativa.")}</div>
         <div class="plans" role="group" aria-label="Tipo de anúncio">
         ${Object.entries(types)
           .map(
@@ -190,34 +198,34 @@
           .join("")}
         </div>
       </div>
-      <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
+      <div id="manualFee" hidden>
+        <div id="inlineError" role="status"></div>
+        ${field("manualFeeValue", "Tarifa manual do anúncio")}
+      </div>
       <div>
-        <div class="freight-title">${icon("truck")}Frete</div>
+        <div class="caption freight">${icon("truck")}Frete ${hint("Frete", "Em Frete grátis, estimamos quanto você paga pelo envio. Em Personalizado, usamos apenas o custo que você informar.")}<span id="freeBadge" class="badge" hidden>Grátis para o comprador</span></div>
         <div class="modes" role="radiogroup" aria-label="Frete">
-          ${modeCard("free", "Frete grátis", "Grátis para o comprador.", "O vendedor pode pagar parte ou todo o envio. O valor exibido considera o custo do vendedor quando disponível.", true)}
-          ${modeCard("custom", "Frete personalizado", "Informe o custo do envio.", "Substitui o custo estimado do vendedor pelo valor que você informar. Escolher esta opção não altera o frete anunciado.")}
+          ${modeCard("free", "Frete grátis", "Frete grátis", true)}
+          ${modeCard("custom", "Personalizado", "Frete personalizado")}
         </div>
-        <div id="manual" hidden>${field("shipping", "Custo do frete ao vendedor")}</div>
+        <div id="manual" hidden>${field("shipping", "Seu custo de envio")}</div>
       </div>
-      <div id="manualFee" hidden>${field("manualFeeValue", "Tarifa manual do anúncio")}</div>
-      <div class="summary" aria-label="Resumo da venda">
-        <div class="line freight-line"><span class="line-label">${icon("truck")}<span id="freightLabel">Frete estimado</span> ${hint("Frete estimado", "Estimativa antes da venda. Sem cotação, usamos medidas, amostras ou um peso suposto. No frete personalizado vale o custo informado.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
-        <div id="freightSource" aria-live="polite"></div>
-        <div class="line fee-line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
-        <div class="line tax-line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
-        <div class="line cost-line"><span class="line-label">${icon("box")}Custo do produto ${hint("Custo do produto", "Valor de aquisição por unidade.")}</span><b id="productCost">—</b></div>
-        <div class="line profit-line" id="profitRow"><span class="line-label">${icon("chart")}Lucro estimado ${hint("Lucro", "Valor líquido menos o custo do produto.")}</span><b id="profit">—</b></div>
-        <div class="line metric-line"><span class="line-label">${icon("percent")}Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
-        <div class="line metric-line"><span class="line-label">${icon("target")}ROI ${hint("ROI", "Lucro dividido pelo custo do produto.")}</span><b id="roi">—</b></div>
+      <div class="summary" aria-label="Custos da venda">
+        <div class="freight-block">
+          <div class="line freight-line"><span class="line-label">${icon("truck")}<span id="freightLabel">Frete estimado</span>${hint("Frete estimado", "O custo do vendedor pode variar até o envio. Se faltar uma cotação, a simulação usa medidas, amostras ou peso suposto.")}</span><span class="amount"><b id="freight">—</b></span></div>
+          <div id="freightSource" aria-live="polite"></div>
+        </div>
+        <div class="line fee-line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do plano selecionado. A parcela fixa, quando houver, já está incluída. O símbolo ≈ indica uma estimativa.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
+        <div class="line tax-line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
+        <div class="line cost-line"><span class="line-label">${icon("box")}Custo do produto ${hint("Custo do produto", "Quanto você paga por unidade. Sem esse custo, o lucro é parcial.")}</span><b id="productCost">—</b></div>
+        <div class="results" id="profitRow" aria-live="polite" aria-atomic="true">
+          <div class="line profit-line"><span class="line-label">${icon("chart")}<span id="profitLabel">Lucro estimado</span>${hint("Lucro", "Preço de venda menos taxa, imposto, frete e custo do produto. Quando falta um custo, o resultado é parcial.")}</span><b id="profit">—</b></div>
+          <div class="stats">
+            <div class="stat"><span class="metric-label">${icon("percent")}Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
+            <div class="stat"><span class="metric-label">${icon("target")}ROI ${hint("ROI", "Lucro dividido pelo custo do produto. Requer custo acima de zero.")}</span><b id="roi">—</b></div>
+          </div>
+        </div>
       </div>
-      <div id="assumptions" class="summary-note"></div>
-      <div id="message" role="status"></div>
-      <button id="retry" hidden type="button">Tentar novamente</button>
-      <details id="diagnostic" hidden>
-        <summary>Diagnóstico do frete</summary>
-        <pre id="diagnosticText" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px"></pre>
-        <button id="copyDiagnostic" type="button">Copiar diagnóstico</button>
-      </details>
     </article>`
     shadow.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
@@ -227,6 +235,10 @@
           hint.querySelector("summary")?.focus()
         }
       }
+    })
+    shadow.addEventListener("focusout", (event) => {
+      const hint = event.target.closest?.(".hint[open]")
+      if (hint && !hint.contains(event.relatedTarget)) hint.open = false
     })
     shadow.addEventListener("click", (event) => {
       shadow.querySelectorAll(".hint[open]").forEach((hint) => {
@@ -244,7 +256,23 @@
       revision = 0,
       busy = true,
       item
+    // Reconnect when returning from the Branch tab. Never schedule a retry loop
+    // or reset a custom amount the seller has already entered.
+    let lastFocusAttempt = 0
+    const resume = () => {
+      if (
+        !alive() ||
+        busy ||
+        Number.isFinite(quotes[plan]?.fee) ||
+        Number.isFinite(value("manualFeeValue")) ||
+        Date.now() - lastFocusAttempt < 5000
+      )
+        return
+      lastFocusAttempt = Date.now()
+      void loadItem()
+    }
     dispose = () => {
+      globalThis.removeEventListener?.("focus", resume)
       clearTimeout(timer)
       checkOffer = () => {}
       revision++
@@ -346,14 +374,19 @@
           ? Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
           : NaN
       $("manual").hidden = !custom
-      $("manualFee").hidden = Number.isFinite(q?.fee)
+      const waiting = busy && !q && !errors[plan]
+      $("manualFee").hidden = waiting || !(price > 0) || Number.isFinite(q?.fee)
+      $("inlineError").textContent = $("manualFee").hidden
+        ? ""
+        : errors[plan] || "Confira a tarifa deste anúncio."
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
         $("rate_" + key).textContent =
           busy && !quotes[key] && !errors[key]
             ? "…"
             : Number.isFinite(quotes[key]?.fee)
-              ? (quotes[key]?.partial ? "≈ " : "") + money(quotes[key].fee)
+              ? (quotes[key]?.partial || item?.categorySource === "suggestion" ? "≈ " : "") +
+                money(quotes[key].fee)
               : "Manual"
         $("pct_" + key).textContent = Number.isFinite(quotes[key]?.commissionPercent)
           ? pct(quotes[key].commissionPercent)
@@ -368,19 +401,8 @@
         otherCosts: 0,
       })
       const result = Number.isFinite(fee) ? scenario.result : null
-      const labels = {
-        productCost: "custo do produto",
-        marketplaceFee: "tarifa",
-        shipping: "frete",
-        tax: "imposto",
-      }
-      const missing = scenario.missing.map((key) => labels[key]).filter(Boolean)
-      $("assumptions").textContent =
-        missing.includes("frete") && custom
-          ? "Informe seu custo de envio."
-          : missing.length && !busy
-            ? "Para refinar, informe " + missing.join(", ") + "."
-            : ""
+      $("profitLabel").textContent =
+        result && scenario.missing.length ? "Lucro parcial" : "Lucro estimado"
       $("profit").textContent = result ? money(result.netProfit) : "—"
       $("profitRow").classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
@@ -388,8 +410,14 @@
       $("freight").textContent = Number.isFinite(shipping)
         ? (custom || estimate?.source === "flex" ? "" : "≈ ") + money(shipping)
         : "—"
-      $("freeBadge").hidden = !freeForBuyer()
-      $("fee").textContent = Number.isFinite(fee) ? money(fee) : "A informar"
+      $("freeBadge").hidden = custom || !freeForBuyer()
+      $("fee").textContent = Number.isFinite(fee)
+        ? (Number.isFinite(q?.fee) && (q.partial || item?.categorySource === "suggestion")
+            ? "≈ "
+            : "") + money(fee)
+        : waiting
+          ? "…"
+          : "A informar"
       $("feePct").textContent = Number.isFinite(q?.commissionPercent)
         ? pct(q.commissionPercent)
         : ""
@@ -414,44 +442,6 @@
         : guessed
           ? "Frete simulado"
           : "Frete estimado"
-      $("diagnostic").hidden =
-        busy || custom || (!guessed && !errors[plan] && Number.isFinite(shipping))
-      $("diagnosticText").textContent = JSON.stringify(
-        {
-          version: chrome.runtime.getManifest().version,
-          categorySource: item?.categorySource ?? null,
-          catalogStatus: item?.catalogStatus ?? null,
-          hasCategory: !!item?.category,
-          hasDimensions: !!(item?.dimensions || reading.page_dimensions),
-          hasVariation: !!item?.variationId,
-          quote: q?.shippingDebug ?? null,
-          chosen: estimate?.source ?? null,
-          grams: estimate?.grams ?? null,
-          error: errors[plan] ?? null,
-        },
-        null,
-        2,
-      )
-      $("retry").hidden =
-        busy ||
-        !(price > 0) ||
-        (Number.isFinite(q?.fee) && (custom || !guessed) && Object.keys(quotes).length === 2)
-      $("message").textContent = !(price > 0)
-        ? "Informe o preço de venda."
-        : busy
-          ? "Consultando valores…"
-          : !q
-            ? errors[plan] || "Confira a conexão com a BranchCommerce."
-            : !Number.isFinite(q.fee)
-              ? "Frete preservado. Confira a tarifa de venda."
-              : [
-                  item?.categorySource === "suggestion" || q.partial ? "Tarifa de referência." : "",
-                  q.fixedFee > 0
-                    ? "Parcela fixa de " + money(q.fixedFee) + " incluída na tarifa."
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")
     }
     function refresh(wait = 0) {
       if (!item) {
@@ -607,15 +597,6 @@
         }
       }
     }
-    $("copyDiagnostic").onclick = async () => {
-      try {
-        await navigator.clipboard.writeText($("diagnosticText").textContent)
-        $("copyDiagnostic").textContent = "Copiado"
-      } catch {
-        $("copyDiagnostic").textContent = "Selecione o texto acima"
-      }
-    }
-    $("retry").onclick = loadItem
     checkOffer = () => {
       if (JSON.stringify(page.readOffer()) !== offerKey) void loadItem()
       else if (!written.has("price")) {
@@ -628,6 +609,7 @@
         }
       }
     }
+    globalThis.addEventListener?.("focus", resume)
     void loadItem()
   }
   mount()

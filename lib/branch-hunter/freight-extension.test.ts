@@ -202,3 +202,36 @@ describe("ZIP baixado no site", () => {
     expect(text("freight")).toContain("14,75")
   })
 })
+
+it("remove o rodapé e mantém avisos de custo parcial junto ao resultado", async () => {
+  const { widgets, text, input } = calculator("Produto sem dados", 259.99, () => ({
+    shippingEstimate: null,
+    partial: true,
+  }))
+  await vi.advanceTimersByTimeAsync(10)
+  expect(file("src/content-script.js")).not.toMatch(
+    /Para refinar|Tarifa de referência|Tentar novamente|Diagnóstico do frete|Copiar diagnóstico/i,
+  )
+  for (const id of ["diagnostic", "retry", "copyDiagnostic", "assumptions", "message"])
+    expect(widgets[id]).toBeUndefined()
+  expect(text("profitLabel")).toBe("Lucro parcial")
+  expect(text("fee")).toContain("≈")
+  input("cost", "110")
+  expect(text("profitLabel")).toBe("Lucro estimado")
+  expect(widgets.inlineError.textContent).toBe("")
+})
+it("distingue frete zero confirmado de campo personalizado vazio", async () => {
+  const { text, widgets, select, input } = calculator("Acessório", 59, () => ({
+    fee: 6.49,
+    shippingEstimate: { cost: 0, source: "item" },
+  }))
+  await vi.advanceTimersByTimeAsync(20)
+  input("cost", "25,10")
+  expect(text("freight")).toBe("≈ R$ 0,00")
+  expect(text("profit")).toBe("R$ 27,41")
+  select(true)
+  expect(text("profit")).toBe("—")
+  expect(widgets.freeBadge.hidden).toBe(true)
+  input("shipping", "0")
+  expect(text("profit")).toBe("R$ 27,41")
+})
