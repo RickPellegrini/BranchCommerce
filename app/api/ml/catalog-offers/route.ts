@@ -260,8 +260,9 @@ export async function GET(request: Request) {
     const me = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
-    if (!current || current.organization._id !== organizationId)
-      return jsonError("Empresa não selecionada.", 403)
+    if (!current) return jsonError("Empresa não selecionada.", 403)
+    if (current.organization._id !== organizationId)
+      return jsonError("Empresa alterada. Recarregue o anúncio.", 403)
     stage = "connection"
     const { accessToken, mlUserId } = await getValidMlConnection(me, current.organization._id)
     const allowChecks =
@@ -726,6 +727,7 @@ export async function GET(request: Request) {
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     return jsonOk({
       organizationId,
+      company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
       ...(input.data.check_flex ? { flexByItem: flex.flexByItem } : {}),
       historyScope: createHash("sha256")
@@ -765,6 +767,7 @@ export async function GET(request: Request) {
           ? Number(error.status)
           : "failed",
     )
+    if (stage === "session") return jsonError("Entre na sua conta BranchCommerce.", 401)
     return jsonError(
       stage === "variation"
         ? "Não foi possível confirmar a variação do anúncio."

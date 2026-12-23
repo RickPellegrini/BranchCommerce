@@ -1,7 +1,7 @@
 import { z } from "zod"
 const shippingSchema = z
   .object({
-    mode: z.literal("me1").nullish().catch(null),
+    mode: z.enum(["me1", "me2", "custom"]).nullish().catch(null),
     logistic_type: z
       .enum([
         "fulfillment",
@@ -28,7 +28,7 @@ export function resolveShipping(shipping: Shipping[]) {
   // Flex can coexist with the base delivery service on the very same listing.
   const main =
     shipping.find((s) => s?.logistic_type && s.logistic_type !== "self_service")?.logistic_type ??
-    shipping.find((s) => s?.mode)?.mode
+    shipping.find((s) => s?.mode === "me1" || s?.mode === "custom")?.mode
   const enabled = shipping.some(flexEnabled)
   const disabled = shipping.some(
     (s) =>
@@ -40,6 +40,7 @@ export function resolveShipping(shipping: Shipping[]) {
   return {
     logistics: main ?? (flexActive ? "self_service" : null),
     flexActive,
+    ...(!main && !flexActive && shipping.some((s) => s?.mode === "me2") ? { me2: true } : {}),
   }
 }
 export function ownUnits(item: {

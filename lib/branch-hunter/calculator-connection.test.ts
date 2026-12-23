@@ -51,34 +51,74 @@ describe("Conexão da calculadora com a aba da empresa", () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it("sends only catalog identifiers through the active account", async () => {
+  it.each([0, 20])(
+    "abre a página %i do catálogo em uma chamada quando a empresa é conhecida",
+    async (offset) => {
+      fetchApp.mockResolvedValueOnce(
+        ok({ ...company, company: "Loja A", offers: [], productId: "MLB123" }),
+      )
+      const params = {
+        ...company,
+        product_id: "MLB123",
+        offset,
+        price: "999",
+        category_id: "MLB111",
+        title: "ignore",
+      }
+      await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({
+        ok: true,
+        offers: [],
+        company: "Loja A",
+      })
+      expect(fetchApp).toHaveBeenCalledTimes(1)
+      expect(fetchApp.mock.calls[0][0]).toBe(
+        "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&offset=" + offset,
+      )
+      expect(fetchApp.mock.calls[0][1]).toMatchObject({
+        credentials: "same-origin",
+        mode: "same-origin",
+        cache: "no-store",
+      })
+      fetchApp.mockResolvedValueOnce(ok({ organizationId: "other" }))
+      await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining("Empresa alterada"),
+      })
+      expect(fetchApp).toHaveBeenCalledTimes(2)
+    },
+  )
+  it("descobre a empresa se o usuário abriu o catálogo antes da calculadora carregar", async () => {
     fetchApp
-      .mockResolvedValueOnce(ok(company))
+      .mockResolvedValueOnce(ok({ ...company, name: "Loja A" }))
       .mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123" }))
-    const params = {
-      ...company,
-      product_id: "MLB123",
-      offset: 0,
-      price: "999",
-      category_id: "MLB111",
-      title: "ignore",
-    }
-    await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({
-      ok: true,
-      offers: [],
-    })
-    expect(fetchApp.mock.calls[1][0]).toBe(
-      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&offset=0",
-    )
-    fetchApp.mockResolvedValueOnce(ok({ organizationId: "other" }))
-    await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({ ok: false })
-    expect(fetchApp).toHaveBeenCalledTimes(3)
+    await expect(
+      request({ type: "BRANCH_CATALOG", params: { product_id: "MLB123" } }),
+    ).resolves.toMatchObject({ ok: true, company: "Loja A" })
+    expect(fetchApp.mock.calls.map(([path]) => path)).toEqual([
+      "/api/workspace/context",
+      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123",
+    ])
   })
+  it.each([401, 403])(
+    "interrompe o catálogo sem refazer a consulta quando a sessão muda (%i)",
+    async (status) => {
+      fetchApp.mockResolvedValueOnce(
+        Response.json({ ok: false, error: "Empresa alterada. Recarregue o anúncio." }, { status }),
+      )
+      await expect(
+        request({ type: "BRANCH_CATALOG", params: { ...company, product_id: "MLB123" } }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          status === 401 ? "Entre na BranchCommerce" : "Empresa alterada",
+        ),
+      })
+      expect(fetchApp).toHaveBeenCalledTimes(1)
+    },
+  )
   it("encaminha o opt-in do Flex por anúncio sem repassar campos do vendedor", async () => {
     const flexByItem = [{ itemId: "MLB12", active: true }]
-    fetchApp
-      .mockResolvedValueOnce(ok(company))
-      .mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123", flexByItem }))
+    fetchApp.mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123", flexByItem }))
     await expect(
       request({
         type: "BRANCH_CATALOG",
@@ -91,7 +131,8 @@ describe("Conexão da calculadora com a aba da empresa", () => {
         },
       }),
     ).resolves.toMatchObject({ flexByItem })
-    expect(fetchApp.mock.calls[1][0]).toBe(
+    expect(fetchApp).toHaveBeenCalledTimes(1)
+    expect(fetchApp.mock.calls[0][0]).toBe(
       "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&candidate_ids=MLB12&check_flex=1",
     )
   })

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { verifyOwnListing } from "./catalog-facts"
+import { verifyOwnListing, resolveShipping, shippingSchema } from "./catalog-facts"
 const provider = vi.hoisted(() => ({
   getValidMlConnection: vi.fn(async () => ({ mlUserId: "72", accessToken: "local" })),
   fetchMlApi: vi.fn(),
@@ -98,4 +98,17 @@ it("valida só a empresa selecionada, sem consultar catálogos ou expor a confer
       ([path]) => path.startsWith("/users/72/items/search?") || path.startsWith("/items/bulk?"),
     ),
   ).toBe(true)
+})
+
+it("mantém ME2 genérico até existir uma modalidade específica e reconhece envio próprio", () => {
+  const general = shippingSchema.parse({ mode: "me2" })
+  expect(resolveShipping([general])).toEqual({ logistics: null, flexActive: null, me2: true })
+  expect(resolveShipping([general, { logistic_type: "xd_drop_off" }])).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: null,
+  })
+  expect(resolveShipping([shippingSchema.parse({ mode: "custom" })])).toEqual({
+    logistics: "custom",
+    flexActive: null,
+  })
 })

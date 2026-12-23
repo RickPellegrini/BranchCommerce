@@ -73,6 +73,111 @@ it("reconhece Flex explícito sem atribuir outro serviço e não mistura leitura
   })
   expect(page("")(offer.item_id, offer.price, null)).toBeNull()
 })
+const winner = {
+  item_id: offer.item_id,
+  seller_id: 42,
+  price: 290.5,
+  original_price: 310,
+  currency_id: "BRL",
+  category_id: "MLB456",
+  listing_type_id: "gold_pro",
+  seller_address: { state: { id: "BR-SP" } },
+  seller: { id: "42", reputation_level_id: "5_green" },
+  official_store_id: 123,
+  warranty: "12 meses",
+  sale_terms: [],
+  tags: ["catalog"],
+  international_delivery_mode: "none",
+  item_override_attributes: [],
+  accepts_mercadopago: true,
+  shipping: { mode: "me2", ...offer.shipping },
+}
+const productRecord = {
+  id: product,
+  domain_id: "MLB-IRONS",
+  name: "Ferro",
+  site_id: "MLB",
+  status: "active",
+  parent_id: null,
+  children_ids: [],
+  attributes: [],
+  family_name: "Ferro",
+  buy_box_winner: winner,
+}
+it("lê envio do vencedor declarado no próprio produto e limita o resultado à oferta de mesmo preço e loja", () => {
+  const lookup = page(markup(productRecord, "product-data"))
+  expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: true,
+    unclearMode: false,
+  })
+  expect(lookup(offer.item_id, offer.price, 43)).toBeNull()
+  expect(lookup(offer.item_id, offer.price, null)).toBeNull()
+  expect(lookup(offer.item_id, 310, 42)).toBeNull()
+  expect(lookup("MLB222", offer.price, 42)).toBeNull()
+})
+it.each([
+  { id: undefined },
+  { id: "MLB777" },
+  { site_id: "MLA" },
+  { status: "inactive" },
+  { catalog_product_id: "MLB999" },
+  { session: {} },
+  { recommendations: [offer] },
+  { buy_box_winner: { ...winner, catalog_product_id: "MLB999" } },
+  { buy_box_winner: { ...winner, catalog_product_id: null } },
+  { buy_box_winner: { ...winner, variations: [{ id: 45 }] } },
+  { buy_box_winner: { ...winner, seller: { id: 74 } } },
+  { buy_box_winner: { ...winner, id: "MLB999" } },
+  { buy_box_winner: { ...winner, item_id: undefined, id: offer.item_id } },
+])("descarta vencedor com contexto ausente ou conflitante %o", (patch) => {
+  const lookup = page(markup({ ...productRecord, ...patch }, "catalog-product"))
+  expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+})
+it("não confunde ME2 genérico, envio grátis ou elegibilidade com Flex ativo", () => {
+  const shipping = { mode: "me2", free_shipping: true, tags: ["self_service_available"] }
+  expect(page(markup({ ...offer, shipping }))(offer.item_id, offer.price, 42)).toEqual({
+    logistics: null,
+    flexActive: null,
+    unclearMode: false,
+    me2: true,
+  })
+  expect(
+    page(markup({ ...offer, shipping: { ...shipping, mode: undefined } }))(
+      offer.item_id,
+      offer.price,
+      42,
+    ),
+  ).toBeNull()
+})
+it.each([
+  [{ mode: "custom" }, "custom", null],
+  [{ mode: "custom", logistic_type: "custom" }, "custom", null],
+  [{ mode: "me2", logistic_type: "cross_docking" }, "cross_docking", null],
+  [{ mode: "me2", logistic_type: "self_service" }, null, true],
+  [{ mode: "me2", tags: ["self_service_in"] }, null, true],
+] as const)("mantém modalidade específica declarada em %o", (shipping, logistics, flexActive) => {
+  const row = { ...winner, catalog_product_id: product, shipping }
+  expect(page(markup([row]))(offer.item_id, offer.price, 42)).toEqual({
+    logistics,
+    flexActive,
+    unclearMode: false,
+  })
+})
+it("não usa logística do vendedor, nem tags gerais, como modalidade de um anúncio", () => {
+  const row = {
+    ...winner,
+    catalog_product_id: product,
+    shipping: { free_shipping: true },
+    tags: ["self_service_in"],
+    seller: { id: 42, shipping: offer.shipping },
+  }
+  expect(page(markup([row]))(offer.item_id, offer.price, 42)).toBeNull()
+})
+it("scripts de outros componentes não consomem o limite dos blocos de oferta", () => {
+  const lookup = page(markup({}, "session").repeat(15) + markup(offer))
+  expect(lookup(offer.item_id, offer.price, 42)?.logistics).toBe("xd_drop_off")
+})
 it.each([
   { catalog_product_id: "MLB888" },
   { catalog_product_id: null },
@@ -85,7 +190,8 @@ it.each([
   { variation_id: 7 },
   { variations: [{ id: 1 }] },
   { catalog_listing: false },
-  { shipping: { mode: "me2", free_shipping: true, tags: ["self_service_available"] } },
+  { shipping: { mode: "me2", logistic_type: "custom" } },
+  { shipping: { mode: "custom", logistic_type: "fulfillment" } },
   { shipping: { logistic_type: "self_service", tags: ["self_service_out"] } },
   { shipping: { logistic_type: "fulfillment", mode: "me1" } },
   { shipping: { tags: "self_service_in" } },

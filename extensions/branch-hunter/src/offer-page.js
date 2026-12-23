@@ -85,7 +85,7 @@
     if (!boxes.length) boxes = visibleBoxes('[data-testid="buy-box-container"]')
     if (boxes.length !== 1 || !matchesPrice(doc, row.price)) return null
     const box = boxes[0]
-    if (!globalThis.BranchOfferStock.buyable(box, false, 1)) return null
+    if (!globalThis.BranchOfferStock.buyable(box, doc === document, 1)) return null
     let sellers = [...box.querySelectorAll("a.ui-pdp-seller-summary__link")].filter(
       (n) => !n.closest(excluded),
     )
@@ -108,6 +108,9 @@
     if (row.sellerId && seller.searchParams.getAll("seller_id").some((id) => id !== row.sellerId))
       return null
     const ids = new Set(seller.searchParams.getAll("item_id"))
+    for (const input of box.querySelectorAll('input[name="item_id"]')) {
+      if (!input.closest(excluded)) ids.add(input.getAttribute("value"))
+    }
     // A requested filter alone is not evidence. Check links rendered by the
     // marketplace for the selected listing, including stores with two equal prices.
     for (const a of doc.querySelectorAll('a[href*="/noindex/services/"]')) {
@@ -127,18 +130,36 @@
     }
     return ids.size === 1 && ids.has(row.itemId) ? box : null
   }
-  function wait(signal) {
+  // Reuse the page already open if the selected seller, listing and price
+  // can be identified independently of the requested item filter.
+  function currentOffer(base, selected) {
+    if (!base?.link || !document.querySelector(".ui-pdp-buybox, [data-testid='buy-box-container']"))
+      return null
+    for (const row of base.cards.values()) {
+      if (
+        (selected && selected !== row.itemId) ||
+        row.ignoreShipping ||
+        !row.canBuy ||
+        row.deliveryBlocked
+      )
+        continue
+      const box = matchBox(document, row, base)
+      if (box) return { row, box }
+    }
+    return null
+  }
+  function wait(signal, delay) {
     return new Promise((resolve) => {
       function done() {
         clearTimeout(timer)
         signal.removeEventListener("abort", done)
         resolve()
       }
-      const timer = setTimeout(done, 1350)
+      const timer = setTimeout(done, delay)
       signal.addEventListener("abort", done, { once: true })
     })
   }
-  async function scan({ base, rows, signal, valid, read, apply, busy }) {
+  async function scan({ base, rows, signal, valid, read, apply, busy, needed, checked }) {
     const limits = globalThis.BranchPurchaseLimits
     if (
       !limits ||
@@ -180,14 +201,18 @@
     globalThis.addEventListener?.("pagehide", cancel)
     busy(true)
     try {
+      let next = Date.now() + 1350
       for (const row of todo) {
         if (!current() || left < 1) break
-        await wait(active)
+        if (!needed(row)) continue
+        await wait(active, Math.max(0, next - Date.now()))
         if (!current()) break
+        if (!needed(row)) continue
         const url = new URL(base.link)
         if (url.origin !== origin || !/^MLB\d{1,18}$/.test(row.itemId)) break
         url.searchParams.set("pdp_filters", "item_id:" + row.itemId)
         nextRun = Date.now() + 30000
+        next = Date.now() + 1350
         const deadline = AbortSignal.timeout(5000)
         let result
         let html
@@ -227,14 +252,21 @@
         let service
         try {
           const box = matchBox(doc, row, base)
-          if (!box) continue
+          if (!box) {
+            checked(row, false)
+            continue
+          }
           service = read(doc, box, row)
         } catch {
           continue
         }
+        if (current()) checked(row, true)
         if (
           current() &&
-          (service?.logistics || service?.flexActive != null || service?.unclearMode)
+          (service?.logistics ||
+            service?.me2 ||
+            service?.flexActive != null ||
+            service?.unclearMode)
         )
           apply([{ ...row, ...service, individual: true }])
       }
@@ -244,5 +276,5 @@
       busy(false)
     }
   }
-  globalThis.BranchOfferPage = { listingLink, scan }
+  globalThis.BranchOfferPage = { listingLink, scan, currentOffer }
 })()

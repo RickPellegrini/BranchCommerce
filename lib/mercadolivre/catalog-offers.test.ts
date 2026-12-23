@@ -2,10 +2,14 @@ import { beforeEach, expect, it, vi } from "vitest"
 const checkAccess = vi.hoisted(() => vi.fn(async () => false))
 vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: checkAccess }))
 const ml = vi.hoisted(() => ({ fetchMlApi: vi.fn(), getValidMlConnection: vi.fn() }))
-vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
+const authenticate = vi.hoisted(() => vi.fn(async () => "user"))
+vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: authenticate }))
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
-    query: async () => ({ organization: { _id: "org" }, membership: { authUserId: "session" } }),
+    query: async () => ({
+      organization: { _id: "org", name: "Loja" },
+      membership: { authUserId: "session" },
+    }),
   }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => ml)
@@ -30,7 +34,12 @@ beforeEach(() => {
   ml.getValidMlConnection.mockResolvedValue({ accessToken: "private-token", mlUserId: "9999" })
 })
 it("checks the active organization and rejects any inferred search", async () => {
-  expect((await query("product_id=MLB100", "other")).status).toBe(403)
+  const denied = await query("product_id=MLB100", "other")
+  expect(denied.status).toBe(403)
+  expect(await denied.json()).toEqual({
+    ok: false,
+    error: "Empresa alterada. Recarregue o anúncio.",
+  })
   for (const q of [
     "title=Ferro",
     "product_id=MLA22",
@@ -41,6 +50,14 @@ it("checks the active organization and rejects any inferred search", async () =>
     expect((await query(q)).status).toBe(400)
   expect(ml.getValidMlConnection).not.toHaveBeenCalled()
   expect(ml.fetchMlApi).not.toHaveBeenCalled()
+})
+it("does not contact Mercado Livre for an expired direct catalog session", async () => {
+  authenticate.mockRejectedValueOnce(new Error("expired"))
+  const response = await query()
+  expect(response.status).toBe(401)
+  expect(ml.getValidMlConnection).not.toHaveBeenCalled()
+  expect(ml.fetchMlApi).not.toHaveBeenCalled()
+  expect(checkAccess).not.toHaveBeenCalled()
 })
 it("keeps offers of the same seller, confirms winner by ID and excludes reference numbers", async () => {
   ml.fetchMlApi
@@ -64,6 +81,7 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
   const res = await query()
   expect(res.headers.get("cache-control")).toContain("no-store")
   const { data } = await res.json()
+  expect(data).toMatchObject({ organizationId: "org", company: "Loja" })
   expect(data.offers).toEqual([
     {
       itemId: "MLB111",

@@ -28,8 +28,46 @@
     "permalink",
     "available_quantity",
     "sold_quantity",
+    // Public listing metadata can accompany shipping. Do not traverse it or
+    // read service tags from the seller profile or listing-level tags.
+    "official_store_id",
+    "seller",
+    "seller_address",
+    "warranty",
+    "original_price",
+    "sale_terms",
+    "tags",
+    "accepts_mercadopago",
+    "international_delivery_mode",
+    "item_override_attributes",
+    "buying_mode",
+    "thumbnail",
+    "pictures",
+    "attributes",
+    "domain_id",
   ])
   const envelope = new Set(["id", "catalog_product_id", "site_id", "offers", "items", "title"])
+  const productFields = new Set([
+    ...envelope,
+    "buy_box_winner",
+    "name",
+    "family_name",
+    "family_id",
+    "category_id",
+    "domain_id",
+    "parent_id",
+    "children_ids",
+    "status",
+    "permalink",
+    "pictures",
+    "attributes",
+    "main_features",
+    "pickers",
+    "variation_attributes",
+    "short_description",
+    "date_created",
+    "last_updated",
+  ])
   const types = new Set([
     "fulfillment",
     "cross_docking",
@@ -53,24 +91,40 @@
     const disabled = tags.includes("self_service_out")
     if (enabled && disabled) return null
     if (mode === "me1" && types.has(type)) return null
-    const logistics = types.has(type) ? type : mode === "me1" ? "me1" : null
+    if (mode === "custom" && type != null && type !== "custom") return null
+    if (mode === "me2" && type === "custom") return null
+    const logistics = types.has(type) ? type : mode === "me1" || mode === "custom" ? mode : null
     const flexActive = enabled ? true : disabled ? false : null
-    return logistics || flexActive !== null ? { logistics, flexActive, unclearMode: false } : null
+    const signal = { logistics, flexActive, unclearMode: false }
+    if (mode === "me2" && type == null && !enabled) return { ...signal, me2: true }
+    return logistics || flexActive !== null ? signal : null
   }
 
   function offers(root, product) {
     if (Array.isArray(root)) return root
     if (only(root, fields)) return [root]
     if (
-      !only(root, envelope) ||
+      (!only(root, envelope) && !only(root, productFields)) ||
       (root.offers && root.items) ||
       (root.site_id != null && root.site_id !== "MLB") ||
+      (root.status != null && root.status !== "active") ||
       (root.id != null && root.id !== product) ||
       (root.catalog_product_id != null && root.catalog_product_id !== product)
     )
       return []
-    const rows = root.offers ?? root.items
-    return Array.isArray(rows) ? rows : []
+    const rows = root.offers ?? root.items ?? []
+    if (!Array.isArray(rows)) return []
+    // Only a direct winner of this exact product can inherit a missing
+    // catalog ID. Never infer a winner flag or a seller from a store name.
+    const winner = root.buy_box_winner
+    if (
+      (root.id !== product && root.catalog_product_id !== product) ||
+      !only(winner, fields) ||
+      !itemCode(winner.item_id) ||
+      (winner.catalog_product_id !== undefined && winner.catalog_product_id !== product)
+    )
+      return rows
+    return [...rows, { ...winner, catalog_product_id: product }]
   }
 
   function read(doc, product) {
@@ -81,7 +135,6 @@
       size = 0,
       count = 0
     for (const script of doc.querySelectorAll('script[type="application/json"]')) {
-      if (++scripts > 12) return empty
       const name = script.getAttribute("id")
       if (
         (name && !publicName.test(name)) ||
@@ -91,6 +144,7 @@
         )
       )
         continue
+      if (++scripts > 12) return empty
       const text = script.textContent
       if (!text || text.length > 250000) continue
       size += text.length
@@ -111,7 +165,8 @@
           records.set(id, null)
           continue
         }
-        const seller = sellerCode(row.seller_id)
+        const nestedSeller = row.seller?.id
+        const seller = sellerCode(row.seller_id ?? nestedSeller)
         const price =
           typeof row.price === "string" && /^\d+(?:\.\d{1,2})?$/.test(row.price)
             ? Number(row.price)
@@ -124,7 +179,8 @@
           !Number.isFinite(price) ||
           price <= 0 ||
           Math.round(price * 100) / 100 !== price ||
-          (row.seller_id != null && seller === null) ||
+          ((row.seller_id != null || nestedSeller != null) && seller === null) ||
+          (nestedSeller != null && sellerCode(nestedSeller) !== seller) ||
           (row.status != null && row.status !== "active") ||
           row.catalog_listing === false ||
           row.variation_id != null ||

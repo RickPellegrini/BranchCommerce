@@ -49,9 +49,7 @@
     )
       return null
     if (doc.querySelector("[aria-busy=true].ui-pdp-s-table")) return null
-    const heads = [...doc.querySelectorAll("a[href]")].filter((a) =>
-      a.querySelector("h1.ui-pdp-title"),
-    )
+    const heads = doc.querySelectorAll("a[href]:has(h1.ui-pdp-title)")
     if (heads.length > 1) return null
     let variant = ""
     if (heads.length) {
@@ -112,11 +110,17 @@
       // narrow the search below that quantity, after checking other rows.
       const end = Math.min(s.high, s.searchEnd)
       if (end - s.low <= 1) continue
-      let q = Number.isFinite(end)
-        ? Math.floor((s.low + end) / 2)
-        : s.low >= 32
-          ? maxQuantity
-          : s.low * 2
+      // A published minimum is a good starting probe, not a purchase result.
+      // When delivery is denied, check the next unit above the last success
+      // once before spending several calls bisecting a potentially blocked gap.
+      let q =
+        s.edge > s.low && s.edge < end && !done.has(s.edge)
+          ? s.edge
+          : Number.isFinite(end)
+            ? Math.floor((s.low + end) / 2)
+            : s.low >= 32
+              ? maxQuantity
+              : Math.max(s.min, 2 ** Math.ceil(Math.log2(s.low + 1)))
       if (done.has(q)) {
         // This group had an inconclusive response. Never retry that page.
         if (!Number.isFinite(end)) continue
@@ -201,6 +205,7 @@
         low: 1,
         high: Infinity,
         searchEnd: Infinity,
+        edge: null,
         deliveryAt: null,
         conflict: false,
       })
@@ -284,13 +289,18 @@
         if (s.conflict) continue
         if (matched.has(id)) {
           s.low = Math.max(s.low, q)
-          if (s.low >= s.searchEnd) s.searchEnd = Infinity
+          if (s.low >= s.searchEnd) {
+            s.searchEnd = Infinity
+            s.edge = null
+          }
           if (s.deliveryAt && s.low >= s.deliveryAt) s.deliveryAt = null
         } else if (comparable && !batch.cards.has(id) && q < s.high) {
           s.high = q
         } else if (q > s.low && q < s.high && (batch.cards.has(id) || !matched.size)) {
           // Inconclusive responses only affect scheduling. Neither mark
           // the offer absent nor discard its previously verified minimum.
+          if (!Number.isFinite(s.searchEnd) && batch.cards.has(id))
+            s.edge = s.deliveryAt === q ? s.low + 1 : q - 1
           s.searchEnd = Math.min(s.searchEnd, q)
         }
         if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
@@ -346,16 +356,24 @@
           note = "Tempo esgotado · conferência parcial"
           abort()
         }, 45000)
+        // Include network and parsing time in the gap between request starts.
+        // A slow response never creates a backlog or overlaps another check.
+        let earliestStart = Date.now() + spacing
         for (let i = 0; i < maxChecks && current(); i++) {
           const quantity = next(states, completed)
           if (!quantity) break
           update("Conferindo estoque · " + quantity + " un.")
-          await pause(active)
+          await pause(active, Math.max(0, earliestStart - Date.now()))
           if (!current()) break
+          if (blocked()) {
+            note = "Consulta pausada pelo Mercado Livre"
+            break
+          }
           const url = new URL(base.path === root + "/s" ? path + "/s" : base.path, origin)
           if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith(root + "/s")) break
           url.searchParams.set("quantity", String(quantity))
           completed.add(quantity)
+          earliestStart = Date.now() + spacing
           const res = await fetch(url.href, {
             method: "GET",
             mode: "same-origin",
@@ -363,7 +381,7 @@
             redirect: "error",
             signal: AbortSignal.any([active, AbortSignal.timeout(5500)]),
           })
-          if (pauseOnDenial(res)) {
+          if (pauseOnDenial(res) || blocked()) {
             note = "Consulta pausada pelo Mercado Livre"
             break
           }

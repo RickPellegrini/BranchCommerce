@@ -24,14 +24,15 @@ export async function queryBranch(origin, type, fields) {
     return body
   }
   try {
-    const context = await get("/api/workspace/context")
-    const organizationId = context.data?.organizationId
-    if (!context.ok || !organizationId) return { ok: false, error: context.error || login }
-    if (
-      !item &&
-      (!catalog || fields.organizationId != null) &&
-      fields.organizationId !== organizationId
-    )
+    // The catalog endpoint verifies the active membership and organization
+    // before contacting Mercado Livre. Only discover the organization here
+    // when the calculator has not loaded it yet, or on the standalone page.
+    const knownCatalogOrg = catalog && fields.organizationId != null
+    const context = knownCatalogOrg ? null : await get("/api/workspace/context")
+    const organizationId = knownCatalogOrg ? fields.organizationId : context?.data?.organizationId
+    if ((context && !context.ok) || typeof organizationId !== "string" || !organizationId)
+      return { ok: false, error: context?.error || login }
+    if (!item && !catalog && fields.organizationId !== organizationId)
       return { ok: false, error: changed }
     const allowed = catalog
       ? ["item_id", "product_id", "variation_id", "offset", "candidate_ids", "check_flex"]
@@ -82,7 +83,12 @@ export async function queryBranch(origin, type, fields) {
     )
     if (!result.ok) return result
     if (result.data?.organizationId !== organizationId) return { ok: false, error: changed }
-    return { ok: true, ...result.data, fee: result.data.saleFee, company: context.data.name }
+    return {
+      ok: true,
+      ...result.data,
+      fee: result.data.saleFee,
+      company: catalog ? (result.data.company ?? context?.data?.name) : context.data.name,
+    }
   } catch {
     return { ok: false, error: "A BranchCommerce não respondeu. Tente novamente." }
   }
