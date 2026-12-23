@@ -164,3 +164,28 @@ it("recupera o contexto da oferta vencedora sem confundir produto e anúncio", a
   })
   expect(paths()).toEqual(["/products/MLB68773047", "/items/MLB777"])
 })
+
+it("preserva o contexto do catálogo se a oferta vencedora não puder ser consultada", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({
+      id: "MLB111",
+      category_id: "MLB123",
+      buy_box_winner: { item_id: "MLB777", category_id: null, condition: "new" },
+      attributes: [
+        { id: "HEIGHT", value_name: "20 cm" },
+        { id: "WIDTH", value_name: "30 cm" },
+        { id: "DEPTH", value_name: "40 cm" },
+        { id: "WEIGHT", value_name: "2 kg" },
+      ],
+    })
+    .mockRejectedValueOnce(new Error("Forbidden"))
+  const { data } = await (await lookup(request({ product_id: "MLB111" }))).json()
+  expect(data).toMatchObject({
+    itemId: null,
+    quoteItemId: "MLB777",
+    category: "MLB123",
+    dimensions: "20x30x40,2000",
+    dimensionsSource: "specification",
+    condition: "new",
+  })
+})

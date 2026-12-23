@@ -142,7 +142,7 @@ export async function GET(request: Request) {
           // An unavailable shipping quote is unknown, not zero.
         }
       }
-    if (!billableWeight && !item_id && !feeOnly)
+    if (!billableWeight && !item_id && !dimensions && !feeOnly)
       return jsonError("Informe o peso faturável real ou dimensões válidas para cotar.", 400)
     // If the direct quote has no cost, offer a clearly labelled table estimate
     // only for eligible sellers and a known or explicitly simulated package.

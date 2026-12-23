@@ -340,6 +340,11 @@
                   Number.isFinite(q.automaticReference) && q.shippingCost == null && !manualShipping
                     ? "Frete estimado pela tabela para produto novo e reputação verde; categorias especiais podem variar."
                     : "",
+                  item?.dimensionsSource === "specification" &&
+                  Number.isFinite(shipping) &&
+                  !manualShipping
+                    ? "Frete simulado pelas medidas do produto, sem embalagem."
+                    : "",
                   item?.dimensionsSource === "product" &&
                   q?.shippingSource === "dimensions" &&
                   Number.isFinite(shipping) &&
@@ -378,7 +383,8 @@
       if (/^\d+x\d+x\d+,\d+$/.test(item.dimensions || "")) params.dimensions = item.dimensions
       if (["new", "used", "not_specified"].includes(item.condition))
         params.condition = item.condition
-      else if (item.dimensionsSource === "product") params.condition = "new"
+      else if (["product", "specification"].includes(item.dimensionsSource))
+        params.condition = "new"
       busy = true
       render()
       timer = setTimeout(async () => {
@@ -465,7 +471,7 @@
       busy = true
       render()
       try {
-        if (!offer.item_id && !offer.title && !offer.category_id)
+        if (!offer.item_id && !offer.product_id && !offer.title && !offer.category_id)
           throw new Error("Aguarde o anúncio carregar e tente novamente.")
         const data = await request("BRANCH_ITEM", offer)
         if (!alive() || seq !== revision) return

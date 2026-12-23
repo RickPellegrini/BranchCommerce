@@ -229,3 +229,20 @@ describe("Frete automático de referência", () => {
     expect((await response.json()).data.automaticReference).toBeNull()
   })
 })
+
+it("usa a referência quando há dimensões mas a cotação não retorna peso nem custo", async () => {
+  vi.resetAllMocks()
+  mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+  mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
+  mocked.fetchMlApi.mockImplementation(async (path: string) => {
+    if (path.includes("/shipping_options/free")) throw new Error("No quote")
+    if (path === "/users/123") return { reputation: { level_id: "5_green" } }
+    return { currency_id: "BRL", listing_type_id: "gold_special", sale_fee_amount: 45 }
+  })
+  const response = await GET(url({ auto_shipping: "true" }))
+  expect(response.status).toBe(200)
+  expect((await response.json()).data).toMatchObject({
+    automaticReference: 24.45,
+    referenceWeightSource: "package",
+  })
+})

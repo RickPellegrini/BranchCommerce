@@ -1,4 +1,4 @@
-import { packageDimensions } from "@/lib/mercadolivre/package-dimensions"
+import { packageDimensions, specificationDimensions } from "@/lib/mercadolivre/package-dimensions"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -81,6 +81,33 @@ export async function GET(request: Request) {
       const listing = itemSchema.safeParse(raw)
       if (listing.success && listing.data.id === item_id) {
         const item = listing.data
+        let dimensions = /^\d+x\d+x\d+,\d+$/.test(item.shipping?.dimensions ?? "")
+          ? item.shipping!.dimensions
+          : packageDimensions(item.attributes)
+        let dimensionsSource: "product" | "specification" | null = null
+        if (!dimensions && product_id) {
+          const rawProduct = await fetchMlApi<unknown>(
+            `/products/${product_id}`,
+            accessToken,
+            AbortSignal.timeout(4000),
+          ).catch(() => null)
+          const product = z
+            .object({
+              id,
+              category_id: id.nullish(),
+              attributes: itemSchema.shape.attributes,
+            })
+            .safeParse(rawProduct)
+          if (
+            product.success &&
+            product.data.id === product_id &&
+            (!product.data.category_id || product.data.category_id === item.category_id)
+          ) {
+            const packed = packageDimensions(product.data.attributes)
+            dimensions = packed ?? specificationDimensions(product.data.attributes)
+            dimensionsSource = packed ? "product" : dimensions ? "specification" : null
+          }
+        }
         return jsonOk({
           organizationId,
           itemId: item.id,
@@ -93,9 +120,8 @@ export async function GET(request: Request) {
           mode: item.shipping?.mode ?? null,
           freeShipping: item.shipping?.free_shipping ?? null,
           mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
-          dimensions: /^\d+x\d+x\d+,\d+$/.test(item.shipping?.dimensions ?? "")
-            ? item.shipping!.dimensions
-            : packageDimensions(item.attributes),
+          dimensions,
+          dimensionsSource,
         })
       }
       if (raw && typeof raw === "object" && "id" in raw && raw.id !== item_id)
@@ -105,8 +131,16 @@ export async function GET(request: Request) {
     // A catalog product ID is never an offer ID. Use only explicit package
     // measurements from its technical sheet, when available, for a simulation.
     let productDimensions: string | null = null
+    let dimensionsSource: "product" | "specification" | null = null
     let productCategory: string | undefined
     let winnerId: string | undefined
+    let winnerContext:
+      | {
+          listing_type_id?: string | null
+          condition?: string | null
+          shipping?: z.infer<typeof itemSchema>["shipping"]
+        }
+      | undefined
     if (product_id) {
       const raw = await fetchMlApi<unknown>(
         `/products/${product_id}`,
@@ -116,15 +150,27 @@ export async function GET(request: Request) {
       const product = z
         .object({
           id,
-          category_id: id.optional(),
-          buy_box_winner: z.object({ item_id: id, category_id: id.optional() }).nullish(),
+          category_id: id.nullish(),
+          buy_box_winner: z
+            .object({
+              item_id: id,
+              category_id: id.nullish(),
+              listing_type_id: z.string().nullish(),
+              condition: z.string().nullish(),
+              shipping: itemSchema.shape.shipping,
+            })
+            .nullish(),
           attributes: itemSchema.shape.attributes,
         })
         .safeParse(raw)
       if (product.success && product.data.id === product_id) {
-        productDimensions = packageDimensions(product.data.attributes)
+        const packageMeasures = packageDimensions(product.data.attributes)
+        productDimensions = packageMeasures ?? specificationDimensions(product.data.attributes)
+        dimensionsSource = packageMeasures ? "product" : productDimensions ? "specification" : null
         winnerId = product.data.buy_box_winner?.item_id
-        productCategory = product.data.category_id ?? product.data.buy_box_winner?.category_id
+        winnerContext = product.data.buy_box_winner ?? undefined
+        productCategory =
+          product.data.category_id ?? product.data.buy_box_winner?.category_id ?? undefined
       }
     }
     // A product page may omit the selected offer. Its winning offer can
@@ -158,9 +204,38 @@ export async function GET(request: Request) {
           mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
           dimensions: /^\d+x\d+x\d+,\d+$/.test(item.shipping?.dimensions ?? "")
             ? item.shipping!.dimensions
-            : packageDimensions(item.attributes),
+            : (packageDimensions(item.attributes) ?? productDimensions),
+          dimensionsSource:
+            item.shipping?.dimensions || packageDimensions(item.attributes)
+              ? null
+              : dimensionsSource,
         })
       }
+    }
+    // The item detail endpoint can deny access to a different seller's
+    // listing. Preserve the product's own winner metadata for a simulation.
+    // Never substitute the winner for a different explicitly selected offer.
+    if (winnerId && productCategory && (!item_id || item_id === winnerId)) {
+      const dimensions = /^\d+x\d+x\d+,\d+$/.test(winnerContext?.shipping?.dimensions ?? "")
+        ? winnerContext!.shipping!.dimensions
+        : productDimensions
+      return jsonOk({
+        organizationId,
+        itemId: item_id ?? null,
+        quoteItemId: winnerId,
+        category: productCategory,
+        categorySource: "product",
+        referenceOffer: !item_id,
+        listingType: winnerContext?.listing_type_id ?? null,
+        condition: winnerContext?.condition ?? null,
+        logistics: winnerContext?.shipping?.logistic_type ?? null,
+        mode: winnerContext?.shipping?.mode ?? null,
+        freeShipping: winnerContext?.shipping?.free_shipping ?? null,
+        mandatoryFreeShipping:
+          winnerContext?.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
+        dimensions,
+        dimensionsSource: winnerContext?.shipping?.dimensions ? "product" : dimensionsSource,
+      })
     }
     if (productCategory) {
       return jsonOk({
@@ -169,7 +244,7 @@ export async function GET(request: Request) {
         category: productCategory,
         categorySource: "product",
         dimensions: productDimensions,
-        dimensionsSource: productDimensions ? "product" : null,
+        dimensionsSource,
       })
     }
 
@@ -181,9 +256,7 @@ export async function GET(request: Request) {
         itemId: item_id ?? null,
         category: category_id,
         categorySource: "page",
-        ...(productDimensions
-          ? { dimensions: productDimensions, dimensionsSource: "product" }
-          : {}),
+        ...(productDimensions ? { dimensions: productDimensions, dimensionsSource } : {}),
       })
     }
     if (title) {
@@ -201,9 +274,7 @@ export async function GET(request: Request) {
           category: first.data.category_id,
           categorySource: "suggestion",
           categoryName: first.data.category_name ?? null,
-          ...(productDimensions
-            ? { dimensions: productDimensions, dimensionsSource: "product" }
-            : {}),
+          ...(productDimensions ? { dimensions: productDimensions, dimensionsSource } : {}),
         })
     }
     return jsonError("O Mercado Livre não identificou a categoria para cotar as tarifas.", 422)
