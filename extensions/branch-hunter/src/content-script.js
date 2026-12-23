@@ -36,6 +36,10 @@
         tag: '<path d="M3 3h9l9 9-9 9-9-9z"/><circle cx="8" cy="8" r="1.5"/>',
         percent:
           '<path d="M5 19 19 5"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
+        chart: '<path d="M3 19h18M5 15l5-5 4 3 6-8m-5 0h5v5"/>',
+        target:
+          '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+        box: '<path d="m12 3 9 5-9 5-9-5 9-5zM3 8v9l9 5 9-5V8m-9 5v9"/>',
         receipt: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8"/>',
         wallet: '<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 8V5l14-3v3m0 7h4"/>',
       }
@@ -150,6 +154,12 @@
       .switch input {opacity:1;appearance:auto;accent-color:#21805d}
       .switch span {display:none}
       .summary {border-top:1px solid #e4e9e6}
+      .cost-line .line-label > .ico {color:#8055a3}
+      .freight-line .line-label > .ico {color:#167788}
+      .fee-line .line-label > .ico {color:#a66a16}
+      .tax-line .line-label > .ico {color:#a65360}
+      .metric-line .line-label > .ico {color:#426fba}
+      .profit-line .line-label > .ico {color:#168057}
       .profit-line {border-top:1px solid #bdd9c9;margin-top:3px;color:#126348;font-weight:650}
       .profit-line b {color:#126348;font-size:16px}
       .profit-line.loss,.profit-line.loss b {color:#a02822}
@@ -187,14 +197,13 @@
       </div>
       <div id="manualFee" hidden>${field("manualFeeValue", "Tarifa manual do anúncio")}</div>
       <div class="summary" aria-label="Resumo da venda">
-        <div class="line"><span class="line-label">${icon("truck")}Frete ${hint("Frete", "Custo do envio para o vendedor. Frete grátis para o comprador pode ter cobrança.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
-        <div class="line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
-        <div class="line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
-        <div class="line result-line"><span class="line-label">${icon("wallet")}Valor recebido ${hint("Valor recebido", "Preço de venda menos tarifa e frete do vendedor.")}</span><b id="payout">—</b></div>
-        <div class="line result-line"><span class="line-label">${icon("receipt")}Valor líquido ${hint("Valor líquido", "Valor recebido após descontar o imposto. O lucro também desconta o custo do produto.")}</span><b id="net">—</b></div>
-        <div class="line profit-line" id="profitRow"><span class="line-label">Lucro estimado ${hint("Lucro", "Valor líquido menos o custo do produto.")}</span><b id="profit">—</b></div>
-        <div class="line"><span class="line-label">Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
-        <div class="line"><span class="line-label">ROI ${hint("ROI", "Lucro dividido pelo custo do produto.")}</span><b id="roi">—</b></div>
+        <div class="line freight-line"><span class="line-label">${icon("truck")}Frete estimado ${hint("Frete estimado", "Simulação antes da venda. A cobrança final pode variar com o envio realizado.")}<span id="freeBadge" class="badge" hidden>grátis p/ comprador</span></span><span class="amount"><b id="freight">—</b></span></div>
+        <div class="line fee-line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do tipo de anúncio selecionado, incluindo eventual parcela fixa informada.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
+        <div class="line tax-line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota informada aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
+        <div class="line cost-line"><span class="line-label">${icon("box")}Custo do produto ${hint("Custo do produto", "Valor de aquisição por unidade.")}</span><b id="productCost">—</b></div>
+        <div class="line profit-line" id="profitRow"><span class="line-label">${icon("chart")}Lucro estimado ${hint("Lucro", "Valor líquido menos o custo do produto.")}</span><b id="profit">—</b></div>
+        <div class="line metric-line"><span class="line-label">${icon("percent")}Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
+        <div class="line metric-line"><span class="line-label">${icon("target")}ROI ${hint("ROI", "Lucro dividido pelo custo do produto.")}</span><b id="roi">—</b></div>
       </div>
       <div id="assumptions" class="summary-note"></div>
       <div id="message" role="status"></div>
@@ -297,28 +306,13 @@
         : missing.length
           ? "Para refinar, informe " + missing.join(", ") + "."
           : ""
-      const payout =
-        Number.isFinite(price) && Number.isFinite(shipping)
-          ? (cents(price) -
-              cents(Number.isFinite(fee) ? fee : 0) -
-              cents(Number.isFinite(shipping) ? shipping : 0)) /
-            100
-          : null
       $("profit").textContent = result ? money(result.netProfit) : "—"
       $("profitRow").classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
-      $("freight").textContent =
-        !manualShipping && Number.isFinite(q?.automaticReference) && q?.shippingCost == null
-          ? "≈ " + money(shipping)
-          : !manualShipping &&
-              item?.dimensionsSource === "product" &&
-              q?.shippingSource === "dimensions" &&
-              Number.isFinite(shipping)
-            ? "≈ " + money(shipping)
-            : Number.isFinite(shipping)
-              ? money(shipping)
-              : "—"
+      $("freight").textContent = Number.isFinite(shipping)
+        ? (manualShipping ? "" : "≈ ") + money(shipping)
+        : "—"
       $("freeBadge").hidden = !freeForBuyer()
       $("fee").textContent = Number.isFinite(fee) ? money(fee) : "A informar"
       $("feePct").textContent = Number.isFinite(q?.commissionPercent)
@@ -326,12 +320,7 @@
         : ""
       $("taxValue").textContent = money(tax)
       $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
-      $("payout").textContent = money(payout)
-      $("net").textContent = money(
-        Number.isFinite(payout)
-          ? (cents(payout) - cents(Number.isFinite(tax) ? tax : 0)) / 100
-          : null,
-      )
+      $("productCost").textContent = money(value("cost"))
       $("retry").hidden =
         busy ||
         (!!item && !(price > 0)) ||
@@ -344,6 +333,9 @@
             : !q
               ? "Informe a tarifa manualmente para ajustar a simulação."
               : [
+                  item?.referenceOffer
+                    ? "Cotação estimada usando a oferta vencedora como referência."
+                    : "",
                   item?.categorySource === "suggestion" || q.partial ? "Tarifa de referência." : "",
                   Number.isFinite(q.automaticReference) && q.shippingCost == null && !manualShipping
                     ? "Frete estimado pela tabela para produto novo e reputação verde; categorias especiais podem variar."
@@ -375,7 +367,7 @@
       }
       const params = {
         organizationId: item.organizationId,
-        item_id: item.itemId,
+        item_id: item.itemId || item.quoteItemId,
         category_id: item.category,
         price: String(value("price")),
         free_shipping: String(freeForBuyer()),

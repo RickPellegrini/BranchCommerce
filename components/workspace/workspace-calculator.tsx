@@ -346,7 +346,7 @@ export function WorkspaceCalculator({ organizationId }: { organizationId: Id<"or
             )}
           {shippingApi && (
             <p className="bc-subtle">
-              Frete cotado pela API do Mercado Livre; não é cobrança confirmada.
+              Frete estimado para a simulação. A cobrança definitiva será apurada na venda.
             </p>
           )}
           {shippingReference && (

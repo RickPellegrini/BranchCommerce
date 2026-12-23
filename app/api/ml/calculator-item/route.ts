@@ -53,7 +53,7 @@ export async function GET(request: Request) {
   const parsed = input.safeParse(Object.fromEntries(params))
   if (!parsed.success) return jsonError("Dados do anúncio inválidos.", 400)
   const { item_id, category_id, title, product_id } = parsed.data
-  if (!item_id && !category_id && !title) {
+  if (!item_id && !category_id && !title && !product_id) {
     return jsonError(
       params.has("id")
         ? "Atualize a extensão Branch Hunter e recarregue o anúncio."
@@ -106,6 +106,7 @@ export async function GET(request: Request) {
     // measurements from its technical sheet, when available, for a simulation.
     let productDimensions: string | null = null
     let productCategory: string | undefined
+    let winnerId: string | undefined
     if (product_id) {
       const raw = await fetchMlApi<unknown>(
         `/products/${product_id}`,
@@ -116,12 +117,49 @@ export async function GET(request: Request) {
         .object({
           id,
           category_id: id.optional(),
+          buy_box_winner: z.object({ item_id: id, category_id: id.optional() }).nullish(),
           attributes: itemSchema.shape.attributes,
         })
         .safeParse(raw)
       if (product.success && product.data.id === product_id) {
         productDimensions = packageDimensions(product.data.attributes)
-        productCategory = product.data.category_id
+        winnerId = product.data.buy_box_winner?.item_id
+        productCategory = product.data.category_id ?? product.data.buy_box_winner?.category_id
+      }
+    }
+    // A product page may omit the selected offer. Its winning offer can
+    // supply reference logistics for a simulation with the connected seller.
+    // Keep the reference ID separate from the selected listing.
+    if (!item_id && winnerId) {
+      const raw = await fetchMlApi<unknown>(
+        `/items/${winnerId}`,
+        accessToken,
+        AbortSignal.timeout(4000),
+      ).catch(() => null)
+      const winner = itemSchema.safeParse(raw)
+      if (
+        winner.success &&
+        winner.data.id === winnerId &&
+        (!productCategory || winner.data.category_id === productCategory)
+      ) {
+        const item = winner.data
+        return jsonOk({
+          organizationId,
+          itemId: null,
+          quoteItemId: item.id,
+          category: item.category_id,
+          categorySource: "product",
+          referenceOffer: true,
+          listingType: item.listing_type_id ?? null,
+          condition: item.condition ?? null,
+          logistics: item.shipping?.logistic_type ?? null,
+          mode: item.shipping?.mode ?? null,
+          freeShipping: item.shipping?.free_shipping ?? null,
+          mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
+          dimensions: /^\d+x\d+x\d+,\d+$/.test(item.shipping?.dimensions ?? "")
+            ? item.shipping!.dimensions
+            : packageDimensions(item.attributes),
+        })
       }
     }
     if (productCategory) {

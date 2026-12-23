@@ -144,3 +144,23 @@ describe("Dimensões do produto para simulação", () => {
     })
   })
 })
+
+it("recupera o contexto da oferta vencedora sem confundir produto e anúncio", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({
+      id: "MLB68773047",
+      buy_box_winner: { item_id: "MLB777", category_id: "MLB123" },
+    })
+    .mockResolvedValueOnce({ ...offer, condition: "new" })
+  const data = (await (await lookup(request({ product_id: "MLB68773047" }))).json()).data
+  expect(data).toMatchObject({
+    itemId: null,
+    quoteItemId: "MLB777",
+    referenceOffer: true,
+    category: "MLB123",
+    logistics: "drop_off",
+    mode: "me2",
+    condition: "new",
+  })
+  expect(paths()).toEqual(["/products/MLB68773047", "/items/MLB777"])
+})
