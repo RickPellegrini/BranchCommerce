@@ -159,3 +159,37 @@ describe("cotações da calculadora no anúncio", () => {
     expect(mocked.fetchMlApi).not.toHaveBeenCalled()
   })
 })
+
+describe("referência de frete grátis ao comprador", () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
+  })
+  it.each([
+    ["true", "new", "drop_off", "true", 21.65],
+    ["false", "new", "drop_off", "true", null],
+    ["true", "used", "drop_off", "true", null],
+    ["true", "new", "self_service", "true", null],
+    ["true", "new", "drop_off", "false", null],
+  ])("respeita elegibilidade %s %s %s %s", async (green, condition, logistics, free, expected) => {
+    mocked.fetchMlApi.mockImplementation(async (path: string) =>
+      path.includes("shipping_options")
+        ? {
+            coverage: {
+              all_country: { list_cost: null, currency_id: "BRL", billable_weight: 300 },
+            },
+          }
+        : { currency_id: "BRL", listing_type_id: "gold_special", sale_fee_amount: 45 },
+    )
+    const request = url({
+      reference_green: green,
+      reference_grams: "300",
+      condition,
+      logistic_type: logistics,
+      free_shipping: free,
+    })
+    const data = (await (await GET(request)).json()).data
+    expect(data.referenceShipping).toBe(expected)
+  })
+})

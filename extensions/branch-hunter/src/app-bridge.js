@@ -39,6 +39,9 @@ export async function queryBranch(origin, type, fields) {
           "dimensions",
           "condition",
           "free_shipping",
+          "reference_green",
+          "reference_grams",
+          "reference_fast",
         ]
     const params = new URLSearchParams({ organizationId })
     for (const key of allowed) {

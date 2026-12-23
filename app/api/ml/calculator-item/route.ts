@@ -1,3 +1,4 @@
+import { packageDimensions } from "@/lib/mercadolivre/package-dimensions"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -18,6 +19,15 @@ const itemSchema = z.object({
   currency_id: z.literal("BRL"),
   listing_type_id: z.string().nullish(),
   condition: z.string().nullish(),
+  attributes: z
+    .array(
+      z.object({
+        id: z.string(),
+        value_name: z.string().nullish(),
+        value_struct: z.object({ number: z.number(), unit: z.string() }).nullish().catch(null),
+      }),
+    )
+    .nullish(),
   shipping: z
     .object({
       mode: z.string().nullish(),
@@ -82,7 +92,9 @@ export async function GET(request: Request) {
           mode: item.shipping?.mode ?? null,
           freeShipping: item.shipping?.free_shipping ?? null,
           mandatoryFreeShipping: item.shipping?.tags?.includes("mandatory_free_shipping") ?? false,
-          dimensions: item.shipping?.dimensions ?? null,
+          dimensions: /^\d+x\d+x\d+,\d+$/.test(item.shipping?.dimensions ?? "")
+            ? item.shipping!.dimensions
+            : packageDimensions(item.attributes),
         })
       }
       if (raw && typeof raw === "object" && "id" in raw && raw.id !== item_id)

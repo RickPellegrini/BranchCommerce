@@ -1,3 +1,4 @@
+import { estimateGreenShipping } from "@/lib/mercadolivre/shipping-reference"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -30,6 +31,9 @@ const quoteInput = z.object({
     .string()
     .regex(/^\d+x\d+x\d+,\d+$/)
     .optional(),
+  reference_green: z.enum(["true", "false"]).optional(),
+  reference_grams: z.coerce.number().int().positive().max(10000000).optional(),
+  reference_fast: z.enum(["true", "false"]).optional(),
   free_shipping: z.enum(["true", "false"]).optional(),
   condition: z.enum(["new", "used", "not_specified"]).optional(),
 })
@@ -62,8 +66,17 @@ export async function GET(request: Request) {
     return jsonError("Confira os dados de envio para cotar o frete.", 400)
   try {
     const userId = await requireAuthenticatedAppUserId()
-    const { organizationId, dimensions, free_shipping, condition, item_id, ...siteParams } =
-      parsed.data
+    const {
+      organizationId,
+      dimensions,
+      free_shipping,
+      condition,
+      item_id,
+      reference_green,
+      reference_grams,
+      reference_fast,
+      ...siteParams
+    } = parsed.data
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== organizationId)
@@ -107,6 +120,7 @@ export async function GET(request: Request) {
             await fetchMlApi<unknown>(
               `/users/${connection.mlUserId}/shipping_options/free?${shippingParams}`,
               connection.accessToken,
+              AbortSignal.timeout(4500),
             ),
           )
           const shipping = response.coverage.all_country
@@ -130,6 +144,7 @@ export async function GET(request: Request) {
     const raw = await fetchMlApi<unknown>(
       `/sites/MLB/listing_prices?${params}`,
       connection.accessToken,
+      AbortSignal.timeout(7000),
     )
     const candidates = (Array.isArray(raw) ? raw : [raw]).flatMap((entry) => {
       const parsedFee = feeSchema.safeParse(entry)
@@ -144,6 +159,22 @@ export async function GET(request: Request) {
       commissionPercent: fee.sale_fee_details?.percentage_fee ?? null,
       fixedFee: fee.sale_fee_details?.fixed_fee ?? null,
       shippingCost,
+      // Table is an explicitly confirmed reference for eligible new goods.
+      // A package's physical weight alone is not a billable weight.
+      referenceShipping:
+        reference_green === "true" &&
+        free_shipping === "true" &&
+        condition === "new" &&
+        (!siteParams.logistic_type ||
+          ["drop_off", "cross_docking", "fulfillment", "xd_drop_off"].includes(
+            siteParams.logistic_type,
+          ))
+          ? estimateGreenShipping(
+              siteParams.price,
+              reference_grams ?? billableWeight ?? 0,
+              reference_fast === "true",
+            )
+          : null,
       billableWeight,
       currency: fee.currency_id,
       fetchedAt: new Date().toISOString(),
