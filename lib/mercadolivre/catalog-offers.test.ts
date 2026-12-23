@@ -973,6 +973,34 @@ it("skips known, contradictory, mismatched and multi-variation rows", async () =
   expect(flexCalls().map(([url]) => url)).toEqual(["/flex/sites/MLB/items/MLB122/v2"])
   expect(data.flexByItem).toEqual([{ itemId: "MLB122", active: true }])
 })
+it.each([400, 404, 410, 422])(
+  "continues after an individual HTTP %d without assigning its status to other items",
+  async (status) => {
+    restrictedCatalog()
+    ml.fetchMlApi
+      .mockRejectedValueOnce({ status })
+      .mockResolvedValueOnce({
+        has_flex: true,
+        item_id: "MLB222",
+        site_id: "MLB",
+        extra: "metadata",
+      })
+      .mockResolvedValueOnce({ has_flex: false })
+    const { data } = await (await query(flexQuery)).json()
+    expect(data.flexByItem).toEqual([
+      { itemId: "MLB222", active: true },
+      { itemId: "MLB333", active: false },
+    ])
+    expect(flexCalls()).toHaveLength(3)
+  },
+)
+it("stops after access denial even when an earlier item was not eligible", async () => {
+  restrictedCatalog()
+  ml.fetchMlApi.mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 403 })
+  const { data } = await (await query(flexQuery)).json()
+  expect(data.flexByItem).toEqual([])
+  expect(flexCalls()).toHaveLength(2)
+})
 it.each([401, 403, 429, 500])(
   "stops the optional source on first HTTP %d without revoking the stock pilot",
   async (status) => {
@@ -989,6 +1017,9 @@ it.each([
   { has_flex: 1 },
   { has_flex: null },
   { has_flex: true, error: "denied" },
+  { has_flex: true, status_code: 403 },
+  { has_flex: true, item_id: "MLB222" },
+  { has_flex: true, site_id: "MLA" },
   null,
 ])("never accepts an invalid Flex response %o", async (raw) => {
   restrictedCatalog()

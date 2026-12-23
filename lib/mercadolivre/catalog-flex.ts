@@ -14,7 +14,19 @@ export function countFailure(counts: ReturnType<typeof failureCounts>, status: u
   return false
 }
 
-const flexStatus = z.object({ has_flex: z.boolean() }).strict()
+// The request identifies the item. Validate any identifiers repeated in the
+// response as well, while tolerating additional non-status fields.
+const flexStatus = z.object({
+  has_flex: z.boolean(),
+  item_id: z.string().optional(),
+  id: z.string().optional(),
+  site_id: z.literal("MLB").optional(),
+  error: z.null().optional(),
+  errors: z.array(z.never()).nullish(),
+  status: z.union([z.literal(200), z.literal("ok")]).optional(),
+  status_code: z.literal(200).optional(),
+  code: z.literal(200).optional(),
+})
 
 // This endpoint confirms only a listing's Flex status. It cannot confirm that
 // the listing belongs to a catalog, its seller, stock, or the winning offer.
@@ -25,6 +37,8 @@ export async function checkCatalogFlex(candidates: string[], token: string, end:
     attempted: 0,
     confirmed: 0,
     active: 0,
+    invalid: 0,
+    http: {} as Record<number, number>,
     ...failureCounts(),
   }
   const answers = new Map<string, boolean>()
@@ -42,7 +56,13 @@ export async function checkCatalogFlex(candidates: string[], token: string, end:
           signal,
         )
         const status = flexStatus.safeParse(data).data
-        if (!status || signal.aborted) {
+        if (signal.aborted) return false
+        if (
+          !status ||
+          (status.item_id != null && status.item_id !== itemId) ||
+          (status.id != null && status.id !== itemId)
+        ) {
+          coverage.invalid++
           coverage.failures++
           return false
         }
@@ -52,17 +72,25 @@ export async function checkCatalogFlex(candidates: string[], token: string, end:
         return true
       } catch (error) {
         const code = error && typeof error === "object" && "status" in error ? error.status : null
+        if (typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599)
+          coverage.http[code] = (coverage.http[code] ?? 0) + 1
         if (countFailure(coverage, code)) blocked.abort()
+        // A non-eligible or missing listing says nothing about a different
+        // listing. Keep checks serial until a valid status is received.
+        if (code === 400 || code === 404 || code === 410 || code === 422) return null
         return false
       }
     }
-    // Confirm access with a single request before starting at most two workers.
-    if (await check(ids[0])) {
-      let next = 1
+    let next = 0
+    while (next < ids.length && !signal.aborted) {
+      const first = await check(ids[next++])
+      if (first === null) continue
+      if (!first) break
       const worker = async () => {
         while (next < ids.length && !signal.aborted) await check(ids[next++])
       }
       await Promise.all([worker(), worker()])
+      break
     }
   }
   const flexByItem = ids.flatMap((itemId) => {
