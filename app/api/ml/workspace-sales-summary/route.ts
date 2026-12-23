@@ -1,3 +1,4 @@
+import { shippingFacts } from "@/lib/mercadolivre/shipping-facts"
 import { getOutcomes } from "@/lib/mercadolivre/outcomes"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -80,11 +81,15 @@ export async function GET(request: Request) {
     const facts = new Map<string, ShipmentFacts>()
     const signal = AbortSignal.timeout(35000)
     let cursor = 0
-    const shipmentSchema = z.object({
-      status: z.string(),
-      logistic_type: z.string().nullish(),
-      mode: z.string().nullish(),
-    })
+    const orderShipping = new Map(
+      summary.recent.filter((r) => r.shipmentId).map((r) => [r.shipmentId!, r.orderShipping]),
+    )
+    const shipmentSchema = z
+      .object({
+        id: z.union([z.string(), z.number()]).nullish(),
+        status: z.string().nullish(),
+      })
+      .passthrough()
     const costsSchema = z.object({
       senders: z.array(
         z.object({
@@ -105,11 +110,10 @@ export async function GET(request: Request) {
               .then((x) => costsSchema.parse(x))
               .catch(() => null),
           ])
+          if (shipment?.id != null && String(shipment.id) !== id) continue
           const sender = costs?.senders.filter((x) => String(x.user_id) === connection.mlUserId)
           facts.set(id, {
-            status: shipment?.status ?? null,
-            logisticType: shipment?.logistic_type ?? null,
-            mode: shipment?.mode ?? null,
+            ...shippingFacts(shipment, orderShipping.get(id)),
             cost: sender?.length === 1 ? (sender[0].cost ?? null) : null,
           })
         }

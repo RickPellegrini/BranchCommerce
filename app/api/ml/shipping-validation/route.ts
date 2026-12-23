@@ -161,6 +161,10 @@ export async function GET(request: Request) {
       if (selected.length === 50) break
     }
     const samples: ValidationSample[] = []
+    const reasons: Record<string, number> = {}
+    const skip = (reason: string) => {
+      reasons[reason] = (reasons[reason] ?? 0) + 1
+    }
     let cursor = 0,
       skipped = 0
     await Promise.all(
@@ -179,21 +183,35 @@ export async function GET(request: Request) {
             const senders = costs.senders.filter((s) => String(s.user_id) === connection.mlUserId)
             const actual = senders.length === 1 ? senders[0].cost : null
             const logistics = shippingFacts(shipmentRaw).logisticType
+            const reason =
+              String(shipment.id) !== row.shipmentId
+                ? "Envio divergente"
+                : shipment.status !== "delivered"
+                  ? "Ainda não entregue"
+                  : actual == null
+                    ? "Frete histórico indisponível"
+                    : item.id !== row.itemId || String(item.seller_id) !== connection.mlUserId
+                      ? "Anúncio divergente"
+                      : item.price !== row.price
+                        ? "Preço atual diferente da venda"
+                        : !row.listingType || row.listingType !== item.listing_type_id
+                          ? "Tipo de anúncio divergente ou ausente"
+                          : !logistics || logistics !== item.shipping.logistic_type
+                            ? "Logística divergente ou ausente"
+                            : item.shipping.free_shipping == null ||
+                                !item.condition ||
+                                !item.shipping.mode
+                              ? "Dados atuais incompletos"
+                              : null
             if (
-              String(shipment.id) !== row.shipmentId ||
-              shipment.status !== "delivered" ||
+              reason ||
               actual == null ||
-              item.id !== row.itemId ||
-              String(item.seller_id) !== connection.mlUserId ||
-              item.price !== row.price ||
-              !row.listingType ||
-              row.listingType !== item.listing_type_id ||
               !logistics ||
-              logistics !== item.shipping.logistic_type ||
               item.shipping.free_shipping == null ||
               !item.condition ||
               !item.shipping.mode
             ) {
+              skip(reason ?? "Dados incompletos")
               skipped++
               continue
             }
@@ -238,6 +256,7 @@ export async function GET(request: Request) {
               reference,
             })
           } catch {
+            skip("Consulta ou resposta indisponível")
             skipped++
           }
         }
@@ -253,6 +272,7 @@ export async function GET(request: Request) {
       organizationId: current.organization._id,
       month,
       completeOrders: complete,
+      reasons,
       selected: selected.length,
       skipped: skipped + (selected.length - cursor),
       metrics: shippingValidationMetrics(samples),

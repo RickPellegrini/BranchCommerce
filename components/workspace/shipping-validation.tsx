@@ -10,6 +10,7 @@ import { Button } from "./primitives"
 type Result = {
   selected: number
   skipped: number
+  reasons?: Record<string, number>
   metrics: ReturnType<typeof shippingValidationMetrics>
   samples: ValidationSample[]
 }
@@ -74,6 +75,18 @@ export function ShippingValidation({
             {result.selected} anúncios selecionados · {result.skipped} não comparáveis. As cotações
             são atuais e podem diferir das regras na data da venda.
           </p>
+          {result.reasons && Object.keys(result.reasons).length > 0 && (
+            <details>
+              <summary>Motivos das exclusões</summary>
+              <ul>
+                {Object.entries(result.reasons).map(([reason, count]) => (
+                  <li key={reason}>
+                    {reason}: {count}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead>

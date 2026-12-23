@@ -5,7 +5,14 @@ const order = z.object({
   seller: z.object({ id: z.union([z.number(), z.string()]) }).nullish(),
   id: z.union([z.string(), z.number()]),
   status: z.string().nullish(),
-  shipping: z.object({ id: z.union([z.string(), z.number()]).nullish() }).nullish(),
+  shipping: z
+    .object({
+      id: z.union([z.string(), z.number()]).nullish(),
+      logistic_type: z.string().nullish(),
+      mode: z.string().nullish(),
+      logistic: z.object({ type: z.string().nullish() }).nullish(),
+    })
+    .nullish(),
   date_created: z.string().nullish(),
   total_amount: z.number().finite().nonnegative().nullish(),
   currency_id: z.string().nullish(),
@@ -71,6 +78,7 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
   const recent: {
     id: string
     shipmentId: string | null
+    orderShipping?: Order["shipping"]
     date: string
     title: string
     items: {
@@ -158,6 +166,7 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     else feesComplete = false
     recent.push({
       id: String(row.id),
+      orderShipping: row.shipping,
       shipmentId:
         row.shipping?.id != null && /^\d+$/.test(String(row.shipping.id))
           ? String(row.shipping.id)
