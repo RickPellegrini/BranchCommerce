@@ -23,82 +23,133 @@
     host.id = hostId
     const shadow = host.attachShadow({ mode: "closed" })
     const field = (key, label, unit = "R$", value = "") =>
-      `<label>${label}<span class="input"><small>${unit}</small><input inputmode="decimal" id="${key}" value="${value}" placeholder="0,00" autocomplete="off"></span></label>`
+      `<label class="field" for="${key}">${label}
+        <span class="input${unit === "%" ? " percent" : ""}">
+          <span class="unit" aria-hidden="true">${unit}</span>
+          <input inputmode="decimal" id="${key}" value="${value}" placeholder="0,00" autocomplete="off">
+        </span>
+      </label>`
     const toggle = (key, label) =>
       `<label class="row">${label}<input type="checkbox" role="switch" id="${key}"></label>`
     const types = { gold_special: "Clássico", gold_pro: "Premium" }
     shadow.innerHTML = `<style>
- :host{display:block;margin:16px 0;font:13px/1.45 system-ui;color:#20352e;text-align:left;max-width:490px;min-width:0}
- *{box-sizing:border-box}article{background:white;border:1px solid #d7e1db;border-radius:16px;padding:15px;display:grid;gap:12px;box-shadow:0 4px 16px #164c3010}
- header,.row,.line,.input{display:flex;align-items:center;justify-content:space-between;gap:8px}header{font-weight:730;font-size:18px;letter-spacing:-.4px}
- small,summary,#message{font-size:11px;color:#536d63;font-weight:500;overflow-wrap:anywhere}label{display:grid;gap:5px;min-width:0;font-weight:550;font-size:12px}
- .pair{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:10px}
- input,select,button{font:inherit;color:inherit;min-width:0;width:100%;background:white;border:1px solid #cfdbd4;border-radius:9px;padding:9px}
- .input{border:1px solid #cfdbd4;border-radius:9px;padding:0 10px;gap:5px}.input input{border:0;padding:9px 0;font-size:15px;font-weight:600;outline:none}
- .input:focus-within,:focus-visible{outline:2px solid #248467;outline-offset:1px}
- button,summary,.row{cursor:pointer}button{font-weight:650;color:#195843}button small{display:block;color:inherit}
- .plans{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px}button[aria-pressed=true]{background:#145940;color:white;border-color:#145940}
- #gold_pro[aria-pressed=true]{background:#864227;border-color:#864227}
- .row{display:flex;font-size:13px}.row input{appearance:none;background:#d1dbd6;border:0;width:36px;flex:none;padding:3px;border-radius:20px;cursor:pointer;margin:0}
- .row input:before{content:"";display:block;width:15px;height:15px;background:white;border-radius:100%}.row input:checked{background:#17694d}.row input:checked:before{transform:translateX(15px)}
- .box{background:#e9f6ee;color:#104c37;border-radius:12px;padding:13px}.box.loss{background:#fff0ec;color:#963328}
- #profit{display:block;font-size:24px;letter-spacing:-.6px;line-height:1.4}.box .pair{margin-top:9px;border-top:1px solid #163d2e22;padding-top:8px}.pair b{display:block}
- .line{font-size:12px;padding:4px 0}.line b{font-variant-numeric:tabular-nums}details label,details button{margin-top:8px}summary{font-size:12px;font-weight:650}
- [hidden]{display:none!important}#message:empty{display:none}#message{line-height:1.4}button:disabled{opacity:.55}
- </style><article aria-label="Calculadora Branch Hunter"><header>Calculadora<small>Branch Hunter</small></header>
- ${field("price", "Preço de venda")}
- <div>Tipo de anúncio<div class="plans" role="group" aria-label="Tipo de anúncio">${Object.entries(
-   types,
- )
-   .map(
-     ([key, title]) =>
-       `<button id="${key}" type="button">${title}<small id="rate_${key}">—</small></button>`,
-   )
-   .join("")}</div></div>
- <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
- ${toggle("free", "Frete grátis")}${toggle("custom", "Frete personalizado")}
- <div id="manual" hidden>${field("shipping", "Frete")}<small>Para Flex, use o custo contratado antes do crédito.</small>${field("credit", "Crédito Flex confirmado", "R$", "0")}</div>
- <div class="box" aria-live="polite">Lucro líquido estimado<strong id="profit">—</strong><div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div></div>
- <div>${Object.entries({
-   freight: "Frete",
-   fee: "Tarifa ML",
-   taxValue: "Imposto",
-   payout: "Após tarifa e frete",
- })
-   .map(([key, label]) => `<div class="line"><span>${label}</span><b id="${key}">—</b></div>`)
-   .join("")}</div>
- <div id="message" role="status"></div>
- <div id="fallback" hidden>${field("percent", "Comissão estimada do tipo selecionado", "%")}</div>
- <details id="options"><summary>Outros custos e dados da cotação</summary>
- ${field("packaging", "Embalagem por unidade", "R$", "0")}
- ${field("full", "Full por unidade · armazenagem e operação", "R$", "0")}
- ${field("other", "Outros custos por unidade", "R$", "0")}
- <label>Categoria<input id="category_id" placeholder="MLB…"></label>
- <div class="pair"><label>Logística<input id="logistic_type" placeholder="fulfillment"></label><label>Modalidade<input id="shipping_mode" placeholder="me2"></label></div>
- <label>Condição<select id="condition"><option value="">Selecione</option><option value="new">Novo</option><option value="used">Usado</option><option value="not_specified">Não especificado</option></select></label>
- <label>Embalagem (A × L × C em cm, peso em g)<input id="dimensions" placeholder="9x17x22,462"></label>
- <label>Peso faturável (g)<input inputmode="numeric" id="billable_weight"></label>
- <button id="refresh" type="button">Atualizar cotação</button></details></article>`
+      :host {display:block; width:100%; max-width:490px; min-width:0; margin:16px 0;
+        font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+        color:#1e332d;text-align:left;letter-spacing:normal;font-variant-numeric:tabular-nums;container-type:inline-size}
+      * {box-sizing:border-box}
+      [hidden],#message:empty {display:none!important}
+      article {background:#fff;border:1px solid #dce4df;border-radius:14px; padding:15px;display:grid;
+        gap:13px;grid-template-columns:minmax(0,1fr);box-shadow:0 3px 12px #163b290b}
+      header,.row,.line,.input,.plan-title,.fees,.brand {display:flex;align-items:center;justify-content:space-between;gap:6px}
+      header {font-size:17px;letter-spacing:-.45px;font-weight:700}
+      .brand {font-size:11px;letter-spacing:-.15px;color:#345548;font-weight:600;white-space:nowrap}
+      .brand b {display:grid;place-items:center;background:#acf084;color:#154532;width:19px;height:19px;border-radius:6px;font-size:14px;line-height:1;letter-spacing:-.6px}
+      label,.caption {font-size:12px;font-weight:600;color:#30453c;min-width:0}
+      .field {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
+      .pair,.plans,.manual {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:9px}
+      .plans {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:5px}
+      input,button {margin:0;color:inherit;font:inherit;min-width:0}
+      .input {border:1px solid #cad7cf;border-radius:8px;min-width:0;padding:0 10px;height:39px;background:#fff;gap:7px}
+      .unit {white-space:nowrap;word-break:normal;overflow-wrap:normal;flex:0 0 auto;font-size:13px;color:#52685e;font-weight:500;line-height:1}
+      .percent .unit {order:1}
+      .input input {flex:1 1 0;width:0;line-height:1.3;font-size:15px;font-weight:600;color:#162e25;outline:0;border:0;background:transparent;padding:0}
+      .input input::placeholder {color:#87978f;font-weight:400}
+      .input:focus-within,button:focus-visible,input[role=switch]:focus-visible {outline:2px solid #248467;outline-offset:2px}
+      button,.row {cursor:pointer}
+      .plans button {border:1px solid #d2dcd6;background:#fff;border-radius:9px;padding:8px 10px;display:grid;gap:4px;text-align:left}
+      .plans button:hover {border-color:#40916d}
+      .plans [aria-pressed=true] {color:#0a6045;border-color:#137854;background:#edf9f1;box-shadow:inset 0 0 0 0.5px #137854}
+      .plan-title {font-weight:600;font-size:12px}
+      .plan-title:after {content:"";width:11px;height:11px;flex:none;border:1px solid #b1c3b9;background:white;border-radius:50%}
+      [aria-pressed=true] .plan-title:after {border-color:#147653;background:#147653;box-shadow:inset 0 0 0 2px #fff}
+      .fees {gap:3px 6px;flex-wrap:wrap;line-height:1.3}
+      .fees b {font-size:14px;white-space:nowrap;letter-spacing:-.25px}
+      small {font-weight:500;font-size:11px;color:#52685e}
+      .fees small:empty {display:none}
+      .row {min-height:32px;font-weight:500;font-size:13px}
+      .row input {appearance:none;border:0;flex:none;width:35px;padding:3px;cursor:pointer;background:#ccd6d0;border-radius:20px}
+      .row input:before {content:"";display:block;width:15px;height:15px;background:#fff;border-radius:100%;box-shadow:0 1px 3px #0002}
+      .row input:checked {background:#147653}
+      .row input:checked:before {transform:translateX(14px)}
+      .row input:disabled {opacity:.65;cursor:not-allowed}
+      .manual {grid-template-columns:repeat(2,minmax(0,1fr));margin-top:7px}
+      .manual small {grid-column:1/-1}
+      .line {font-size:12px;color:#455c52;min-height:23px}
+      .line b {color:#1d362c;font-weight:600}
+      .payout {border-top:1px solid #e1e9e3;padding-top:9px;margin-top:6px;color:#173c30;font-size:14px;font-weight:650}
+      .payout b {font-size:16px;letter-spacing:-.25px}
+      .payout small {display:block}
+      .box {background:#edf8f1;color:#0c5b40;border-radius:10px;padding:12px;font-weight:500;font-size:12px}
+      .box.loss {background:#fff1ef;color:#a02822}
+      #profit {display:block;font-size:24px;font-weight:700;letter-spacing:-.6px}
+      .box .pair {grid-template-columns:1fr 1fr;margin-top:7px;border-top:1px solid #163d2e22;padding-top:8px}
+      .box .pair div {display:grid;gap:1px}
+      .box b {font-size:14px}
+      #message {font-size:12px;color:#52665d;line-height:1.45;overflow-wrap:anywhere}
+      #retry {font-size:12px;font-weight:600;background:transparent;padding:0;border:0;color:#116346;text-decoration:underline;text-underline-offset:2px}
+      @container (max-width: 292px) {article{padding:12px;gap:11px}.plans button{padding:8px}.fees small{width:100%}.input{padding:0 7px;gap:4px}}
+      @container (max-width: 230px) {.brand{display:none}.pair,.manual{grid-template-columns:minmax(0,1fr)}.plan-title:after{display:none}.fees b{font-size:12px}.plans button{padding:6px}.payout small{display:none}}
+    </style>
+    <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
+      <header>Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter</span></header>
+      ${field("price", "Preço de venda")}
+      <div><span class="caption">Tipo de anúncio</span>
+        <div class="plans" role="group" aria-label="Tipo de anúncio">
+        ${Object.entries(types)
+          .map(
+            ([key, title]) =>
+              `<button id="${key}" type="button">
+            <span class="plan-title">${title}</span>
+            <span class="fees"><b id="rate_${key}">—</b><small id="pct_${key}"></small></span>
+          </button>`,
+          )
+          .join("")}
+        </div>
+      </div>
+      <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
+      <div>
+        ${toggle("free", "Frete grátis")}${toggle("custom", "Frete personalizado")}
+        <div id="manual" class="manual" hidden>
+          ${field("shipping", "Frete")}${field("credit", "Crédito Flex", "R$", "0")}
+          <small>No Flex, informe o valor contratado e o crédito confirmado.</small>
+        </div>
+      </div>
+      <div>
+        <div class="line"><span>Tarifa ML</span><b id="fee">—</b></div>
+        <div class="line"><span>Frete</span><b id="freight">—</b></div>
+        <div class="line payout"><span>Payout<small>Após tarifa e frete</small></span><b id="payout">—</b></div>
+        <div class="line"><span>Imposto</span><b id="taxValue">—</b></div>
+      </div>
+      <div class="box" aria-live="polite">Lucro líquido estimado<strong id="profit">—</strong>
+        <div class="pair"><div>Margem<b id="margin">—</b></div><div>ROI<b id="roi">—</b></div></div>
+      </div>
+      <div id="message" role="status"></div>
+      <button id="retry" hidden type="button">Tentar novamente</button>
+    </article>`
     anchor.insertAdjacentElement("afterend", host)
     const $ = (key) => shadow.getElementById(key)
-    const written = new Set(),
-      rates = { gold_special: "", gold_pro: "" }
+    const written = new Set()
     let plan = "gold_special",
       quotes = {},
+      errors = {},
       timer,
       revision = 0,
+      busy = true,
       status = "Consultando anúncio…",
-      organization
+      item
     dispose = () => {
       clearTimeout(timer)
       revision++
     }
     const alive = () => host.isConnected && url === location.href
-    const value = (k) => ($(k).value.trim() ? Number($(k).value.replace(",", ".")) : NaN)
+    const value = (key) => {
+      const raw = $(key).value.trim()
+      return /^\d+(?:,\d{0,2})?$/.test(raw) ? Number(raw.replace(",", ".")) : NaN
+    }
+    const cents = (n) => Math.round(n * 100)
     const setPrice = (n) => {
-      if (Number.isFinite(n) && n > 0) {
+      if (Number.isFinite(n) && n > 0 && !written.has("price")) {
         $("price").value = n.toFixed(2).replace(".", ",")
-        $("free").checked = n >= 79
       }
     }
     setPrice(globalThis.BranchHunterPageUtils.extractPriceFromPage())
@@ -108,19 +159,21 @@
         custom = $("custom").checked
       const shipping = custom ? value("shipping") : q?.shippingCost
       const credit = custom ? value("credit") : 0
-      const fee = q?.fee ?? (price * value("percent")) / 100
-      const tax = (price * value("tax")) / 100
+      const freight =
+        Number.isFinite(shipping) && Number.isFinite(credit)
+          ? (cents(shipping) - cents(credit)) / 100
+          : null
+      const fee = q?.fee
+      const tax = Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
       $("manual").hidden = !custom
-      $("fallback").hidden = !!q || !!timer
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
-        $("rate_" + key).textContent = quotes[key]
-          ? Number.isFinite(quotes[key].commissionPercent)
-            ? pct(quotes[key].commissionPercent)
-            : money(quotes[key].fee)
-          : rates[key]
-            ? pct(Number(rates[key].replace(",", "."))) + " est."
-            : "—"
+        $("rate_" + key).textContent = busy
+          ? "…"
+          : (quotes[key]?.partial ? "≈ " : "") + money(quotes[key]?.fee)
+        $("pct_" + key).textContent = Number.isFinite(quotes[key]?.commissionPercent)
+          ? pct(quotes[key].commissionPercent)
+          : ""
       }
       const result = globalThis.BranchProfitCore.calculateProfit({
         price,
@@ -128,165 +181,173 @@
         marketplaceFee: fee,
         shipping,
         tax,
-        otherCosts: value("other"),
-        packaging: value("packaging"),
-        full: value("full"),
+        otherCosts: 0,
         credit,
       })
+      const payout = [price, fee, freight].every(Number.isFinite)
+        ? (cents(price) - cents(fee) - cents(freight)) / 100
+        : null
       $("profit").textContent = money(result?.netProfit)
       $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
-      $("freight").textContent = money(shipping - credit)
+      $("freight").textContent = money(freight)
       $("fee").textContent = money(fee)
       $("taxValue").textContent = money(tax)
-      $("payout").textContent = Number.isFinite(shipping)
-        ? money(price - fee - shipping + credit)
-        : "—"
-      $("message").textContent = [
-        q ? "Cotação · " + q.company : status,
-        $("free").disabled ? "Frete grátis obrigatório no anúncio." : "",
-        credit > 0 ? "Crédito Flex descontado uma vez no frete." : "",
-        q?.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída na tarifa ML." : "",
-        !q && Number.isFinite(fee) ? "Simulação por percentual, sem tarifas fixas." : "",
-        !timer && !Number.isFinite(shipping)
-          ? custom
-            ? "Informe o frete."
-            : "Sem cotação de frete. Ative Frete personalizado."
-          : "",
-        !Number.isFinite(value("cost")) ? "Informe o custo do produto." : "",
-      ]
-        .filter(Boolean)
-        .join(" ")
+      $("payout").textContent = money(payout)
+      $("retry").hidden =
+        busy ||
+        (!!item && !(price > 0)) ||
+        (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)) && !q?.partial)
+      $("message").textContent = !q
+        ? status || errors[plan] || "Tarifa indisponível para este tipo de anúncio."
+        : [
+            q.partial ? "Tarifa de referência. Faltam dados para confirmar a cotação." : "",
+            freight === null
+              ? custom
+                ? "Confira o frete e o crédito Flex."
+                : "Frete indisponível. Use o frete personalizado."
+              : !Number.isFinite(value("cost"))
+                ? "Informe o custo do produto para ver o lucro."
+                : "",
+            !Number.isFinite(value("tax")) ? "Informe o imposto." : "",
+            q.fixedFee > 0 ? "Tarifa fixa de " + money(q.fixedFee) + " já incluída." : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
     }
-    const keys = [
-      "category_id",
-      "logistic_type",
-      "shipping_mode",
-      "condition",
-      "dimensions",
-      "billable_weight",
-    ]
     function refresh(wait = 0) {
-      clearTimeout(timer)
-      timer = null
-      const seq = ++revision
-      quotes = {}
-      const params = Object.fromEntries(keys.map((k) => [k, $(k).value.trim()]))
-      params.price = String(value("price"))
-      params.free_shipping = String($("free").checked)
-      if (
-        !(value("price") > 0) ||
-        !params.category_id ||
-        !params.logistic_type ||
-        !params.shipping_mode ||
-        !(params.dimensions || params.billable_weight)
-      ) {
-        status = "Complete os dados da cotação ou simule por percentual."
+      if (!item) {
         render()
         return
       }
+      clearTimeout(timer)
+      const seq = ++revision
+      quotes = {}
+      errors = {}
+      if (!(value("price") > 0)) {
+        busy = false
+        status = "Informe o preço de venda."
+        render()
+        return
+      }
+      const params = {
+        organizationId: item.organizationId,
+        item_id: item.itemId,
+        category_id: item.category,
+        price: String(value("price")),
+        free_shipping: String($("free").checked),
+      }
+      if (/^[a-z_]+$/.test(item.logistics || "")) params.logistic_type = item.logistics
+      if (/^[a-z0-9_]+$/.test(item.mode || "")) params.shipping_mode = item.mode
+      if (/^\d+x\d+x\d+,\d+$/.test(item.dimensions || "")) params.dimensions = item.dimensions
+      if (["new", "used", "not_specified"].includes(item.condition))
+        params.condition = item.condition
+      busy = true
       status = "Consultando tarifas…"
+      render()
       timer = setTimeout(async () => {
-        const answers = await Promise.all(
+        await Promise.all(
           Object.keys(types).map(async (key) => {
             try {
               const r = await chrome.runtime.sendMessage({
                 type: "BRANCH_V2_QUOTE",
                 params: { ...params, listing_type_id: key },
               })
-              if (!r?.ok || !Number.isFinite(r.fee) || r.fee < 0) return [key, null, r?.error]
-              return [key, r]
-            } catch {
-              return [key, null]
+              if (!alive() || seq !== revision) return
+              if (!r?.ok) throw new Error(r?.error || "Tarifa indisponível.")
+              if (r.organizationId !== item.organizationId)
+                throw new Error("Empresa alterada. Recarregue o anúncio.")
+              if (Number.isFinite(r.fee) && r.fee >= 0) quotes[key] = r
+            } catch (e) {
+              if (alive() && seq === revision)
+                errors[key] = e.message || "Não foi possível consultar a tarifa."
             }
           }),
         )
-        if (seq !== revision || !alive()) return
-        timer = null
-        const ids = new Set(answers.map((a) => a[1]?.organizationId).filter(Boolean))
-        if (ids.size > 1 || (organization && ids.size && !ids.has(organization)))
-          status = "Empresa alterada. Recarregue o anúncio."
-        else {
-          for (const [key, r] of answers) if (r) quotes[key] = r
-          status = answers.find((a) => a[2])?.[2] || "Sem cotação. Simule por percentual."
-        }
+        if (!alive() || seq !== revision) return
+        busy = false
+        status = ""
         render()
       }, wait)
-      render()
     }
     for (const key in types)
       $(key).onclick = () => {
         written.add("plan")
         plan = key
-        $("percent").value = rates[key]
         render()
       }
-    shadow.querySelectorAll("input,select").forEach((el) => {
-      let previous = ""
+    shadow.querySelectorAll("input").forEach((el) => {
+      let previous = el.value
       el.addEventListener("focus", () => {
         previous = el.value
       })
       el.addEventListener("input", () => {
-        if (el.inputMode === "decimal" || el.inputMode === "numeric") {
-          const raw = el.value.replace(".", ",")
+        if (el.inputMode === "decimal") {
+          let raw = el.value
+            .trim()
+            .replace(/^R\$\s*/, "")
+            .replace(/\s/g, "")
+          if (/^\d{1,3}(?:\.\d{3})+(?:,\d{0,2})?$/.test(raw)) raw = raw.replace(/\./g, "")
+          raw = raw.replace(".", ",").replace(/^,/, "0,")
           if (
-            !(el.inputMode === "numeric" ? /^\d*$/ : /^\d*(?:,\d{0,2})?$/).test(raw) ||
-            (["tax", "percent"].includes(el.id) && Number(raw.replace(",", ".")) > 100)
+            !/^\d{0,10}(?:,\d{0,2})?$/.test(raw) ||
+            (el.id === "tax" && Number(raw.replace(",", ".")) > 100)
           ) {
             el.value = previous
             return
           }
-          el.value = previous = raw
+          if (el.value !== raw) el.value = raw
+          previous = raw
         }
         written.add(el.id)
-        if (el.id === "percent") rates[plan] = el.value
-        if (el.id === "price" && !$("free").disabled && !written.has("free"))
-          $("free").checked = value("price") >= 79
-        if (keys.includes(el.id) || ["price", "free"].includes(el.id)) refresh(450)
+        if (["price", "free"].includes(el.id)) refresh(350)
         else render()
       })
+      if (el.inputMode === "decimal" && el.id !== "tax")
+        el.addEventListener("blur", () => {
+          const n = value(el.id)
+          if (Number.isFinite(n)) el.value = n.toFixed(2).replace(".", ",")
+        })
     })
-    $("refresh").onclick = () => refresh()
-    render()
-    ;(async () => {
+    async function loadItem() {
+      clearTimeout(timer)
+      const seq = ++revision
+      item = null
+      quotes = {}
+      status = "Consultando anúncio…"
+      busy = true
+      render()
       try {
-        const item = await chrome.runtime.sendMessage({
+        const data = await chrome.runtime.sendMessage({
           type: "BRANCH_ITEM",
           params: { id, catalog: !!catalog },
         })
-        if (!alive()) return
-        if (!item?.ok) throw new Error(item?.error || "Anúncio indisponível.")
-        organization = item.organizationId
-        if (!written.has("price") && !Number.isFinite(value("price"))) setPrice(item.price)
+        if (!alive() || seq !== revision) return
+        if (!data?.ok || !data.category || !data.organizationId)
+          throw new Error(data?.error || "Dados do anúncio indisponíveis.")
+        item = data
+        shadow.querySelector(".brand").title = item.company || "Branch Hunter"
+        if (!Number.isFinite(value("price"))) setPrice(item.price)
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
-        $("percent").value = rates[plan]
-        if (item.mandatoryFreeShipping) {
-          $("free").checked = true
-          $("free").disabled = true
-        } else if (
-          !written.has("free") &&
-          !written.has("price") &&
-          typeof item.freeShipping === "boolean"
-        )
+        $("free").disabled = !!item.mandatoryFreeShipping
+        $("free").parentElement.title = $("free").disabled
+          ? "Frete grátis obrigatório neste anúncio."
+          : ""
+        if ($("free").disabled) $("free").checked = true
+        else if (!written.has("free") && typeof item.freeShipping === "boolean")
           $("free").checked = item.freeShipping
-        for (const [key, v] of Object.entries({
-          category_id: item.category,
-          logistic_type: item.logistics,
-          shipping_mode: item.mode,
-          dimensions: item.dimensions,
-          condition: item.condition,
-        })) {
-          if (!written.has(key) && v != null) $(key).value = String(v)
-        }
         refresh()
       } catch (err) {
-        if (alive()) {
+        if (alive() && seq === revision) {
+          busy = false
           status = err.message || "Cotação indisponível."
           render()
         }
       }
-    })()
+    }
+    $("retry").onclick = loadItem
+    void loadItem()
   }
   mount()
   chrome.runtime.onMessage.addListener((message, sender, respond) => {

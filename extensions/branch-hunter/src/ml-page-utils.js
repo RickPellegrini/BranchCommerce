@@ -74,7 +74,24 @@
     const metaPrice = document.querySelector('meta[itemprop="price"]')
     if (metaPrice) {
       const value = Number(metaPrice.getAttribute("content"))
-      if (Number.isFinite(value)) return value
+      if (Number.isFinite(value) && value > 0) return value
+    }
+
+    // The visible price can have separate integer and cents nodes, followed
+    // by a discount in the same line. Never concatenate those three values.
+    const fraction = document.querySelector(
+      ".ui-pdp-price__second-line .andes-money-amount__fraction, .ui-pdp-price__second-line .price-tag-fraction",
+    )
+    if (fraction) {
+      const whole = parseBrazilianCurrency(fraction.textContent)
+      const amount = fraction.closest(".andes-money-amount, .price-tag") || fraction.parentElement
+      const decimals = amount
+        ?.querySelector(".andes-money-amount__cents, .price-tag-cents")
+        ?.textContent?.trim()
+      if (Number.isSafeInteger(whole) && whole >= 0 && (!decimals || /^\d{1,2}$/.test(decimals))) {
+        const value = whole + Number("0." + (decimals || "0"))
+        if (value > 0) return value
+      }
     }
 
     const candidates = [
@@ -88,8 +105,9 @@
 
     for (const selector of candidates) {
       const element = document.querySelector(selector)
-      const value = parseBrazilianCurrency(element?.textContent || "")
-      if (value !== null) return value
+      const price = element?.textContent?.match(/\d[\d.]*(?:,\d{1,2})?/)?.[0]
+      const value = parseBrazilianCurrency(price)
+      if (value !== null && value > 0) return value
     }
     return null
   }

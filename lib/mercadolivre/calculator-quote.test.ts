@@ -68,3 +68,94 @@ describe("calculator official quote", () => {
     expect(mocked.fetchMlApi).not.toHaveBeenCalled()
   })
 })
+
+describe("cotações da calculadora no anúncio", () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
+  })
+  function byId(overrides: Record<string, string> = {}) {
+    const address = new URL(url({ item_id: "MLB456", ...overrides }).url)
+    address.searchParams.delete("dimensions")
+    return new Request(address)
+  }
+  it.each([
+    ["gold_special", 46.2, 11],
+    ["gold_pro", 67.2, 16],
+  ] as const)(
+    "usa o MLB quando faltam dimensões e mantém a tarifa de %s",
+    async (listing, amount, rate) => {
+      mocked.fetchMlApi
+        .mockResolvedValueOnce({
+          coverage: { all_country: { list_cost: 0, currency_id: "BRL", billable_weight: 800 } },
+        })
+        .mockResolvedValueOnce([
+          {
+            currency_id: "BRL",
+            listing_type_id: listing,
+            sale_fee_amount: amount,
+            sale_fee_details: { percentage_fee: rate, fixed_fee: 1 },
+          },
+        ])
+      const data = (await (await GET(byId({ listing_type_id: listing }))).json()).data
+      expect(data).toMatchObject({
+        saleFee: amount,
+        commissionPercent: rate,
+        fixedFee: 1,
+        partial: false,
+        shippingCost: 0,
+      })
+      const [shipping, fees] = mocked.fetchMlApi.mock.calls.map(
+        ([path]) => new URL(path, "https://test.invalid").searchParams,
+      )
+      expect(shipping.get("item_id")).toBe("MLB456")
+      expect(shipping.has("dimensions")).toBe(false)
+      expect(fees.has("item_id")).toBe(false)
+      expect(fees.get("billable_weight")).toBe("800")
+      expect(fees.get("listing_type_id")).toBe(listing)
+    },
+  )
+  it("tenta o MLB se as dimensões retornarem peso sem custo de envio", async () => {
+    mocked.fetchMlApi
+      .mockResolvedValueOnce({
+        coverage: { all_country: { list_cost: null, currency_id: "BRL", billable_weight: 500 } },
+      })
+      .mockResolvedValueOnce({
+        coverage: { all_country: { list_cost: 27.05, currency_id: "BRL" } },
+      })
+      .mockResolvedValueOnce({
+        currency_id: "BRL",
+        listing_type_id: "gold_special",
+        sale_fee_amount: 46.2,
+      })
+    const response = await GET(url({ item_id: "MLB456" }))
+    expect((await response.json()).data).toMatchObject({
+      saleFee: 46.2,
+      partial: false,
+      shippingCost: 27.05,
+      billableWeight: 500,
+    })
+    expect(mocked.fetchMlApi.mock.calls[0][0]).toContain("dimensions=")
+    expect(mocked.fetchMlApi.mock.calls[1][0]).toContain("item_id=MLB456")
+    expect(mocked.fetchMlApi.mock.calls[2][0]).toContain("billable_weight=500")
+  })
+  it("mantém a tarifa de referência sem transformar frete ausente em gratuito", async () => {
+    mocked.fetchMlApi.mockRejectedValueOnce(new Error("missing")).mockResolvedValueOnce({
+      currency_id: "BRL",
+      listing_type_id: "gold_special",
+      sale_fee_amount: 45.01,
+    })
+    const result = await GET(byId())
+    expect((await result.json()).data).toMatchObject({
+      saleFee: 45.01,
+      partial: true,
+      shippingCost: null,
+    })
+    expect(mocked.fetchMlApi.mock.calls[1][0]).not.toContain("undefined")
+  })
+  it("rejeita ID inválido antes da consulta", async () => {
+    expect((await GET(byId({ item_id: "MLB-abc" }))).status).toBe(400)
+    expect(mocked.fetchMlApi).not.toHaveBeenCalled()
+  })
+})

@@ -14,10 +14,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const context = await contextResponse.json()
       if (!contextResponse.ok || !context.ok)
         throw new Error("Entre no BranchCommerce e selecione a empresa.")
+      if (
+        message.params?.organizationId &&
+        context.data.organizationId !== message.params.organizationId
+      )
+        throw new Error("Empresa alterada. Recarregue o anúncio.")
       const item = message.type === "BRANCH_ITEM"
       const allowed = item
         ? ["id", "catalog"]
         : [
+            "item_id",
             "price",
             "category_id",
             "listing_type_id",

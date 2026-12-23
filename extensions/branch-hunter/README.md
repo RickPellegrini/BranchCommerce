@@ -1,11 +1,13 @@
-# Branch Hunter 0.3.0
+# Branch Hunter 0.4.2
 
-Baixe o ZIP no BranchCommerce, extraia e carregue a pasta da extensão sem compactação em chrome://extensions. Atualize a extensão e a página do produto.
+Baixe e extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Se já usa a extensão, substitua os arquivos na pasta instalada e clique em **Recarregar**. Atualize a aba da BranchCommerce e a do anúncio.
 
-- Abra um anúncio do Mercado Livre: o cartão aparece abaixo do preço e abre a calculadora lateral. O ícone da extensão também abre o painel.
-- Mantenha uma única aba autenticada do BranchCommerce com a empresa correta selecionada para consultar a API, sem enviar credenciais à extensão.
-- Dados do anúncio: API de itens; para catálogo, anúncio ganhador via API de produtos. A cotação usa a conta da empresa ativa, e não as credenciais do concorrente.
-- Tarifas: listing_prices, com categoria, modalidade, logística, tipo de anúncio e peso faturável. Frete: shipping_options/free com dimensões em cm e peso em g; list_cost já inclui o desconto retornado. Não se presume frete grátis para o vendedor.
-- Confirme embalagem e logística para sua própria operação. Se a API não fornecer o necessário, os campos continuam pendentes e aceitam valores manuais.
-- Use "Ver opiniões" para ler avaliações publicamente visíveis, tentando ordenar pelas mais recentes. Avaliações não equivalem a vendas.
-- Nenhuma simulação é sincronizada ou compartilhada automaticamente.
+Mantenha uma aba da BranchCommerce aberta com a empresa correta. No Mercado Livre, a calculadora aparece abaixo do preço. O atalho da extensão leva até ela.
+
+- **Clássico e Premium** mostram a tarifa total em reais. O percentual aparece quando informado. A tarifa fixa já está incluída no total.
+- **Payout** é o preço menos a tarifa e o frete líquido simulados. O valor aparece mesmo sem preencher o custo de compra.
+- **Lucro líquido estimado** desconta do payout o custo informado e o imposto sobre o preço de venda. Inclua no custo do produto os gastos por unidade que quiser considerar.
+- **Frete personalizado** substitui o valor cotado. No Flex, informe o custo contratado e o crédito confirmado. O crédito reduz o frete uma única vez.
+- **Margem** usa o preço de venda como base. **ROI** usa o custo do produto e fica em branco quando esse custo é zero.
+
+Confira o preço na tela, especialmente em anúncios com desconto condicionado ao pagamento. A cotação usa o anúncio ou suas dimensões. Se faltarem dados, a tarifa pode aparecer como referência. O traço indica dado indisponível. A simulação não altera anúncios nem registros financeiros.
