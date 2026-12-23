@@ -49,6 +49,7 @@ type Field = ElementStub & {
   textContent: string
   checked: boolean
   hidden: boolean
+  onchange?: () => void
   onclick?: () => void
   events: Record<string, () => void>
 }
@@ -138,6 +139,7 @@ function calculator(
   const sandbox = createContext({
     fetch: readPage,
     AbortSignal,
+    AbortController,
     URL,
     URLSearchParams,
     document,
@@ -286,8 +288,8 @@ it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação
   await widgets.seeOffers.onclick?.()
   expect(widgets.offers.open).toBe(true)
   expect(text("offerStatus")).toBe("1 loja · 2 anúncios exibidos · Lista parcial")
-  expect(widgets.offerRows.children[0].children[1].textContent).toContain("399,00")
-  expect(widgets.offerRows.children[1].children[0].children[0].textContent).toBe("Oferta vencedora")
+  expect(widgets.offerRows.children[0].children[1].textContent).toContain("410,00")
+  expect(widgets.offerRows.children[0].children[0].children[0].textContent).toBe("Oferta vencedora")
   expect(widgets.offerRows.children[0].children[3].children[0].textContent).toBe("FULL")
   sendMessage.mockResolvedValueOnce({
     ...common,
@@ -296,7 +298,7 @@ it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação
   })
   await widgets.moreOffers.onclick?.()
   expect(text("offerStatus")).toBe("2 lojas · 3 anúncios exibidos")
-  expect(widgets.offerRows.children[0].children[0].textContent).toBe("ID 18")
+  expect(widgets.offerRows.children[1].children[0].textContent).toBe("Vendedor 18")
   expect(widgets.moreOffers.hidden).toBe(true)
   widgets.closeOffers.onclick?.()
   expect(widgets.offers.open).toBe(false)
@@ -312,6 +314,7 @@ it("descarta a consulta fechada e nenhuma linha aparece com falha", async () => 
     return { ok: true, organizationId: "org", productId: "MLB68773047", offers: [] }
   })
   const pending = widgets.seeOffers.onclick?.()
+  await vi.advanceTimersByTimeAsync(1)
   widgets.closeOffers.onclick?.()
   sendMessage.mockResolvedValueOnce({ ok: false, error: "Sem catálogo confirmado." })
   await widgets.seeOffers.onclick?.()
@@ -390,9 +393,9 @@ it("lê preços à vista, lojas e Full só nas linhas públicas do produto confi
   expect(text("offersTitle")).toBe("Ferro")
   const rows = widgets.offerRows.children
   expect(rows[0].children[0].children[1].textContent).toBe("Loja oficial")
-  expect(rows[0].children[0].children[2].textContent).toBe("Oferta vencedora")
+  expect(rows[0].children[0].children.map((c) => c.textContent)).not.toContain("Oferta vencedora")
   expect(text("offerStatus")).not.toContain("MLB")
-  expect(rows[0].children[0].children[3].textContent).toBe("+250 mil vendas na loja")
+  expect(rows[0].children[0].children[2].textContent).toBe("+250 mil vendas na loja")
   expect(rows[0].children[1].children[0].textContent).toBe("8x R$33,75 sem juros")
   expect(rows[0].children[2].textContent).toBe("Chegará grátis amanhã")
   expect(rows[0].children[1].textContent).toContain("269,99")
@@ -448,4 +451,155 @@ it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", 
       (r) => r.children[3].children[0]?.textContent ?? r.children[3].textContent,
     ),
   ).toEqual(["Flex", "Agência", "—", "—"])
+})
+
+it("filtra logística, estado e loja, destaca a liderança e mostra só colunas com dados", async () => {
+  const { widgets, sendMessage, readPage, text } = calculator("Ferro", 410, () => ({}))
+  await vi.advanceTimersByTimeAsync(25)
+  readPage.mockResolvedValueOnce(
+    publicResponse(publicCard("MLB3", "/loja/azul", "299", "99", true)),
+  )
+  sendMessage.mockResolvedValueOnce({
+    ...catalog,
+    restricted: false,
+    partial: false,
+    winnerId: "MLB3",
+    historyTicket: "abc",
+    offers: [
+      {
+        itemId: "MLB2",
+        sellerId: "55",
+        nickname: "Loja",
+        city: "Curitiba",
+        state: "PR",
+        price: 280,
+        stock: "1–50",
+        logistics: "xd_drop_off",
+        flexActive: true,
+        plan: "gold_special",
+        medal: "platinum",
+        reputation: "5_green",
+      },
+      {
+        itemId: "MLB3",
+        sellerId: "56",
+        nickname: "Azul",
+        city: "Santos",
+        state: "SP",
+        price: 304,
+        plan: "gold_pro",
+        winner: true,
+        sharedWinner: true,
+        stock: "0",
+        sold: 0,
+        logistics: "cross_docking",
+      },
+      {
+        itemId: "MLB4",
+        sellerId: "55",
+        nickname: "Loja",
+        state: "PR",
+        price: 299,
+        flexActive: true,
+      },
+    ],
+  })
+  sendMessage.mockResolvedValueOnce({
+    ok: true,
+    history: [
+      { itemId: "MLB3", at: Date.now(), price: 304, winner: true },
+      { itemId: "MLB3", at: Date.now() - 60000, price: 310 },
+    ],
+  })
+  await widgets.seeOffers.onclick?.()
+  const calls = sendMessage.mock.calls.map(([x]) => x)
+  expect(calls.find((x) => x.type === "BRANCH_CATALOG")?.params.candidate_ids).toBe("MLB3")
+  expect(calls.at(-1)?.type).toBe("BRANCH_CATALOG_HISTORY")
+  expect(widgets.offerHistoryToggle.hidden).toBe(false)
+  widgets.offerHistoryToggle.onclick?.()
+  expect(widgets.offerHistory.hidden).toBe(false)
+  expect(widgets.offerHistoryList.children).toHaveLength(2)
+  const [winner, second, third] = widgets.offerRows.children.map((r) => r.children)
+  expect(winner[0].children.map((e) => e.textContent)).toContain("Liderança compartilhada")
+  expect(winner[1].textContent).toContain("304,00")
+  expect(winner[1].children).toHaveLength(0)
+  expect(winner[3].children[0].textContent).toBe("Coleta")
+  expect(winner[4].textContent).toBe("0")
+  expect(winner[5].textContent).toBe("0")
+  expect(winner[6].children[0].textContent).toBe("Premium")
+  expect(second[0].children.map((e) => e.textContent)).toEqual([
+    "Reputação verde",
+    "MercadoLíder Platinum",
+    "Curitiba, PR",
+  ])
+  expect(second[3].children[0].textContent).toBe("Agência")
+  expect(second[4].textContent).toBe("1–50")
+  expect(second[5].textContent).toBe("—")
+  expect(second[6].children[0].textContent).toBe("Clássico")
+  expect(third[3].children[0].textContent).toBe("Flex")
+  expect(widgets.colSold.hidden).toBe(false)
+  widgets.bySeller.value = "55"
+  widgets.bySeller.onchange?.()
+  expect(widgets.offerRows.children).toHaveLength(2)
+  widgets.byMode.value = "self_service"
+  widgets.byMode.onchange?.()
+  expect(text("offerStatus")).toContain("1 de 3")
+  widgets.byState.value = "SP"
+  widgets.byState.onchange?.()
+  expect(widgets.offerEmpty.hidden).toBe(false)
+  widgets.clearFilters.onclick?.()
+  expect(widgets.offerRows.children).toHaveLength(3)
+  sendMessage.mockResolvedValueOnce({ ok: true, history: [] })
+  await widgets.clearHistory.onclick?.()
+  expect(text("offerHistoryList")).toBe("Histórico apagado.")
+})
+it("mostra ofertas públicas enquanto aguarda a confirmação e descarta linhas se a empresa muda", async () => {
+  const { widgets, sendMessage, readPage, text } = calculator("Produto", 410, () => ({}))
+  await vi.advanceTimersByTimeAsync(25)
+  readPage.mockResolvedValueOnce(publicResponse(publicCard("MLB8", "/loja/a", "219")))
+  sendMessage.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return { ...catalog, organizationId: "other" }
+  })
+  const ready = widgets.seeOffers.onclick?.()
+  await vi.advanceTimersByTimeAsync(5)
+  expect(text("offerStatus")).toContain("Atualizando")
+  expect(widgets.colSold.hidden).toBe(true)
+  expect(widgets.colPlan.hidden).toBe(true)
+  expect(widgets.colStock.hidden).toBe(true)
+  expect(widgets.offerRows.children).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(320)
+  await ready
+  expect(widgets.offerTable.hidden).toBe(true)
+  expect(widgets.offerRows.children).toHaveLength(0)
+})
+it("usa disponibilidade estruturada apenas na oferta correspondente e rejeita a coroa com vendedor errado", async () => {
+  const { widgets, readPage, sendMessage } = calculator("Produto", 410, () => ({}))
+  await vi.advanceTimersByTimeAsync(25)
+  const linked = {
+    "@type": "Offer",
+    price: 220,
+    priceCurrency: "BRL",
+    url: "https://www.mercadolivre.com.br/p/MLB68773047?item_id=MLB8",
+    availability: "https://schema.org/InStock",
+  }
+  const html =
+    publicCard("MLB8", "https://lista.mercadolivre.com.br/_CustId_133", "220") +
+    publicCard("MLB9", "/loja/b", "300") +
+    '<script type="application/ld+json">' +
+    JSON.stringify({
+      "@type": "Product",
+      offers: [linked, { ...linked, url: linked.url.replace("MLB8", "MLB9"), price: 299 }],
+    }) +
+    "</script>"
+  readPage.mockResolvedValueOnce(publicResponse(html))
+  sendMessage.mockResolvedValueOnce({
+    ...catalog,
+    winnerDetails: { itemId: "MLB8", sellerId: "999", price: 220, currency: "BRL" },
+  })
+  await widgets.seeOffers.onclick?.()
+  const rows = widgets.offerRows.children
+  expect(rows[0].children[0].children.map((e) => e.textContent)).not.toContain("Oferta vencedora")
+  expect(rows[0].children[4].textContent).toBe("Disponível")
+  expect(rows[1].children[4].textContent).toBe("—")
 })

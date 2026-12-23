@@ -1,5 +1,8 @@
 import { queryBranch } from "./app-bridge.js"
 
+import { createCatalogHistory } from "./catalog-history.js"
+
+const historyStore = createCatalogHistory()
 const appOrigin = "https://branchcommercehub.com"
 const retry = "Confira se a aba da BranchCommerce está aberta e tente novamente."
 
@@ -34,7 +37,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     sender.id !== chrome.runtime.id ||
     sender.frameId !== 0 ||
     !message?.params ||
-    !["BRANCH_V2_QUOTE", "BRANCH_ITEM", "BRANCH_CATALOG"].includes(message.type)
+    !["BRANCH_V2_QUOTE", "BRANCH_ITEM", "BRANCH_CATALOG", "BRANCH_CATALOG_HISTORY"].includes(
+      message.type,
+    )
   )
     return false
   let url
@@ -48,6 +53,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     !(url.hostname === "mercadolivre.com.br" || url.hostname.endsWith(".mercadolivre.com.br"))
   )
     return false
-  requestQuote(message).then(respond, () => respond({ ok: false, error: retry }))
+  if (message.type === "BRANCH_CATALOG_HISTORY") {
+    historyStore
+      .access(message.params, sender)
+      .then(respond, () => respond({ ok: false, error: "Histórico local indisponível." }))
+    return true
+  }
+  requestQuote(message).then(
+    (result) => {
+      if (message.type !== "BRANCH_CATALOG") return respond(result)
+      try {
+        respond(historyStore.issue(result, message.params, sender))
+      } catch {
+        // History cannot block access to live catalog data.
+        const response = { ...result }
+        delete response.historyScope
+        respond(response)
+      }
+    },
+    () => respond({ ok: false, error: retry }),
+  )
   return true
 })

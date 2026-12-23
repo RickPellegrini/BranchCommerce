@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
+import { parseCatalogCompetition } from "@/lib/mercadolivre/catalog-competition"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 
 const id = z.string().regex(/^MLB\d{1,18}$/)
@@ -36,6 +38,7 @@ const listing = z.object({
   catalog_product_id: id.nullish(),
   variations: z.array(z.object({ id: numeric, catalog_product_id: id.nullish() })).nullish(),
 })
+const money = z.number().finite().positive().multipleOf(0.01)
 const product = z.object({
   id,
   site_id: z.literal("MLB").optional(),
@@ -46,11 +49,12 @@ const product = z.object({
       seller_id: numeric.nullish(),
       listing_type_id: z.unknown(),
       shipping: z.unknown(),
-      catalog_product_id: z.unknown(),
-      site_id: z.unknown(),
-      status: z.unknown(),
-      price: z.number().nullish(),
-      currency_id: z.string().nullish(),
+      seller_address: z.unknown(),
+      catalog_product_id: id.nullish(),
+      site_id: z.literal("MLB").nullish(),
+      status: z.literal("active").nullish(),
+      price: money.nullish(),
+      currency_id: z.literal("BRL").nullish(),
     })
     .nullish()
     .catch(null),
@@ -64,17 +68,37 @@ const pageSchema = z.object({
     .nullish(),
   results: z.array(z.unknown()),
 })
+const locality = z.string().trim().min(1).max(96)
+const city = z.union([locality, z.object({ name: locality }).transform(({ name }) => name)])
+const state = z
+  .string()
+  .regex(
+    /^(?:BR-)?(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/,
+  )
+  .transform((code) => code.slice(-2))
+const address = z
+  .object({
+    city: city.nullish().catch(null),
+    state: z
+      .union([state, z.object({ id: state }).transform(({ id }) => id)])
+      .nullish()
+      .catch(null),
+  })
+  .nullish()
+  .catch(null)
 const offer = z.object({
   item_id: id,
   seller_id: numeric,
   site_id: z.literal("MLB").optional(),
   catalog_product_id: id.nullish(),
   status: z.literal("active").optional(),
-  price: z.number().finite().positive().multipleOf(0.01),
+  price: money,
+  seller_address: address,
   currency_id: z.literal("BRL"),
   listing_type_id: z.enum(["gold_pro", "gold_special", "free"]).nullish().catch(null),
   shipping: z
     .object({
+      mode: z.literal("me1").nullish().catch(null),
       logistic_type: z
         .enum([
           "fulfillment",
@@ -85,18 +109,28 @@ const offer = z.object({
           "turbo",
           "custom",
         ])
-        .nullish(),
+        .nullish()
+        .catch(null),
+      tags: z.array(z.string()).nullish().catch(null),
     })
     .nullish()
     .catch(null),
 })
 const user = z.object({
   seller_reputation: z
-    .object({ level_id: z.enum(["1_red", "2_orange", "3_yellow", "4_light_green", "5_green"]) })
+    .object({
+      level_id: z
+        .enum(["1_red", "2_orange", "3_yellow", "4_light_green", "5_green"])
+        .nullish()
+        .catch(null),
+      power_seller_status: z.enum(["platinum", "gold", "silver"]).nullish().catch(null),
+    })
     .nullish()
     .catch(null),
   id: numeric,
-  nickname: z.string().trim().min(1).max(128),
+  nickname: z.string().trim().min(1).max(128).nullish().catch(null),
+  address,
+  site_id: z.literal("MLB").optional(),
 })
 const entry = z
   .object({
@@ -106,6 +140,55 @@ const entry = z
     body: user,
   })
   .refine((e) => e.status_code === 200 || e.code === 200)
+// The public Items resource reports reference buckets, not physical quantities.
+// https://developers.mercadolivre.com.br/itens-e-buscas
+const stockRanges = new Map<number, string>([
+  [1, "1–50"],
+  [50, "51–100"],
+  [100, "101–150"],
+  [150, "151–200"],
+  [200, "201–250"],
+  [250, "251–500"],
+  [500, "501–5.000"],
+  [5000, "5.001–50.000"],
+  [50000, "50.001–99.999"],
+])
+const itemDetails = z
+  .object({
+    id,
+    site_id: z.literal("MLB"),
+    catalog_product_id: id,
+    catalog_listing: z.literal(true),
+    status: z.literal("active"),
+    available_quantity: z.number().int().nonnegative().nullish().catch(null),
+    sold_quantity: z.number().int().nonnegative().safe().nullish().catch(null),
+    variations: z.array(z.unknown()).optional().nullable().catch(null),
+  })
+  .passthrough()
+const itemEntry = z.object({
+  status_code: z.literal(200),
+  id: id.optional(),
+  body: itemDetails,
+})
+type Offer = z.infer<typeof offer>
+type Winner = NonNullable<z.infer<typeof product>["buy_box_winner"]>
+
+function matchesWinner(winner: Winner, row: Offer) {
+  return (
+    winner.item_id === row.item_id &&
+    (!winner.seller_id || winner.seller_id === row.seller_id) &&
+    (winner.price == null || winner.price === row.price) &&
+    (!winner.currency_id || winner.currency_id === row.currency_id)
+  )
+}
+
+function flex(shipping: Offer["shipping"]) {
+  const enabled =
+    shipping?.logistic_type === "self_service" || shipping?.tags?.includes("self_service_in")
+  if (shipping?.tags?.includes("self_service_out")) return enabled ? null : false
+  if (enabled) return true
+  return shipping?.tags?.includes("self_service_available") ? false : null
+}
 const changed = "O catálogo mudou. Abra a consulta novamente."
 
 export async function GET(request: Request) {
@@ -122,7 +205,7 @@ export async function GET(request: Request) {
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
     stage = "connection"
-    const { accessToken } = await getValidMlConnection(me, current.organization._id)
+    const { accessToken, mlUserId } = await getValidMlConnection(me, current.organization._id)
     const end = AbortSignal.any([request.signal, AbortSignal.timeout(14000)])
     const get = (path: string, ms = 5500) =>
       fetchMlApi<unknown>(path, accessToken, AbortSignal.any([end, AbortSignal.timeout(ms)]))
@@ -149,14 +232,29 @@ export async function GET(request: Request) {
     if (!catalog || catalog === item_id) return jsonError("Catálogo não identificado.", 422)
     const path = "/products/" + catalog
     stage = "catalog"
-    let denied = false
-    const read = async (url: string, source: string) => {
+    let denied = false,
+      invalidPagination = false,
+      stop = false
+    let validationStopped = false
+    const checkAccess = (status: unknown) => {
+      if (status === 401 || status === 429) stop = true
+      if (stop || status === 403) validationStopped = true
+    }
+    const read = async (url: string, source: string, timeout = 4100) => {
       try {
-        return await get(url, 4100)
+        const data = await get(url, timeout)
+        if (Array.isArray(data)) {
+          for (const raw of data) checkAccess(raw?.status_code ?? raw?.code)
+        }
+        return data
       } catch (error) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
-        if (source === "offers" && code === 403) denied = true
+        checkAccess(code)
+        if (source === "offers" || source === "first-page") {
+          denied = code === 403
+          invalidPagination = code === 400
+        }
         console.warn("[catalog-offers]", source, code || "network")
         return null
       }
@@ -166,20 +264,19 @@ export async function GET(request: Request) {
       read(path + "/items?offset=" + offset + "&limit=20", "offers"),
     ])
     const info = product.safeParse(meta).data
-    if (info && info.id !== catalog) return jsonError(changed, 409)
+    if (meta != null && (!info || info.id !== catalog)) return jsonError(changed, 409)
     let result = pageSchema.safeParse(data).data
-    if (!result && !denied && offset === 0 && !end.aborted) {
+    if (!result && invalidPagination && !stop && offset === 0 && !end.aborted) {
       result = pageSchema.safeParse(await read(path + "/items", "first-page")).data
     }
     if (result?.paging?.offset != null && result.paging.offset !== offset)
       return jsonError(changed, 409)
     const page = result ?? { results: [], paging: null }
     const candidate = info?.buy_box_winner
-    const winner =
+    let winner =
       candidate &&
-      (!candidate.catalog_product_id || candidate.catalog_product_id === catalog) &&
-      (!candidate.site_id || candidate.site_id === "MLB") &&
-      (!candidate.status || candidate.status === "active")
+      candidate.item_id !== catalog &&
+      (!candidate.catalog_product_id || candidate.catalog_product_id === catalog)
         ? candidate
         : null
     const seen = new Set<string>()
@@ -195,71 +292,69 @@ export async function GET(request: Request) {
       seen.add(row.item_id)
       return [row]
     })
-    // The page supplies only candidate identifiers. Never trust its price, seller,
-    // item status or catalog relation. A bulk match must confirm all four.
+    // The page supplies identifiers only. Resolve unknown IDs and enrich
+    // incomplete rows in one bounded Items request, including on partial pages.
+    const listedCount = rows.length
     const candidates = [
-      ...new Set([...(item_id ? [item_id] : []), ...(input.data.candidate_ids ?? [])]),
+      ...new Set([
+        ...(!offset ? [...(input.data.candidate_ids ?? []), ...(item_id ? [item_id] : [])] : []),
+        ...rows.map((r) => r.item_id),
+      ]),
     ]
       .filter((x) => x !== catalog)
       .slice(0, 20)
+    const details = new Map<string, Offer>()
+    const stock = new Map<string, string>()
+    const sold = new Map<string, number>()
     let recovered = false
-    if (!rows.length && !offset && info && candidates.length && !end.aborted) {
+    if (info && candidates.length && !stop && !end.aborted) {
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
-      const members = z.array(z.unknown()).safeParse(bulk).data ?? []
-      const codes = new Set<number>()
-      for (const raw of members) {
-        const entry = z
-          .object({ status_code: z.number().int(), id: id.optional(), body: z.unknown() })
-          .safeParse(raw).data
-        if (!entry) continue
-        codes.add(entry.status_code)
-        if (entry.status_code !== 200) continue
-        const body = z
-          .object({
-            id,
-            site_id: z.literal("MLB"),
-            catalog_product_id: z.literal(catalog),
-            catalog_listing: z.literal(true),
-            status: z.literal("active"),
-          })
-          .passthrough()
-          .safeParse(entry.body).data
+      for (const raw of Array.isArray(bulk) ? bulk : []) {
+        const response = itemEntry.safeParse(raw).data
+        if (!response) continue
+        const body = response.body
         if (
-          !body ||
-          (entry.id && entry.id !== body.id) ||
+          (response.id && response.id !== body.id) ||
+          body.catalog_product_id !== catalog ||
           !candidates.includes(body.id) ||
-          seen.has(body.id)
+          details.has(body.id)
         )
           continue
-        const row = offer.safeParse({ ...body, item_id: body.id }).data
-        if (!row) continue
-        seen.add(body.id)
-        recovered = true
-        rows.push(row)
+        const detail = offer.safeParse({ ...body, item_id: body.id }).data
+        if (!detail) continue
+        const listed = rows.find((r) => r.item_id === detail.item_id)
+        if (listed && (listed.seller_id !== detail.seller_id || listed.price !== detail.price)) {
+          if (winner?.item_id === detail.item_id) winner = null
+          continue
+        }
+        if (!listed) {
+          recovered = true
+          rows.push(detail)
+        }
+        details.set(detail.item_id, detail)
+        // Only the connected account can confirm exact units sold. A parent
+        // quantity cannot be attributed to one option of a multi-variant item.
+        if (!mlUserId || body.variations === null || body.variations?.length) continue
+        if (detail.seller_id === String(mlUserId)) {
+          if (body.available_quantity != null) stock.set(body.id, String(body.available_quantity))
+          if (body.sold_quantity != null) sold.set(body.id, body.sold_quantity)
+        } else if (body.available_quantity != null) {
+          const range = stockRanges.get(body.available_quantity)
+          if (range) stock.set(body.id, range)
+        }
       }
-      console.info(
-        "[catalog-offers] validation",
-        JSON.stringify({
-          candidates: candidates.length,
-          entries: members.length,
-          codes: [...codes],
-          confirmed: rows.length,
-        }),
-      )
     }
+    const listedWinner = rows.find((r) => r.item_id === winner?.item_id)
+    if (winner && listedWinner && !matchesWinner(winner, listedWinner)) winner = null
     let winnerOnly = false
-    if (!rows.length && offset === 0) {
+    if ((!rows.length || !result) && offset === 0 && !listedWinner) {
       const first = offer.safeParse(winner).data
-      if (
-        first &&
-        first.item_id !== catalog &&
-        (!first.catalog_product_id || first.catalog_product_id === catalog)
-      ) {
+      if (first) {
         rows.push(first)
         winnerOnly = true
       }
     }
-    if (!result || !info || page.results.length !== seen.size) {
+    if (!result || !info || page.results.length !== listedCount) {
       console.warn(
         "[catalog-offers] coverage",
         JSON.stringify({
@@ -276,15 +371,34 @@ export async function GET(request: Request) {
     if (!result && !rows.length && !info?.name)
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     stage = "profiles"
-    const ids = [...new Set(rows.map((r) => r.seller_id))]
+    const ids = stop || end.aborted ? [] : [...new Set(rows.map((r) => r.seller_id))]
     const profiles = new Map<string, z.infer<typeof user>>()
-    // Profile access is optional. Only expose a nickname matched by seller ID.
+    // Optional, sanitized public fields for verified sellers only.
     const batches = Array.from({ length: Math.ceil(ids.length / 20) }, (_, i) =>
       ids.slice(i * 20, i * 20 + 20),
     )
-    await Promise.all(
-      batches.map(async (batch) => {
-        const users = await get("/users/bulk?ids=" + batch.join(","), 3000).catch(() => null)
+    const competition = new Map<string, string>()
+    const ownRows =
+      !stop && !end.aborted && mlUserId
+        ? rows.filter((r) => r.seller_id === String(mlUserId)).slice(0, 2)
+        : []
+    await Promise.all([
+      ...ownRows.map(async (r) => {
+        const status = parseCatalogCompetition(
+          await read("/items/" + r.item_id + "/price_to_win?version=v2", "competition", 3000),
+          r.item_id,
+        )
+        if (
+          !status ||
+          status.currency_id !== "BRL" ||
+          status.current_price !== r.price ||
+          (status.catalog_product_id && status.catalog_product_id !== catalog)
+        )
+          return
+        competition.set(r.item_id, status.status)
+      }),
+      ...batches.map(async (batch) => {
+        const users = await read("/users/bulk?ids=" + batch.join(","), "profiles", 3000)
         if (!Array.isArray(users)) return
         for (const raw of users) {
           const profile = entry.safeParse(raw).data
@@ -296,29 +410,73 @@ export async function GET(request: Request) {
             profiles.set(profile.body.id, profile.body)
         }
       }),
-    )
+    ])
+    if (winner && ["listed", "competing"].includes(competition.get(winner.item_id) ?? ""))
+      winner = null
     const next = offset + page.results.length
     const total = page.paging?.total
-    const offers = rows.map((r) => ({
-      itemId: r.item_id,
-      sellerId: r.seller_id,
-      nickname: profiles.get(r.seller_id)?.nickname ?? null,
-      reputation: profiles.get(r.seller_id)?.seller_reputation?.level_id ?? null,
-      price: r.price,
-      plan: r.listing_type_id ?? null,
-      logistics: r.shipping?.logistic_type ?? null,
-      winner:
-        winner?.item_id === r.item_id &&
-        (!winner.seller_id || winner.seller_id === r.seller_id) &&
-        (winner.price == null || winner.price === r.price) &&
-        (!winner.currency_id || winner.currency_id === r.currency_id),
-    }))
+    const offers = rows.map((r) => {
+      const profile = profiles.get(r.seller_id)
+      const detail = details.get(r.item_id)
+      const sharedWinner = competition.get(r.item_id) === "sharing_first_place"
+      const won = !!winner && matchesWinner(winner, r)
+      const first = won ? offer.safeParse(winner).data : undefined
+      const location = [
+        r.seller_address,
+        detail?.seller_address,
+        first?.seller_address,
+        profile?.address,
+      ].find((a) => a?.city || a?.state)
+      const shipping = [r.shipping, detail?.shipping, first?.shipping]
+      const main =
+        shipping.find((s) => s?.logistic_type)?.logistic_type ?? shipping.find((s) => s?.mode)?.mode
+      const flags = shipping.map(flex)
+      const flexActive = flags.includes(true)
+        ? flags.includes(false)
+          ? null
+          : true
+        : flags.includes(false)
+          ? false
+          : null
+      return {
+        itemId: r.item_id,
+        sellerId: r.seller_id,
+        nickname: profile?.nickname ?? null,
+        reputation: profile?.seller_reputation?.level_id ?? null,
+        medal: profile?.seller_reputation?.power_seller_status ?? null,
+        city: location?.city ?? null,
+        state: location?.state ?? null,
+        stock: stock.get(r.item_id) ?? null,
+        sold: sold.get(r.item_id) ?? null,
+        price: r.price,
+        plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,
+        logistics:
+          main === "self_service" && !flexActive
+            ? null
+            : (main ?? (flexActive ? "self_service" : null)),
+        flexActive,
+        winner: won || sharedWinner,
+        sharedWinner,
+      }
+    })
     return jsonOk({
       organizationId,
+      historyScope: createHash("sha256")
+        .update(JSON.stringify([me, organizationId]))
+        .digest("hex"),
       productId: catalog,
       productName: info?.name ?? null,
       restricted: denied && !result,
+      validationStopped,
       winnerId: winner?.item_id ?? null,
+      winnerDetails: winner
+        ? {
+            itemId: winner.item_id,
+            sellerId: winner.seller_id ?? null,
+            price: winner.price ?? null,
+            currency: winner.currency_id ?? null,
+          }
+        : null,
       offers,
       partial:
         recovered ||

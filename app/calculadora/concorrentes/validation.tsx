@@ -1,0 +1,343 @@
+"use client"
+
+import { useSearchParams } from "next/navigation"
+import { useEffect, useRef, useState } from "react"
+
+type Listing = {
+  id: string
+  catalog_product_id: string
+  catalog_listing?: boolean
+  hasVariations?: boolean
+  currency_id?: string
+  price?: number
+  listing_type_id?: string
+  sold_quantity?: number
+  shipping?: { logistic_type?: string }
+}
+type Listings = {
+  paging: { total: number; offset: number; limit: number }
+  listings: Listing[]
+  complete: boolean
+}
+type Offer = {
+  itemId: string
+  price: number
+  plan?: string
+  logistics?: string
+  stock?: string
+  reputation?: string
+  sold?: number
+  winner: boolean
+}
+type Catalog = {
+  productId: string
+  offers: Offer[]
+  partial: boolean
+  nextOffset?: number
+  restricted?: boolean
+  validationStopped?: boolean
+}
+const limit = 50
+const code = /^MLB\d{1,18}$/
+const empty = {
+  sample: 0,
+  active: 0,
+  repeatedProducts: 0,
+  sourceLimited: false,
+  checked: 0,
+  partial: 0,
+  winners: 0,
+  returned: 0,
+  duplicateOffers: 0,
+  logistics: 0,
+  stock: 0,
+  rating: 0,
+  plan: 0,
+  sold: 0,
+  own: 0,
+  comparable: 0,
+  consistent: 0,
+  example: "",
+}
+type Summary = typeof empty
+
+async function read<T>(path: string, signal: AbortSignal, org?: string) {
+  const response = await fetch(path, {
+    mode: "same-origin",
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(22000)]),
+  })
+  if (response.redirected || response.status === 401 || response.status === 403)
+    throw new Error("Validação interrompida. Confira o acesso à empresa.")
+  if (response.status === 429)
+    throw new Error("Limite de consultas atingido. Validação interrompida.")
+  if (!response.ok) throw new Error("Consulta interrompida. Confira a conexão com o Mercado Livre.")
+  const result = await response.json()
+  if (!result.ok || !result.data?.organizationId || (org && result.data.organizationId !== org))
+    throw new Error("Não foi possível confirmar a empresa.")
+  return result.data as T
+}
+
+// Round-robin across logistics, price bands and listing formats within a status.
+function samplePage(listings: Listing[]) {
+  const groups = new Map<string, Listing[]>()
+  for (const row of listings) {
+    const key = [
+      row.shipping?.logistic_type,
+      row.listing_type_id,
+      Math.floor(Math.log10(Math.max(1, row.price || 1))),
+    ].join("|")
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  }
+  const sorted: Listing[] = []
+  while (groups.size) {
+    for (const [key, group] of groups) {
+      sorted.push(group.splice(Math.floor(Math.random() * group.length), 1)[0])
+      if (!group.length) groups.delete(key)
+    }
+  }
+  return sorted.sort(
+    (a, b) => Number(b.catalog_listing === true) - Number(a.catalog_listing === true),
+  )
+}
+
+async function selectProducts(org: string, signal: AbortSignal, summary: Summary) {
+  const products = new Map<string, Listing>()
+  for (const status of ["active", "paused", "closed"]) {
+    let offset = 0
+    const eligible: Listing[] = []
+    // At most 60 records per status. Normal listing mode skips per-item competition calls.
+    for (let page = 0; page < 3; page++) {
+      const params = new URLSearchParams({ organizationId: org, status, offset: String(offset) })
+      const result = await read<Listings>("/api/ml/workspace-listings?" + params, signal, org)
+      if (result.paging.offset !== offset || !result.complete) {
+        throw new Error("A listagem da empresa chegou incompleta. Validação interrompida.")
+      }
+      for (const row of result.listings) {
+        if (
+          !code.test(row.id) ||
+          !code.test(row.catalog_product_id) ||
+          row.id === row.catalog_product_id ||
+          row.hasVariations
+        )
+          continue
+        eligible.push(row)
+      }
+      offset += result.paging.limit
+      if (offset >= result.paging.total || !result.listings.length) break
+      if (page === 2) summary.sourceLimited = true
+    }
+    for (const row of samplePage(eligible)) {
+      if (products.has(row.catalog_product_id)) {
+        summary.repeatedProducts++
+        continue
+      }
+      products.set(row.catalog_product_id, row)
+      if (status === "active") summary.active++
+      if (products.size === limit) break
+    }
+    if (products.size === limit) break
+  }
+  summary.sample = products.size
+  return [...products.values()]
+}
+
+function record(summary: Summary, listing: Listing, result: Catalog) {
+  if (result.productId !== listing.catalog_product_id || !Array.isArray(result.offers))
+    throw new Error("O produto mudou. Validação interrompida.")
+  summary.checked++
+  if (result.partial || result.nextOffset != null || result.restricted || result.validationStopped)
+    summary.partial++
+  const unique = new Map(result.offers.map((o) => [o.itemId, o]))
+  summary.duplicateOffers += result.offers.length - unique.size
+  if ([...unique.values()].some((row) => row.winner)) summary.winners++
+  for (const offer of unique.values()) {
+    summary.returned++
+    if (offer.logistics) summary.logistics++
+    if (offer.stock != null) summary.stock++
+    if (offer.reputation) summary.rating++
+    if (offer.plan) summary.plan++
+    if (Number.isSafeInteger(offer.sold)) summary.sold++
+  }
+  const own = unique.get(listing.id)
+  if ((own && !summary.own) || !summary.example) {
+    summary.example =
+      "/calculadora/concorrentes?" +
+      new URLSearchParams({ produto: result.productId, ofertas: listing.id })
+  }
+  if (!own) return
+  summary.own++
+  const checks: boolean[] = []
+  if (listing.currency_id === "BRL" && typeof listing.price === "number")
+    checks.push(listing.price === own.price)
+  if (listing.listing_type_id && own.plan) checks.push(listing.listing_type_id === own.plan)
+  if (listing.shipping?.logistic_type && own.logistics)
+    checks.push(listing.shipping.logistic_type === own.logistics)
+  if (typeof listing.sold_quantity === "number" && typeof own.sold === "number")
+    checks.push(listing.sold_quantity === own.sold)
+  if (checks.length) {
+    summary.comparable++
+    if (checks.every(Boolean)) summary.consistent++
+  }
+}
+
+async function validate(signal: AbortSignal, publish: (s: Summary) => void) {
+  const { organizationId } = await read<{ organizationId: string }>(
+    "/api/workspace/context",
+    signal,
+  )
+  const summary = { ...empty }
+  const sample = await selectProducts(organizationId, signal, summary)
+  publish({ ...summary })
+  // Check access with one product before allowing a pair of requests in flight.
+  for (let i = 0; i < sample.length; ) {
+    const batch = sample.slice(i, i + (i === 0 ? 1 : 2))
+    await Promise.all(
+      batch.map(async (listing) => {
+        const params = new URLSearchParams({
+          organizationId,
+          product_id: listing.catalog_product_id,
+          item_id: listing.id,
+        })
+        const result = await read<Catalog>(
+          "/api/ml/catalog-offers?" + params,
+          signal,
+          organizationId,
+        )
+        signal.throwIfAborted()
+        record(summary, listing, result)
+        publish({ ...summary })
+        if (result.restricted || result.validationStopped)
+          throw new Error(
+            "O Mercado Livre restringiu a consulta. Teste interrompido com resultados parciais.",
+          )
+      }),
+    )
+    i += batch.length
+  }
+  return sample.length
+    ? "Validação concluída."
+    : "Nenhum produto com catálogo e sem variações na amostra."
+}
+
+export function CatalogValidation() {
+  const params = useSearchParams()
+  return params.get("validacao") === "1" ? <Pilot /> : null
+}
+
+function Pilot() {
+  const current = useRef<AbortController | null>(null)
+  const [running, setRunning] = useState(false)
+  const [summary, setSummary] = useState<Summary | null>(null)
+  const [message, setMessage] = useState("")
+  useEffect(
+    () => () => {
+      current.current?.abort()
+      current.current = null
+    },
+    [],
+  )
+  async function run() {
+    if (current.current) return
+    const controller = new AbortController()
+    current.current = controller
+    setRunning(true)
+    setSummary(null)
+    setMessage("Selecionando produtos da empresa…")
+    try {
+      const result = await validate(controller.signal, (s) => {
+        if (!controller.signal.aborted) {
+          setSummary(s)
+          setMessage("Conferindo catálogos…")
+        }
+      })
+      if (current.current === controller) setMessage(result)
+    } catch (error) {
+      if (current.current === controller) {
+        setMessage(
+          controller.signal.aborted
+            ? "Teste cancelado."
+            : error instanceof Error && error.name === "Error"
+              ? error.message
+              : "Consulta interrompida. Os dados podem estar incompletos.",
+        )
+        controller.abort()
+      }
+    } finally {
+      if (current.current === controller) {
+        current.current = null
+        setRunning(false)
+      }
+    }
+  }
+  const s = summary
+  return (
+    <section className="mt-5 border-t border-[#dce5e1] pt-4 text-sm">
+      <h2 className="font-semibold">Validação de catálogo</h2>
+      <p className="mt-1 text-xs text-[#526963]">
+        Até 50 produtos distintos sem variações. Primeiro os ativos, depois os pausados e
+        encerrados. Consulta somente de leitura.
+      </p>
+      <button
+        type="button"
+        onClick={() => (running ? current.current?.abort() : void run())}
+        className="mt-3 w-full cursor-pointer rounded-lg bg-[#10694f] px-4 py-2 font-medium text-white"
+      >
+        {running ? "Cancelar teste" : "Validar meus anúncios"}
+      </button>
+      <p role="status" className="mt-2 text-xs">
+        {message}
+      </p>
+      {s && s.sample > 0 ? (
+        <div className="mt-3 space-y-2 text-xs">
+          <p className="font-semibold">
+            Catálogos consultados · {s.checked} de {s.sample}
+          </p>
+          <p>
+            {s.active} ativos · {s.repeatedProducts} produtos repetidos descartados
+            {s.sourceLimited ? " · Amostra limitada por paginação" : ""}
+          </p>
+          <p>
+            {s.partial} consultas parciais · {s.winners} catálogos com vencedor identificado
+          </p>
+          <p className="pt-1 font-semibold">Cobertura nas ofertas da primeira página</p>
+          <dl className="space-y-1 tabular-nums">
+            {Object.entries({
+              Logística: s.logistics,
+              Estoque: s.stock,
+              Reputação: s.rating,
+              "Tipo de anúncio": s.plan,
+              "Unidades vendidas": s.sold,
+            }).map(([label, num]) => (
+              <div className="flex justify-between" key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  {num} de {s.returned}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p>
+            {s.duplicateOffers} ofertas repetidas · {s.own} anúncios próprios encontrados
+          </p>
+          <p>
+            {s.comparable
+              ? s.consistent +
+                " de " +
+                s.comparable +
+                " anúncios próprios coincidem nos campos comparáveis."
+              : "Sem anúncios próprios comparáveis."}
+          </p>
+          {s.example ? (
+            <a className="inline-block font-medium text-[#10694f] underline" href={s.example}>
+              Abrir produto da amostra
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  )
+}

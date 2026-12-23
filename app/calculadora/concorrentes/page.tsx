@@ -1,5 +1,6 @@
 "use client"
-import { useEffect, useRef } from "react"
+import { Suspense, useEffect, useRef } from "react"
+import { CatalogValidation } from "./validation"
 import { queryBranch } from "@/extensions/branch-hunter/src/app-bridge.js"
 import "@/extensions/branch-hunter/src/catalog-offers.js"
 
@@ -67,6 +68,9 @@ export default function CatalogPage() {
           />
         </label>
         <div ref={host} />
+        <Suspense fallback={null}>
+          <CatalogValidation />
+        </Suspense>
       </section>
     </main>
   )

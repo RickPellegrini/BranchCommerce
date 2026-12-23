@@ -22,7 +22,8 @@ const meta = { id: "MLB100", buy_box_winner: { item_id: "MLB111", seller_id: 42 
 const page = (results: unknown[]) => ({ paging: { total: results.length, offset: 0 }, results })
 beforeEach(() => {
   vi.resetAllMocks()
-  ml.getValidMlConnection.mockResolvedValue({ accessToken: "private-token" })
+  ml.fetchMlApi.mockResolvedValue(null)
+  ml.getValidMlConnection.mockResolvedValue({ accessToken: "private-token", mlUserId: "9999" })
 })
 it("checks the active organization and rejects any inferred search", async () => {
   expect((await query("product_id=MLB100", "other")).status).toBe(403)
@@ -43,6 +44,7 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
     .mockResolvedValueOnce(
       page([row, { ...row, item_id: "MLB112", price: 120, listing_type_id: "gold_pro" }]),
     )
+    .mockResolvedValueOnce([])
     .mockResolvedValueOnce([
       {
         status_code: 200,
@@ -63,6 +65,13 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
       itemId: "MLB111",
       price: 259.99,
       nickname: "Loja",
+      city: null,
+      state: null,
+      medal: null,
+      sharedWinner: false,
+      flexActive: null,
+      stock: null,
+      sold: null,
       reputation: "5_green",
       sellerId: "42",
       logistics: "fulfillment",
@@ -73,6 +82,13 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
       itemId: "MLB112",
       price: 120,
       nickname: "Loja",
+      city: null,
+      state: null,
+      medal: null,
+      sharedWinner: false,
+      flexActive: null,
+      stock: null,
+      sold: null,
       reputation: "5_green",
       sellerId: "42",
       logistics: "fulfillment",
@@ -81,7 +97,7 @@ it("keeps offers of the same seller, confirms winner by ID and excludes referenc
     },
   ])
   expect(data.partial).toBe(false)
-  expect(ml.fetchMlApi.mock.calls[2][0]).toBe("/users/bulk?ids=42")
+  expect(ml.fetchMlApi.mock.calls[3][0]).toBe("/users/bulk?ids=42")
 })
 it("never attaches a different seller or an inferred winner and skips malformed and repeated offers", async () => {
   ml.fetchMlApi
@@ -97,6 +113,7 @@ it("never attaches a different seller or an inferred winner and skips malformed 
         { ...row, item_id: "MLB116", status: "paused" },
       ]),
     )
+    .mockResolvedValueOnce([])
     .mockResolvedValueOnce([{ status_code: 200, id: 99, body: { id: 42, nickname: "Wrong" } }])
   const { data } = await (await query()).json()
   expect(data.offers).toHaveLength(1)
@@ -117,6 +134,7 @@ it("uses the exact variation and raw offset, keeps seller ID on profile failure"
       paging: { offset: 20, total: 22 },
       results: [{ ...row, shipping: null, listing_type_id: null }],
     })
+    .mockResolvedValueOnce([])
     .mockRejectedValueOnce(new Error("unavailable"))
   const { data } = await (await query("item_id=MLB123&variation_id=7&offset=20")).json()
   expect(ml.fetchMlApi.mock.calls[2][0]).toBe("/products/MLB100/items?offset=20&limit=20")
@@ -224,4 +242,234 @@ it("returns only verified product metadata when seller access is restricted", as
   const { data } = await (await query()).json()
   expect(data).toMatchObject({ productName: "Ferro", partial: true, restricted: true, offers: [] })
   expect(ml.fetchMlApi).toHaveBeenCalledTimes(2)
+})
+
+const itemEntry = (itemId: string, overrides: Record<string, unknown> = {}) => ({
+  status_code: 200,
+  id: itemId,
+  body: {
+    ...row,
+    id: itemId,
+    item_id: itemId,
+    site_id: "MLB",
+    catalog_product_id: meta.id,
+    status: "active",
+    catalog_listing: true,
+    ...overrides,
+  },
+})
+
+it("enriches a partial catalog with validated item IDs, keeping stock buckets separate from seller metrics", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: row })
+    .mockResolvedValueOnce(
+      page([{ ...row, shipping: { logistic_type: "xd_drop_off", tags: ["self_service_in"] } }]),
+    )
+    .mockResolvedValueOnce([
+      itemEntry(row.item_id, {
+        shipping: { logistic_type: "xd_drop_off" },
+        seller_address: {
+          state: { id: "BR-SP" },
+          city: { name: "São Paulo" },
+          address_line: "private",
+        },
+      }),
+      itemEntry("MLB222", {
+        available_quantity: 1,
+        shipping: { logistic_type: "drop_off", tags: ["self_service_available"] },
+      }),
+      itemEntry("MLB333", { available_quantity: 5000 }),
+      itemEntry("MLB444", { available_quantity: 5 }),
+      itemEntry("MLB555", { available_quantity: 1, variations: [{ id: 1 }] }),
+      itemEntry("MLB666", { catalog_product_id: "MLB777" }),
+      itemEntry("MLB777"),
+    ])
+    .mockResolvedValueOnce([
+      {
+        status_code: 200,
+        body: {
+          id: 42,
+          nickname: "Loja",
+          seller_reputation: { power_seller_status: "gold", level_id: "5_green" },
+          address: { city: "Curitiba", state: "BR-PR", address: "private" },
+        },
+      },
+    ])
+  const { data } = await (
+    await query("product_id=MLB100&candidate_ids=MLB111,MLB222,MLB333,MLB444,MLB555,MLB666")
+  ).json()
+  expect(data).toMatchObject({
+    partial: true,
+    validationStopped: false,
+    winnerDetails: { itemId: "MLB111", sellerId: "42", price: 259.99, currency: "BRL" },
+    offers: [
+      {
+        stock: "51–100",
+        sold: null,
+        city: "São Paulo",
+        state: "SP",
+        logistics: "xd_drop_off",
+        flexActive: true,
+        medal: "gold",
+        winner: true,
+      },
+      {
+        stock: "1–50",
+        sold: null,
+        city: "Curitiba",
+        state: "PR",
+        logistics: "drop_off",
+        flexActive: false,
+        winner: false,
+      },
+      { stock: "5.001–50.000", sold: null },
+      { stock: null },
+      { stock: null },
+    ],
+  })
+  expect(data.historyScope).toMatch(/^[a-f0-9]{64}$/)
+  expect(JSON.stringify(data)).not.toContain("private")
+  expect(ml.fetchMlApi.mock.calls.map(([url]) => url)).toEqual([
+    "/products/MLB100",
+    "/products/MLB100/items?offset=0&limit=20",
+    "/items/bulk?ids=MLB111%2CMLB222%2CMLB333%2CMLB444%2CMLB555%2CMLB666",
+    "/users/bulk?ids=42",
+  ])
+})
+it("accepts exact units only for the token owner and verifies their shared first place", async () => {
+  ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "private-token" })
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockResolvedValueOnce(page([row, { ...row, item_id: "MLB222", seller_id: 111 }]))
+    .mockResolvedValueOnce([
+      itemEntry(row.item_id, { available_quantity: 1, sold_quantity: 27 }),
+      itemEntry("MLB222", { seller_id: 111, available_quantity: 1, sold_quantity: 27 }),
+    ])
+    .mockResolvedValueOnce({
+      item_id: row.item_id,
+      status: "sharing_first_place",
+      catalog_product_id: meta.id,
+      current_price: row.price,
+      currency_id: "BRL",
+    })
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { stock: "1", sold: 27, winner: true, sharedWinner: true },
+    { stock: "1–50", sold: null, winner: false, sharedWinner: false },
+  ])
+  expect(ml.fetchMlApi.mock.calls.filter(([url]) => url.includes("price_to_win"))).toHaveLength(1)
+  expect(ml.fetchMlApi.mock.calls[3][0]).toBe("/items/MLB111/price_to_win?version=v2")
+})
+it.each([
+  { catalog_product_id: "MLB222" },
+  { current_price: 5 },
+  { currency_id: "USD" },
+  { consistent: false },
+  { item_id: "MLB444" },
+])("rejects an inconsistent shared lead %o", async (override) => {
+  ml.getValidMlConnection.mockResolvedValue({ mlUserId: "42", accessToken: "token" })
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockResolvedValueOnce(page([row]))
+    .mockResolvedValueOnce([itemEntry(row.item_id, { variations: [{ id: 12 }] })])
+    .mockResolvedValueOnce({
+      item_id: row.item_id,
+      status: "sharing_first_place",
+      current_price: row.price,
+      currency_id: "BRL",
+      ...override,
+    })
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { winner: false, sharedWinner: false, stock: null, sold: null },
+  ])
+})
+it.each([
+  { seller_id: 99 },
+  { price: 1 },
+  { currency_id: "USD" },
+  { status: "paused" },
+  { catalog_product_id: "MLB444" },
+  { site_id: "MLA" },
+])("does not expose inconsistent winner metadata %o", async (override) => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: { ...row, ...override } })
+    .mockResolvedValueOnce(page([row]))
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({ winnerId: null, winnerDetails: null, offers: [{ winner: false }] })
+})
+it("isolates optional fields and declines out-of-scope batch metadata", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockResolvedValueOnce(
+      page([
+        { ...row, shipping: { logistic_type: "unrecognized", tags: ["self_service_in"] } },
+        { ...row, item_id: "MLB222", shipping: { tags: ["self_service_available"] } },
+        { ...row, item_id: "MLB333", shipping: { tags: ["self_service_out"] } },
+        { ...row, item_id: "MLB444", shipping: { tags: ["self_service_out", "self_service_in"] } },
+      ]),
+    )
+    .mockResolvedValueOnce([
+      itemEntry(row.item_id, { seller_id: 92 }),
+      { ...itemEntry("MLB222"), id: "MLB333" },
+      { status_code: 403 },
+    ])
+    .mockResolvedValueOnce([
+      {
+        status_code: 200,
+        body: {
+          id: 42,
+          address: { state: "AR-SP" },
+          seller_reputation: { level_id: "unknown", power_seller_status: "silver" },
+        },
+      },
+    ])
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({
+    validationStopped: true,
+    winnerId: null,
+    offers: [
+      {
+        stock: null,
+        flexActive: true,
+        logistics: "self_service",
+        medal: "silver",
+        reputation: null,
+        state: null,
+      },
+      { stock: null, flexActive: false, logistics: null },
+      { flexActive: false, logistics: null },
+      { flexActive: null, logistics: null },
+    ],
+  })
+})
+it("does not retry a throttled catalog or make optional requests after throttling", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, name: "Ferro" })
+    .mockRejectedValueOnce({ status: 429 })
+  const { data } = await (await query("product_id=MLB100&candidate_ids=MLB111")).json()
+  expect(data).toMatchObject({ validationStopped: true, partial: true, offers: [] })
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(2)
+})
+it("uses ME1 only when explicitly returned and leaves contradictory Flex status unresolved", async () => {
+  ml.fetchMlApi.mockResolvedValueOnce({ id: meta.id }).mockResolvedValueOnce(
+    page([
+      { ...row, shipping: { mode: "me1", logistic_type: "default" } },
+      { ...row, item_id: "MLB222", shipping: { mode: "me2" } },
+      {
+        ...row,
+        item_id: "MLB333",
+        shipping: { logistic_type: "self_service", tags: ["self_service_out"] },
+      },
+      { ...row, item_id: "MLB444", shipping: { logistic_type: "self_service" } },
+    ]),
+  )
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { logistics: "me1", flexActive: null },
+    { logistics: null, flexActive: null },
+    { logistics: null, flexActive: null },
+    { logistics: "self_service", flexActive: true },
+  ])
 })

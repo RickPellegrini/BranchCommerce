@@ -22,8 +22,6 @@
  #offers th{background:#f5f8f6;position:sticky;top:0;color:var(--muted);font-size:12px;font-weight:550}
  #offers td:first-child{font-weight:600;overflow-wrap:anywhere}
  #offers td:nth-child(2),#offers th:nth-child(2){text-align:right;font-weight:650;white-space:nowrap}
- #offers .winner{background:#effaf2}
- #offers .winner small:not(.detail){display:block;color:#0b6b44;font-size:11px}
  #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#eff3f6;color:#465d68;padding:3px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
  #offers .fulfillment{color:#007349;background:#daf6e8;font-weight:800;font-style:italic}
  #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
@@ -35,24 +33,80 @@
  #offers .interest{color:#087352}
  #offers td:nth-child(3){max-width:175px;line-height:1.4}
  #moreOffers{margin:12px auto}
- @media(max-width:540px){
- #offers .top{padding:14px;gap:8px} #offers .top>.ico{display:none}
- #offers h2{font-size:15px}
+
+ #offers{width:min(925px,95vw);font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums}
+ #offers .top{padding:16px 19px}
+ #offers .top div{min-width:0}
+ #offers h2{font-size:16px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ #offers .toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:11px 16px;border-bottom:1px solid var(--stroke)}
+ #offers select,#offers .action{min-width:0;max-width:195px;background:white;border:1px solid var(--stroke);font:inherit;font-size:12px;font-weight:550;color:#294b40;padding:7px 9px;border-radius:8px;cursor:pointer}
+ #offers select:focus-visible,#offers summary:focus-visible{outline:2px solid var(--primary)}
+ #offers select:disabled{display:none}
+ #offers .action:hover,#offers select:hover{background:var(--light)}
+ #offers #offerHistoryToggle[hidden]+#offerHelpToggle{margin-left:auto}
+ #offers #offerHelpToggle{font-weight:700;border-radius:50%;width:29px;height:29px;padding:0}
+ #offers #offerHelp,#offers #offerHistory{background:#f5faf7;color:#35584c;border-bottom:1px solid var(--stroke);padding:12px 16px;font-size:12px;max-height:25dvh;overflow:auto}
+ #offers #offerHistory{background:#f7fafc}
+ #offers #offerHistoryList>div{padding:3px 0;display:flex;gap:8px;justify-content:space-between}
+ #offers #offerHistoryList span{text-align:right}
+ #offers .foot{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--stroke);font-size:11px;color:var(--muted)}
+ #offers #offerLink{background:transparent;padding:0;font-size:12px}
+ #offers #offerHistoryToggle{margin-left:auto;color:var(--primary)}
+ #offers #offerHistoryToggle[aria-expanded=true]{background:var(--tint)}
+ #offers #offerEmpty{padding:18px;color:var(--muted);text-align:center}
+ #offers th,#offers td{padding:11px 14px;vertical-align:middle}
+ #offers th{z-index:1}
+ #offers .winner{background:#eefaf1;box-shadow:inset 3px 0 #289560}
+ #offers .winning{display:flex;align-items:center;gap:4px;font-size:11px;color:#106749;margin-top:3px}
+ #offers .winning svg{width:14px;height:14px;color:#a66b0e}
+ #offers .level{display:flex;align-items:center;gap:6px;margin-top:3px}
+ #offers .level i{display:inline-block;width:43px;height:4px;border-radius:2px;background:linear-gradient(to right,#ef6959 0 17%,transparent 17% 21%,#fb984a 21% 38%, transparent 38% 42%,#e2bc17 42% 59%,transparent 59% 63%,#89c466 63% 80%,transparent 80% 84%,#049064 84%);position:relative}
+ #offers .level i:after{content:'';position:absolute;width:6px;height:6px;top:-2px;border:1px solid white;border-radius:50%;box-shadow:0 0 0 1px currentColor;background:currentColor;left:var(--pos)}
+ #offers .r1 i{--pos:0%;color:#c05041}#offers .r2 i{--pos:21%;color:#dc7119}#offers .r3 i{--pos:42%;color:#b7990c}#offers .r4 i{--pos:63%;color:#5e993b}#offers .r5 i{--pos:84%;color:#038055}
+ #offers .medal{color:#6d4a0b;font-size:11px;font-weight:600;display:block}
+ #offers .xd_drop_off{color:#654498;background:#f4edfe}
+ #offers .cross_docking{color:#974e11;background:#fff0da}
+ #offers .number{font-weight:550;white-space:nowrap;text-align:right}
+ #offers .location{font-size:11px;color:var(--muted);display:block;font-weight:450;margin-top:3px}
+ #offers .type{color:#64429b;background:#f1edfa}
+ #offers .classic{color:#20596f;background:#edf6fa}
+ #offers .scroll{min-height:0}
+ #offers .mobileName{display:none}
+ @media(max-width:735px){
+ #offers .top{padding:12px;gap:8px} #offers .top>.ico{display:none}
+ #offers h2{font-size:14px}
+ #offers .toolbar{padding:8px 10px;gap:5px}
+ #offers select{font-size:11px;max-width:43%;padding:7px 4px}
+ #offers .action{font-size:11px}
  #offers thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #offers tbody,#offers table{display:block}
- #offers tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:12px 14px;border-bottom:1px solid var(--stroke)}
+ #offers tbody tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,42%);gap:7px;padding:12px 14px;border-bottom:1px solid var(--stroke)}
  #offers td{border:0;padding:0} #offers td:nth-child(even){text-align:right}
+ #offers .number{text-align:left;white-space:normal}
+ #offers .mobileName{display:block;color:var(--muted);font-size:11px;font-weight:400}
+ #offers .foot{padding:8px 12px}
  }
  </style>
  <dialog id="offers" aria-labelledby="offersTitle" lang="pt-BR">
  <div class="top">${people}<div><h2 id="offersTitle">Concorrentes do catálogo</h2><div role="status" id="offerStatus"></div></div><button id="closeOffers" type="button" aria-label="Fechar" autofocus>×</button></div>
- <div class="scroll"><table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col">Entrega</th><th scope="col">Logística</th></tr></thead>
+ <div class="toolbar" id="offerFilters" hidden>
+ <select id="byMode" aria-label="Filtrar por logística"></select>
+ <select id="byState" aria-label="Filtrar por estado"></select>
+ <select id="bySeller" aria-label="Filtrar por vendedor"></select>
+ <button class="action" type="button" id="clearFilters" hidden>Limpar</button>
+ <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
+ <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
+ </div>
+ <div id="offerHelp" hidden>O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal e a entrega depende do destino. Estoque pode ser uma faixa. Unidades vendidas pertencem ao anúncio, não à loja inteira. O traço indica um dado sem confirmação. Cada consulta atualiza a lista.</div>
+ <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
+ <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
+ <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
+ <table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
- <a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a>
+ <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
  </dialog>`
-
   const origin = "https://www.mercadolivre.com.br"
   const levels = {
     "1_red": "Vermelha",
@@ -87,7 +141,72 @@
     }
     return null
   }
-  function readPublic(doc) {
+
+  // Only consume explicit Offer data already attached to this page. An
+  // AggregateOffer or a Product's stock cannot stand in for any one seller.
+  function structuredAvailability(doc, product) {
+    const confirmed = new Map()
+    for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+      if (script.textContent.length > 500000) continue
+      let root
+      try {
+        root = JSON.parse(script.textContent)
+      } catch {
+        continue
+      }
+      const nodes = [].concat(root || []).flatMap((n) => n?.["@graph"] || n)
+      for (const node of nodes) {
+        const offers = node?.["@type"] === "Product" ? [].concat(node.offers || []) : [node]
+        for (const offer of offers) {
+          if (offer?.["@type"] !== "Offer" || offer.priceCurrency !== "BRL" || !offer.url) continue
+          let url
+          try {
+            url = new URL(offer.url, origin)
+          } catch {
+            continue
+          }
+          if (
+            url.origin !== origin ||
+            !url.pathname.replace(/\/$/, "").endsWith("/p/" + product) ||
+            url.username ||
+            url.password
+          )
+            continue
+          const ids = url.searchParams.getAll("item_id")
+          if (
+            ids.length !== 1 ||
+            !/^MLB\d{1,18}$/.test(ids[0]) ||
+            ids[0] === product ||
+            url.searchParams.has("variation_id") ||
+            url.searchParams.has("pdp_filters")
+          )
+            continue
+          const id = ids[0]
+          if (!/^https?:\/\/schema\.org\/InStock$/.test(offer.availability)) {
+            confirmed.set(id, null)
+            continue
+          }
+          const price = Number(offer.price)
+          if (!(price > 0) || (confirmed.has(id) && confirmed.get(id) !== price))
+            confirmed.set(id, null)
+          else confirmed.set(id, price)
+        }
+      }
+    }
+    return confirmed
+  }
+  function visibleQuantity(card) {
+    const node = card.querySelector(".ui-pdp-s-available-quantity__title")
+    // Detached markup can contain CSS-hidden placeholders. Require actual layout.
+    if (!node?.getClientRects?.().length || node.closest("[hidden],[aria-hidden=true]")) return null
+    const value = node.innerText.trim().replace(/\s+/g, " ")
+    if (/^última unidade!?$/i.test(value)) return "Última unidade"
+    const units = value.match(/^\(?(\+?[1-9]\d{0,5}) (?:unidades? |un\. )?disponíve(?:l|is)\)?$/i)
+    return units?.[1] || null
+  }
+
+  function readPublic(doc, product) {
+    const availability = structuredAvailability(doc, product)
     const found = new Map(),
       conflicts = new Set()
     for (const card of doc.querySelectorAll(".ui-pdp-s-table__row")) {
@@ -107,7 +226,8 @@
         nickname.length > 128 ||
         url.username ||
         url.password ||
-        !/^MLB\d+$/.test(itemId) ||
+        itemId === product ||
+        !/^MLB\d{1,18}$/.test(itemId) ||
         url.searchParams.getAll("item_id").length !== 1
       )
         continue
@@ -152,6 +272,8 @@
         delivery,
         payment,
         sales,
+        stock:
+          visibleQuantity(card) ?? (availability.get(itemId) === value / 100 ? "Disponível" : null),
         itemId,
         nickname,
         price: value / 100,
@@ -168,16 +290,17 @@
     for (const id of conflicts) found.delete(id)
     return found
   }
-  async function publicPage(product) {
+  async function publicPage(product, signal) {
     const empty = new Map()
     if (location.origin !== origin || !/^MLB\d+$/.test(product)) return empty
     const suffix = "/p/" + product + "/s"
     try {
-      if (location.pathname.replace(/\/$/, "").endsWith(suffix)) return readPublic(document)
+      if (location.pathname.replace(/\/$/, "").endsWith(suffix))
+        return readPublic(document, product)
       const res = await fetch(origin + suffix, {
         mode: "same-origin",
         cache: "no-store",
-        signal: AbortSignal.timeout(5500),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
       })
       if (!res.ok || !res.headers.get("content-type")?.includes("text/html")) return empty
       const target = new URL(res.url)
@@ -185,36 +308,12 @@
         return empty
       const template = document.createElement("template")
       template.innerHTML = await res.text()
-      return readPublic(template.content)
+      return readPublic(template.content, product)
     } catch {
       return empty
     }
   }
-  function combine(rows, visible) {
-    const merged = new Map(visible)
-    const stores = new Map()
-    for (const row of rows.values()) {
-      const card = visible.get(row.itemId)
-      if (!card || (card.sellerId && card.sellerId !== row.sellerId)) {
-        merged.set(row.itemId, row)
-        continue
-      }
-      stores.set(card.store, row.sellerId)
-      merged.set(row.itemId, {
-        ...row,
-        store: card.store,
-        delivery: card.delivery,
-        sales: card.sales,
-        payment: card.price === row.price ? card.payment : null,
-        official: card.official,
-        nickname: card.nickname,
-        logistics: row.logistics || card.logistics,
-      })
-    }
-    const sorted = [...merged.values()].sort((a, b) => a.price - b.price)
-    const n = new Set(sorted.map((r) => r.sellerId || stores.get(r.store) || r.store)).size
-    return { sorted, n }
-  }
+
   const modes = {
     fulfillment: "FULL",
     self_service: "Flex",
@@ -223,23 +322,93 @@
     drop_off: "Postagem",
     custom: "Próprio",
     turbo: "Turbo",
+    me1: "ME1",
+  }
+  const plans = { gold_pro: "Premium", gold_special: "Clássico" }
+  const medals = {
+    platinum: "MercadoLíder Platinum",
+    gold: "MercadoLíder Gold",
+    silver: "MercadoLíder",
+  }
+  const labelFor = (dict, key) => (Object.hasOwn(dict, key) ? dict[key] : null)
+  const clock = (at) =>
+    new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+  function combine(rows, visible, winner) {
+    const merged = new Map(),
+      stores = new Map()
+    for (const card of visible.values()) {
+      const won =
+        winner?.itemId === card.itemId &&
+        winner.currency === "BRL" &&
+        winner.price === card.price &&
+        !!card.sellerId &&
+        card.sellerId === winner.sellerId
+      merged.set(card.itemId, { ...card, winner: won })
+    }
+    for (const row of rows.values()) {
+      const card = visible.get(row.itemId)
+      if (!card || (card.sellerId && card.sellerId !== row.sellerId)) {
+        merged.set(row.itemId, { ...row })
+        continue
+      }
+      if (!stores.has(card.store)) stores.set(card.store, new Set())
+      stores.get(card.store).add(row.sellerId)
+      const samePrice = card.price === row.price
+      merged.set(row.itemId, {
+        ...row,
+        store: card.store,
+        official: row.official ?? card.official,
+        nickname: row.nickname || card.nickname,
+        stock: row.stock ?? (samePrice ? card.stock : null),
+        delivery: card.delivery,
+        payment: samePrice ? card.payment : null,
+        logistics:
+          row.logistics ||
+          (row.flexActive === false && card.logistics === "self_service" ? null : card.logistics),
+      })
+    }
+    const sorted = [...merged.values()].sort(
+      (a, b) =>
+        Number(!!b.winner) - Number(!!a.winner) ||
+        a.price - b.price ||
+        a.itemId.localeCompare(b.itemId),
+    )
+    for (const r of sorted) {
+      const ids = stores.get(r.store)
+      r.storeKey = r.sellerId || (ids?.size === 1 ? [...ids][0] : r.store)
+      r.nickname = r.nickname || "Vendedor " + r.sellerId
+      if (!r.logistics && r.flexActive === true) r.logistics = "self_service"
+    }
+    return sorted
   }
   function bind({ $, money, request, alive, read, company }) {
     const modal = $("offers"),
       trigger = $("seeOffers"),
       status = $("offerStatus"),
       body = $("offerRows"),
-      more = $("moreOffers")
-    let generation = 0
-    const reset = (offer = {}) => {
+      more = $("moreOffers"),
+      link = $("offerLink")
+    const filters = [
+      [$("byMode"), "Logística", (r) => r.logistics, (r) => labelFor(modes, r.logistics)],
+      [$("byState"), "Estado", (r) => r.state, (r) => r.state],
+      [$("bySeller"), "Vendedor", (r) => r.storeKey, (r) => r.nickname],
+    ]
+    let generation = 0,
+      controller
+    const close = () => {
       generation++
+      controller?.abort()
       if (modal.open) modal.close()
+    }
+    const reset = (offer = {}) => {
+      close()
       trigger.hidden = !(offer.product_id || offer.item_id)
     }
-    $("closeOffers").onclick = () => modal.close()
+    $("closeOffers").onclick = close
     modal.onclick = (e) => {
-      if (e.target === modal) modal.close()
+      if (e.target === modal) close()
     }
+    modal.oncancel = close
     const add = (node, tag, text, style = "") => {
       const el = document.createElement(tag)
       el.textContent = text
@@ -247,140 +416,193 @@
       node.append(el)
       return el
     }
-    const badge = (tr, labels, key) => {
-      const cell = add(tr, "td", "")
-      if (!Object.hasOwn(labels, key)) {
-        cell.textContent = "—"
-        return
+    function panel(key, show) {
+      $(key).hidden = !show
+      $(key + "Toggle").setAttribute("aria-expanded", String(show))
+    }
+    for (const key of ["offerHistory", "offerHelp"]) {
+      $(key + "Toggle").onclick = () => {
+        panel(key, $(key).hidden)
+        panel(key === "offerHistory" ? "offerHelp" : "offerHistory", false)
       }
-      const pill = add(cell, "span", labels[key], "pill " + key)
-      if (key === "fulfillment")
-        pill.insertAdjacentHTML(
-          "afterbegin",
-          '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
+    }
+    function cell(tr, show, value, name, style = "") {
+      const el = add(tr, "td", value ?? "—", style)
+      el.hidden = !show
+      if (show && value == null) el.title = "Sem confirmação para esta oferta"
+      if (show && name) add(el, "span", name, "mobileName")
+      return el
+    }
+    function sellerCell(tr, row) {
+      const seller = add(tr, "td", row.store ? "" : row.nickname)
+      if (row.store) {
+        const a = add(seller, "a", row.nickname + " ↗")
+        a.href = row.store
+        a.target = "_blank"
+        a.rel = "noopener noreferrer"
+      }
+      if (row.official) add(seller, "small", "Loja oficial", "official")
+      const level = labelFor(levels, row.reputation)
+      if (level) {
+        const rating = add(
+          seller,
+          "small",
+          "Reputação " + level.toLowerCase(),
+          "level r" + row.reputation[0],
         )
+        add(rating, "i", "")
+      }
+      const medal = labelFor(medals, row.medal)
+      if (medal) add(seller, "small", medal, "medal")
+      if (row.winner) {
+        const mark = add(
+          seller,
+          "small",
+          row.sharedWinner ? "Liderança compartilhada" : "Oferta vencedora",
+          "winning",
+        )
+        mark.insertAdjacentHTML(
+          "afterbegin",
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 4 4-7 4 7 5-4-2 11H5zM5 21h14"/></svg>',
+        )
+      }
+      if (row.city || row.state)
+        add(seller, "small", [row.city, row.state].filter(Boolean).join(", "), "location")
+      if (row.sales) add(seller, "small", row.sales + " na loja", "detail")
+    }
+    function paintHistory(history, list) {
+      const box = $("offerHistoryList")
+      box.replaceChildren()
+      const names = new Map(list.map((r) => [r.itemId, r.nickname]))
+      const records = history.filter(
+        (r) =>
+          names.has(r.itemId) &&
+          Number.isFinite(r.at) &&
+          r.at > Date.now() - 21600000 &&
+          Number.isFinite(r.price),
+      )
+      for (const r of records) {
+        const line = add(box, "div", "")
+        add(line, "strong", clock(r.at) + " · " + names.get(r.itemId))
+        add(
+          line,
+          "span",
+          [
+            money(r.price),
+            r.stock != null ? "Estoque " + r.stock : null,
+            r.winner ? "Liderança confirmada" : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        )
+      }
+      if (!records.length) add(box, "p", "Sem registros recentes para as ofertas exibidas.")
     }
     trigger.onclick = () => {
       if (modal.open || !alive()) return
       const { item_id, variation_id, product_id, candidate_ids } = read()
-      const link = $("offerLink")
-      link.hidden = true
-      $("offersTitle").textContent = "Concorrentes do catálogo"
       const seq = ++generation,
-        rows = new Map()
+        rows = new Map(),
+        history = new Map()
+      controller = new AbortController()
+      const signal = controller.signal
       let org = company(),
         product = product_id,
-        winnerId,
         visible = new Map(),
+        winnerId,
+        winner,
+        ticket,
         offset = 0,
         partial = false,
-        busy = false
-      body.replaceChildren()
-      $("offerTable").hidden = more.hidden = true
-      status.textContent = "Consultando ofertas…"
-      modal.showModal()
-      const load = async () => {
-        if (busy) return
-        busy = true
-        more.disabled = true
-        more.textContent = "Carregando…"
-        const reading = offset === 0 && product ? publicPage(product) : null
-        const result = await request("BRANCH_CATALOG", {
-          item_id,
-          variation_id,
-          product_id,
-          candidate_ids,
-          organizationId: org,
-          offset,
-        })
-        if (offset === 0 && result?.ok && result.productId)
-          visible = await (reading ?? publicPage(result.productId))
-        if (seq !== generation || !modal.open || !alive()) return
+        busy = false,
+        restricted = false,
+        historyNote = ""
+      function valid() {
+        if (seq !== generation || !modal.open || !alive()) return false
         const now = read()
         if (
           now.product_id !== product_id ||
           now.item_id !== item_id ||
-          now.variation_id !== variation_id
+          now.variation_id !== variation_id ||
+          (org && company() && org !== company())
         ) {
           reset(now)
-          return
+          return false
         }
-        busy = false
-        more.disabled = false
-        more.textContent = "Carregar mais"
-        if (
-          !result?.ok ||
-          !Array.isArray(result.offers) ||
-          !result.organizationId ||
-          !result.productId ||
-          (org && org !== result.organizationId) ||
-          (company() && company() !== result.organizationId) ||
-          (offset > 0 && result.winnerId !== winnerId) ||
-          (product && product !== result.productId)
-        ) {
-          body.replaceChildren()
-          $("offerTable").hidden = true
-          status.textContent = result?.error || "Não foi possível confirmar o catálogo."
-          more.hidden = true
-          return
-        }
-        if ((result.partial || visible.size) && /^MLB\d+$/.test(result.productId)) {
-          const page = new URL(location.href)
-          const own =
-            page.hostname.endsWith(".mercadolivre.com.br") &&
-            page.pathname.replace(/\/$/, "").endsWith("/p/" + result.productId)
-          link.href =
-            (own
-              ? page.origin + page.pathname.replace(/\/$/, "")
-              : "https://www.mercadolivre.com.br/p/" + result.productId) + "/s"
-          link.hidden = false
-        }
-        winnerId = result.winnerId
-        org = result.organizationId
-        product = result.productId
-        const count = rows.size
-        for (const row of result.offers) {
-          if (rows.has(row.itemId)) partial = true
-          else rows.set(row.itemId, row)
-        }
-        partial ||= result.partial || (offset > 0 && rows.size === count)
-        more.hidden = !(result.nextOffset > offset && (offset === 0 || rows.size > count))
-        offset = result.nextOffset
-        const { sorted, n } = combine(rows, visible)
-        $("offersTitle").textContent = result.productName || "Concorrentes do catálogo"
-        status.textContent = sorted.length
+        return true
+      }
+      function clear() {
+        body.replaceChildren()
+        $("offerTable").hidden =
+          $("offerFilters").hidden =
+          $("offerHistoryToggle").hidden =
+          $("offerFoot").hidden =
+          $("offerEmpty").hidden =
+          link.hidden =
+          more.hidden =
+            true
+        panel("offerHistory", false)
+        panel("offerHelp", false)
+      }
+      clear()
+      for (const [el] of filters) el.value = ""
+      $("offersTitle").textContent = "Concorrentes do catálogo"
+      status.textContent = "Consultando ofertas…"
+      $("offerTime").textContent = ""
+      modal.showModal()
+      function paint(updateFilters = true) {
+        const all = combine(rows, visible, winner)
+        if (updateFilters)
+          for (const [select, name, key, label] of filters) {
+            const selected = select.value,
+              choices = new Map()
+            for (const row of all) if (key(row) && label(row)) choices.set(key(row), label(row))
+            select.replaceChildren()
+            add(select, "option", name).value = ""
+            for (const [id, description] of [...choices].sort((a, b) =>
+              a[1].localeCompare(b[1], "pt-BR"),
+            ))
+              add(select, "option", description).value = id
+            select.disabled = !choices.size
+            select.value = choices.has(selected) ? selected : ""
+          }
+        const list = all.filter((r) =>
+          filters.every(([select, , key]) => !select.value || key(r) === select.value),
+        )
+        const n = new Set(list.map((r) => r.storeKey)).size
+        const filtered = filters.some(([el]) => !!el.value)
+        $("clearFilters").hidden = !filtered
+        $("offerFilters").hidden = !all.length
+        $("offerEmpty").hidden = !all.length || !!list.length
+        $("offerTable").hidden = !list.length
+        $("offerFoot").hidden = !all.length && link.hidden
+        status.textContent = all.length
           ? n +
             (n === 1 ? " loja" : " lojas") +
             " · " +
-            sorted.length +
-            (sorted.length === 1 ? " anúncio exibido" : " anúncios exibidos") +
-            (visible.size ? " · Página pública" : !more.hidden || partial ? " · Lista parcial" : "")
-          : partial || !more.hidden
-            ? "Nenhuma oferta confirmada nesta página."
-            : "Nenhuma oferta no catálogo."
-        if (!sorted.length && result.partial && result.productName) {
-          $("offersTitle").textContent = result.productName
-          status.textContent = result.restricted
-            ? "O Mercado Livre restringiu a lista de vendedores."
-            : "Não foi possível confirmar os vendedores."
+            list.length +
+            (filtered ? " de " + all.length : "") +
+            (list.length === 1 && !filtered ? " anúncio exibido" : " anúncios exibidos") +
+            (busy ? " · Atualizando…" : !more.hidden || partial ? " · Lista parcial" : "")
+          : busy
+            ? "Consultando ofertas…"
+            : restricted
+              ? "Consulte as ofertas disponíveis no Mercado Livre."
+              : partial || !more.hidden
+                ? "Nenhuma oferta confirmada nesta página."
+                : "Nenhuma oferta no catálogo."
+        const fields = {
+          colDelivery: all.some((r) => r.delivery),
+          colMode: all.some((r) => labelFor(modes, r.logistics)),
+          colStock: all.some((r) => r.stock != null),
+          colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
+          colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
+        for (const [key, shown] of Object.entries(fields)) $(key).hidden = !shown
         body.replaceChildren()
-        for (const row of sorted) {
-          const won = row.winner || (!rows.has(row.itemId) && winnerId === row.itemId)
-          const tr = add(body, "tr", "", won ? "winner" : "")
-          const seller = add(tr, "td", row.nickname || "ID " + row.sellerId)
-          if (row.store) {
-            seller.textContent = ""
-            const anchor = add(seller, "a", row.nickname + " ↗")
-            anchor.href = row.store
-            anchor.target = "_blank"
-            anchor.rel = "noopener noreferrer"
-          }
-          if (row.official) add(seller, "small", "Loja oficial", "official")
-          if (Object.hasOwn(levels, row.reputation))
-            add(seller, "small", "Reputação " + levels[row.reputation].toLowerCase(), "level")
-          if (won) add(seller, "small", "Oferta vencedora")
-          if (row.sales) add(seller, "small", row.sales + " na loja", "detail")
+        for (const row of list) {
+          const tr = add(body, "tr", "", row.winner ? "winner" : "")
+          sellerCell(tr, row)
           const price = add(tr, "td", money(row.price))
           price.title = rows.has(row.itemId) ? "Preço do catálogo" : "Preço na página de ofertas"
           if (row.payment)
@@ -390,11 +612,174 @@
               row.payment,
               /sem juros/i.test(row.payment) ? "detail interest" : "detail",
             )
-          add(tr, "td", row.delivery || "—").title =
-            "Prazo exibido para o destino selecionado no Mercado Livre"
-          badge(tr, modes, row.logistics)
+          cell(tr, fields.colDelivery, row.delivery)
+          const mode = labelFor(modes, row.logistics)
+          const target = cell(tr, fields.colMode, mode ? "" : null)
+          if (mode) {
+            const pill = add(target, "span", mode, "pill " + row.logistics)
+            if (row.logistics === "fulfillment")
+              pill.insertAdjacentHTML(
+                "afterbegin",
+                '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
+              )
+          }
+          cell(tr, fields.colStock, row.stock, "Estoque", "number")
+          cell(
+            tr,
+            fields.colSold,
+            Number.isSafeInteger(row.sold) && row.sold >= 0
+              ? row.sold.toLocaleString("pt-BR")
+              : null,
+            "Vendidos",
+            "number",
+          )
+          const plan = labelFor(plans, row.plan)
+          const planCell = cell(tr, fields.colPlan, plan ? "" : null)
+          if (plan)
+            add(planCell, "span", plan, "pill " + (row.plan === "gold_pro" ? "type" : "classic"))
         }
-        $("offerTable").hidden = !sorted.length
+        if (historyNote) $("offerHistoryList").textContent = historyNote
+        else
+          paintHistory(
+            [...history.values()].sort((a, b) => b.at - a.at),
+            list,
+          )
+      }
+      for (const [el] of filters) el.onchange = () => paint(false)
+      $("clearFilters").onclick = () => {
+        for (const [el] of filters) el.value = ""
+        paint(false)
+      }
+      $("clearHistory").onclick = async () => {
+        if (!ticket || !valid()) return
+        const result = await request("BRANCH_CATALOG_HISTORY", { ticket, clear: true })
+        if (!valid()) return
+        if (result?.ok) history.clear()
+        historyNote = result?.ok ? "Histórico apagado." : "Abra a consulta novamente para apagar."
+        $("offerHistoryList").textContent = historyNote
+      }
+
+      const load = async () => {
+        if (busy || !valid()) return
+        busy = true
+        more.disabled = true
+        more.textContent = "Carregando…"
+        const first = offset === 0
+        // The public list is already read only on demand. Give a fast page
+        // a short head start so its IDs can be checked in the same batch.
+        let responseReady = false
+        const readVisible = async (id) => {
+          const cards = await publicPage(id, signal)
+          if (signal.aborted || !valid() || !cards.size) return
+          visible = cards
+          if (
+            responseReady ||
+            (org &&
+              product_id &&
+              !variation_id &&
+              location.pathname.replace(/\/$/, "").endsWith("/p/" + id))
+          )
+            paint()
+        }
+        const page = first && product ? readVisible(product) : null
+        if (page) await Promise.race([page, new Promise((resolve) => setTimeout(resolve, 350))])
+        if (!valid()) return
+        const candidates = first
+          ? candidate_ids ||
+            [...visible.keys()]
+              .filter((id) => id !== product && id !== item_id)
+              .slice(0, 19)
+              .join(",") ||
+            undefined
+          : undefined
+        const result = await request("BRANCH_CATALOG", {
+          item_id,
+          variation_id,
+          product_id,
+          candidate_ids: candidates,
+          organizationId: org,
+          offset,
+        })
+        if (!valid()) return
+        if (
+          !result?.ok ||
+          !Array.isArray(result.offers) ||
+          !result.organizationId ||
+          !/^MLB\d{1,18}$/.test(result.productId) ||
+          (org && org !== result.organizationId) ||
+          (company() && company() !== result.organizationId) ||
+          (!first && result.winnerId !== winnerId) ||
+          (product && product !== result.productId)
+        ) {
+          closePending()
+          status.textContent = result?.error || "O catálogo mudou. Abra a consulta novamente."
+          return
+        }
+        function closePending() {
+          controller.abort()
+          clear()
+          busy = false
+        }
+        responseReady = true
+        org = result.organizationId
+        product = result.productId
+        winnerId = result.winnerId
+        winner = result.winnerDetails
+        restricted = !!result.restricted
+        if (result.productName) $("offersTitle").textContent = result.productName
+        const count = rows.size
+        for (const row of result.offers) {
+          if (
+            !/^MLB\d{1,18}$/.test(row.itemId) ||
+            !row.sellerId ||
+            !Number.isFinite(row.price) ||
+            row.price <= 0 ||
+            rows.has(row.itemId)
+          )
+            partial = true
+          else rows.set(row.itemId, row)
+        }
+        partial ||= !!result.partial || (!first && rows.size === count)
+        more.hidden = !(result.nextOffset > offset && (first || rows.size > count))
+        offset = result.nextOffset
+        if (first) {
+          if (rows.size) paint()
+          await (page ?? readVisible(product))
+          if (!valid()) return
+        }
+        if (visible.size || partial || !rows.size) {
+          link.href = origin + "/p/" + product + "/s"
+          link.hidden = false
+        }
+        partial ||= [...visible.keys()].some((id) => !rows.has(id))
+        busy = false
+        more.disabled = false
+        more.textContent = "Carregar mais"
+        $("offerTime").textContent = "Consultado às " + clock(Date.now()) + " · Atualiza ao abrir"
+        paint()
+        if (!result.historyTicket || !(rows.size || visible.size)) return
+        ticket = result.historyTicket
+        const entries = first ? combine(rows, visible, winner) : result.offers
+        const saved = await request("BRANCH_CATALOG_HISTORY", {
+          ticket,
+          rows: entries.slice(0, 500).map(({ itemId, price }) => ({ itemId, price })),
+        })
+        if (
+          !valid() ||
+          ticket !== result.historyTicket ||
+          !saved?.ok ||
+          !Array.isArray(saved.history)
+        )
+          return
+        for (const entry of saved.history) history.set(entry.itemId + "-" + entry.at, entry)
+        historyNote = ""
+        $("offerHistoryToggle").hidden = !history.size
+        paintHistory(
+          [...history.values()].sort((a, b) => b.at - a.at),
+          combine(rows, visible, winner).filter((r) =>
+            filters.every(([select, , key]) => !select.value || key(r) === select.value),
+          ),
+        )
       }
       more.onclick = load
       return load()
