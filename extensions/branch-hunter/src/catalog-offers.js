@@ -5,7 +5,10 @@
   const button = `<button type="button" id="seeOffers" aria-haspopup="dialog" hidden>${people}Ver concorrentes<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
   const stockTools = globalThis.BranchOfferStock
   const dialog = `<style>
- ${stockTools.css}
+ #offers .stockData{min-width:78px;font-weight:650;white-space:nowrap}
+ #offers .stockExact,#offers .stockReported{color:#09654b}
+ #offers .stockLower,#offers .stockRange{color:#245f98}
+ #offers .stockMuted{color:var(--muted);font-weight:450}
  #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
  #seeOffers:hover,#moreOffers:hover{background:#dff3e8;border-color:#71b49a}
  #offers {margin:auto;width:min(710px,94vw);max-width:none;max-height:85dvh;overflow:hidden;border:none;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 20px 70px #072d2533; font:inherit}
@@ -29,11 +32,11 @@
  #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
  #offers a{color:#09654b;text-decoration:underline;text-underline-offset:3px}
  #offers .official,#offers .level{display:block;font-size:11px;color:#1465aa}
- #offers .level{color:#465d68} #offers td:nth-child(3){color:var(--muted);font-size:12px}
+ #offers .level{color:#465d68} #offers td:nth-child(4){color:var(--muted);font-size:12px}
  #offers [hidden]{display:none!important}
  #offers .detail{display:block;color:var(--muted);font-weight:400;font-size:11px;line-height:1.4;margin-top:3px;white-space:normal}
  #offers .interest{color:#087352}
- #offers td:nth-child(3){max-width:175px;line-height:1.4}
+ #offers td:nth-child(4){max-width:175px;line-height:1.4}
  #moreOffers{margin:12px auto}
 
  #offers{width:min(925px,95vw);font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums}
@@ -96,17 +99,15 @@
  <select id="byState" aria-label="Filtrar por estado"></select>
  <select id="bySeller" aria-label="Filtrar por vendedor"></select>
  <button class="action" type="button" id="clearFilters" hidden>Limpar</button>
- ${stockTools.toggle}
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- ${stockTools.panel}
- <div id="offerHelp" hidden>O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal e a entrega depende do destino. Estoque pode ser uma faixa. ≈ indica uma quantidade aproximada e ≥ indica o mínimo visto para compra. A conferência vale só enquanto este painel estiver aberto. Não some anúncios da mesma loja. Unidades vendidas pertencem ao anúncio, não à loja inteira. O traço indica um dado sem confirmação. Cada consulta atualiza a lista.</div>
+ <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada, ≥ mínimo disponível para compra, — sem confirmação. Um intervalo mostra a faixa informada. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
  <table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th><th scope="col" id="colCheck" hidden>Aparece?</th></tr></thead>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
@@ -191,25 +192,26 @@
             continue
           }
           const price = Number(offer.price)
-          if (!(price > 0) || (confirmed.has(id) && confirmed.get(id) !== price))
+          const inventory = stockTools.inventory(offer.inventoryLevel)
+          const previous = confirmed.get(id)
+          if (
+            !Number.isFinite(price) ||
+            price <= 0 ||
+            (confirmed.has(id) &&
+              (!previous ||
+                previous.price !== price ||
+                previous.inventory?.low !== inventory?.low ||
+                previous.inventory?.high !== inventory?.high))
+          )
             confirmed.set(id, null)
-          else confirmed.set(id, price)
+          else confirmed.set(id, { price, inventory })
         }
       }
     }
     return confirmed
   }
-  function visibleQuantity(card) {
-    const node = card.querySelector(".ui-pdp-s-available-quantity__title")
-    // Detached markup can contain CSS-hidden placeholders. Require actual layout.
-    if (!node?.getClientRects?.().length || node.closest("[hidden],[aria-hidden=true]")) return null
-    const value = node.innerText.trim().replace(/\s+/g, " ")
-    if (/^última unidade!?$/i.test(value)) return "Última unidade"
-    const units = value.match(/^\(?(\+?[1-9]\d{0,5}) (?:unidades? |un\. )?disponíve(?:l|is)\)?$/i)
-    return units?.[1] || null
-  }
-
-  function readPublic(doc, product) {
+  function readPublic(doc, product, page) {
+    const selected = stockTools.selection(doc, page)
     const availability = structuredAvailability(doc, product)
     const found = new Map(),
       conflicts = new Set()
@@ -272,12 +274,19 @@
         ".ui-pdp-seller__header__subtitle",
         /^\+?[\d.,]+(?: (?:mil|M|milhões))? vendas?$/i,
       )
+      const meta = availability.get(itemId)
+      const matched = meta?.price === value / 100 ? meta : null
+      const ignoreMain =
+        (availability.has(itemId) && !matched) || url.searchParams.has("variation_id")
       const row = {
         delivery,
         payment,
         sales,
-        stock:
-          visibleQuantity(card) ?? (availability.get(itemId) === value / 100 ? "Disponível" : null),
+        ignoreMain,
+        publicUnits: ignoreMain
+          ? null
+          : stockTools.fromCard(card, doc === document, matched, selected),
+        inStock: !ignoreMain && !!matched,
         itemId,
         nickname,
         price: value / 100,
@@ -300,7 +309,7 @@
     const suffix = "/p/" + product + "/s"
     try {
       if (location.pathname.replace(/\/$/, "").endsWith(suffix))
-        return readPublic(document, product)
+        return readPublic(document, product, new URL(location.href))
       const res = await fetch(origin + suffix, {
         mode: "same-origin",
         cache: "no-store",
@@ -312,7 +321,7 @@
         return empty
       const template = document.createElement("template")
       template.innerHTML = await res.text()
-      return readPublic(template.content, product)
+      return readPublic(template.content, product, target)
     } catch {
       return empty
     }
@@ -352,7 +361,7 @@
     for (const row of rows.values()) {
       const card = visible.get(row.itemId)
       if (!card || (card.sellerId && card.sellerId !== row.sellerId)) {
-        merged.set(row.itemId, { ...row })
+        merged.set(row.itemId, { ...row, ignoreMain: !!card })
         continue
       }
       if (!stores.has(card.store)) stores.set(card.store, new Set())
@@ -363,7 +372,9 @@
         store: card.store,
         official: row.official ?? card.official,
         nickname: row.nickname || card.nickname,
-        stock: row.stock ?? (samePrice ? card.stock : null),
+        ignoreMain: !samePrice || card.ignoreMain,
+        publicUnits: samePrice ? card.publicUnits : null,
+        inStock: samePrice && card.inStock,
         delivery: card.delivery,
         payment: samePrice ? card.payment : null,
         logistics:
@@ -398,10 +409,8 @@
       [$("bySeller"), "Vendedor", (r) => r.storeKey, (r) => r.nickname],
     ]
     let generation = 0,
-      controller,
-      stock
+      controller
     const close = () => {
-      stock?.clear()
       generation++
       controller?.abort()
       if (modal.open) modal.close()
@@ -537,15 +546,8 @@
         }
         return true
       }
-      stock = stockTools.create({
-        $,
-        product: () => product,
-        valid,
-        refresh: () => paint(false),
-        add,
-      })
+      let mainUnits = !variation_id && product ? stockTools.primary(product, item_id) : null
       function clear() {
-        stock.clear()
         body.replaceChildren()
         $("offerTable").hidden =
           $("offerFilters").hidden =
@@ -605,12 +607,10 @@
               : partial || !more.hidden
                 ? "Nenhuma oferta confirmada nesta página."
                 : "Nenhuma oferta no catálogo."
-        // With a variation the bridge confirms its catalog before returning.
-        const checking = stock.prepare(list, !busy && !!product && !signal.aborted)
         const fields = {
           colDelivery: all.some((r) => r.delivery),
           colMode: all.some((r) => labelFor(modes, r.logistics)),
-          colStock: all.some((r) => stock.describe(r).value != null),
+          colStock: true,
           colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
           colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
@@ -628,7 +628,16 @@
               row.payment,
               /sem juros/i.test(row.payment) ? "detail interest" : "detail",
             )
-          cell(tr, fields.colDelivery, row.delivery)
+          const quantity = stockTools.describe(row, mainUnits)
+          const stockCell = cell(
+            tr,
+            fields.colStock,
+            quantity.value,
+            "Estoque",
+            "number stockData " + quantity.style,
+          )
+          if (quantity.hint) stockCell.title = quantity.hint
+          cell(tr, fields.colDelivery, row.delivery, "Entrega")
           const mode = labelFor(modes, row.logistics)
           const target = cell(tr, fields.colMode, mode ? "" : null)
           if (mode) {
@@ -639,15 +648,6 @@
                 '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
               )
           }
-          const quantity = stock.describe(row)
-          const stockCell = cell(
-            tr,
-            fields.colStock,
-            quantity.value,
-            "Estoque",
-            "number " + quantity.style,
-          )
-          if (quantity.hint) stockCell.title = quantity.hint
           cell(
             tr,
             fields.colSold,
@@ -661,7 +661,6 @@
           const planCell = cell(tr, fields.colPlan, plan ? "" : null)
           if (plan)
             add(planCell, "span", plan, "pill " + (row.plan === "gold_pro" ? "type" : "classic"))
-          if (checking) stock.answer(tr, row)
         }
         if (historyNote) $("offerHistoryList").textContent = historyNote
         else
@@ -672,11 +671,9 @@
       }
       for (const [el] of filters)
         el.onchange = () => {
-          stock.resetDraft()
           paint(false)
         }
       $("clearFilters").onclick = () => {
-        stock.resetDraft()
         for (const [el] of filters) el.value = ""
         paint(false)
       }
@@ -692,19 +689,21 @@
       const load = async () => {
         if (busy || !valid()) return
         busy = true
-        if (offset) {
-          stock.resetDraft()
-          paint(false)
-        }
+        if (offset) paint(false)
         more.disabled = true
         more.textContent = "Carregando…"
         const first = offset === 0
-        // The public list is already read only on demand. Give a fast page
-        // a short head start so its IDs can be checked in the same batch.
+        // Use the IDs from this same list even when it takes more than 350 ms.
+        // The page already has a deadline and shares this dialog's abort signal.
         let responseReady = false
         const readVisible = async (id) => {
           const cards = await publicPage(id, signal)
           if (signal.aborted || !valid() || !cards.size) return
+          if (variation_id)
+            for (const card of cards.values()) {
+              card.publicUnits = null
+              card.inStock = false
+            }
           visible = cards
           if (
             responseReady ||
@@ -716,13 +715,13 @@
             paint()
         }
         const page = first && product ? readVisible(product) : null
-        if (page) await Promise.race([page, new Promise((resolve) => setTimeout(resolve, 350))])
+        if (page && !candidate_ids) await page
         if (!valid()) return
         const candidates = first
           ? candidate_ids ||
             [...visible.keys()]
               .filter((id) => id !== product && id !== item_id)
-              .slice(0, 19)
+              .slice(0, item_id ? 19 : 20)
               .join(",") ||
             undefined
           : undefined
@@ -757,6 +756,7 @@
         responseReady = true
         org = result.organizationId
         product = result.productId
+        if (first && !variation_id) mainUnits = stockTools.primary(product, item_id)
         winnerId = result.winnerId
         winner = result.winnerDetails
         restricted = !!result.restricted

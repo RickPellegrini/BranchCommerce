@@ -1,339 +1,247 @@
-// One check lives inside an open comparison. No polling, navigation, remote
-// reads or persistence here. Only the user opens the quantity filter.
+// Per-offer only. No second request, price simulation, seller totals or shared cache.
 ;(() => {
-  const ceiling = 100
   const origin = "https://www.mercadolivre.com.br"
-  const filterUrl = (product, qty) => {
-    if (!/^MLB\d{1,18}$/.test(product) || !Number.isInteger(qty) || qty < 1 || qty > ceiling)
-      return null
-    const path = location.origin === origin && location.pathname.replace(/\/$/, "")
-    const base = "/p/" + product
-    const prefix = path && path.endsWith(base) ? path : base
-    const url = new URL(origin + prefix + "/s")
-    url.searchParams.set("quantity", String(qty))
-    return url.href
+  const usable = (n) => Number.isSafeInteger(n) && n > 0 && n < 1000000
+  const integer = (v) => {
+    const n = typeof v === "string" && /^[1-9]\d{0,5}$/.test(v) ? Number(v) : v
+    return usable(n) ? n : null
+  }
+  const blocked =
+    '[hidden],[aria-hidden="true"],[inert],del,s,[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]'
+  const visible = (node) => !node.closest(blocked) && !!node.getClientRects?.().length
+
+  function stockLabel(value) {
+    const label = value
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/^\((.*)\)$/, "$1")
+      .trim()
+    if (/^(?:última unidade|resta (?:só )?1 unidade)!?$/iu.test(label)) return { low: 1, high: 1 }
+    const m =
+      label.match(
+        /^(?:(?:estoque disponível|estoque|disponíve(?:l|is))\s*:\s*)?(\+|mais de )?([1-9]\d{0,5})(\+)?\s*(?:(?:unidades?|un\.)\s*)?disponíve(?:l|is)\.?$/iu,
+      ) ||
+      label.match(
+        /^(?:restam|resta|últimas|estoque disponível:?|em estoque:?)\s+(\+)?([1-9]\d{0,5})(\+)?\s*unidades?[!.]?$/iu,
+      )
+    if (!m) return null
+    const n = Number(m[2])
+    return { low: n, high: m[1] || m[3] ? null : n }
   }
 
-  // Keep each listing distinct, even when one shop has identical prices.
-  function bounds(checks, id) {
+  // A filter or a purchase input expresses a requested quantity, not inventory.
+  // Read only the explicit availability label. An inert <template> has no layout;
+  // do not treat hidden controls, generic numbers or a detached last-unit
+  // placeholder as evidence.
+  function labels(container, selectors, rendered) {
+    const values = []
+    for (const node of container.querySelectorAll(selectors)) {
+      if (node.closest(blocked) || (rendered && !visible(node))) continue
+      const text = (rendered ? node.innerText : node.textContent)?.trim() || ""
+      if (!rendered && !/\d/.test(text)) continue
+      const parsed = stockLabel(text)
+      if (parsed) values.push(parsed)
+    }
+    return values
+  }
+
+  // The item's actual inventory is independent of eligibleQuantity, max order
+  // size, soldQuantity, or totals for a Product / AggregateOffer.
+  function inventory(level) {
+    if (!level || level["@type"] !== "QuantitativeValue") return null
+    if (level.unitCode != null && !/^(?:C62|H87|EA|PCE)$/i.test(level.unitCode)) return null
+    if (
+      level.unitText != null &&
+      !/^(?:un\.?|unidades?|units?|peças?|pieces?)$/iu.test(level.unitText)
+    )
+      return null
+    const lower = integer(level.minValue),
+      upper = integer(level.maxValue),
+      n = integer(level.value)
+    if ((level.minValue != null && !lower) || (level.maxValue != null && !upper)) return null
+    if (level.value != null) {
+      if (!n || (lower && lower > n) || (upper && upper < n)) return null
+      return { low: n, high: n }
+    }
+    if (!lower || (upper && upper < lower)) return null
+    return { low: lower, high: upper }
+  }
+
+  function intersection(values) {
     let low = 0,
       high = Infinity
-    for (const { qty, answers } of checks) {
-      if (answers.get(id) === true) low = Math.max(low, qty)
-      if (answers.get(id) === false) high = Math.min(high, qty)
+    for (const entry of values) {
+      if (!entry) continue
+      low = Math.max(low, entry.low)
+      high = Math.min(high, entry.high ?? Infinity)
     }
-    return { low, high }
+    if (!low || high < low) return null
+    return { low, high: high === Infinity ? null : high }
   }
-
-  function canCheck(row) {
-    return !/^(?:\d+|Última unidade)$/iu.test(row.stock ?? "")
+  // A native quantity filter only proves a lower bound for rows where the
+  // marketplace actually offers the purchase. Never vary the filter or buy.
+  function selection(doc, page) {
+    const triggers = doc.querySelectorAll('.ui-pdp-buybox__quantity__trigger[role="combobox"]')
+    if (triggers.length !== 1 || triggers[0].closest(blocked)) return null
+    const trigger = triggers[0]
+    if (doc === document && !visible(trigger)) return null
+    const label = trigger.getAttribute("aria-label") || trigger.textContent
+    const match = label?.trim().match(/^Quantidade:\s*([1-9]\d{0,2})\s*unidades?$/iu)
+    if (!match) return null
+    const levels = page.searchParams.getAll("quantity")
+    if (levels.length > 1 || (levels.length ? levels[0] !== match[1] : match[1] !== "1"))
+      return null
+    return Number(match[1])
   }
-  function describe(row, checks) {
-    const saved = { value: row.stock, hint: "", style: "" }
-    if (!canCheck(row)) return saved
-    const { low, high } = bounds(checks, row.itemId)
-    if (low >= high)
-      return {
-        value: "Rever",
-        hint: "As respostas se contradizem. Desfaça a última conferência ou recomece.",
-        style: "conflict",
-      }
-    if (low) {
-      const cutoff = high === low + 1
-      const explanation = cutoff
-        ? "Apareceu com " + low + " e saiu com " + high + " unidades."
-        : "Apareceu na consulta de " + low + " unidades."
-      return {
-        value: (cutoff ? "≈ " : "≥ ") + low,
-        hint:
-          explanation +
-          " Disponibilidade para compra nesta consulta. O estoque físico pode ser diferente." +
-          (row.stock ? " Informação original da oferta — " + row.stock + "." : ""),
-        style: "checked",
-      }
-    }
+  function buyable(card, rendered, count) {
+    if (!count) return null
+    const buttons = card.querySelectorAll("button.ui-pdp-action--primary")
+    const button = buttons[0]
     if (
-      Number.isSafeInteger(row.reportedQuantity) &&
-      row.reportedQuantity > 0 &&
-      row.reportedQuantity < 1000000 &&
-      row.winner
-    ) {
-      return {
-        value: "≈ " + row.reportedQuantity.toLocaleString("pt-BR"),
-        hint:
-          "Quantidade informada para a oferta vencedora. Pode variar conforme o destino." +
-          (row.stock ? " Faixa da oferta — " + row.stock + "." : ""),
-        style: "reported",
-      }
-    }
-    return saved
-  }
-  // Split the remaining interval. Start small and double only while the
-  // buyer has not yet encountered an upper bound. Never schedule a request.
-  function suggest(checks, list) {
-    const options = new Map()
-    const last = checks.at(-1)?.answers
-    // If one store was checked, narrow that store's interval first.
-    const active = list.filter((row) => last?.has(row.itemId))
-    for (const row of active.length ? active : list) {
-      if (!canCheck(row)) continue
-      const { low, high } = bounds(checks, row.itemId)
-      if (low >= ceiling || low + 1 >= high) continue
-      const qty = Number.isFinite(high)
-        ? Math.floor((low + high) / 2)
-        : low
-          ? Math.min(ceiling, low * 2)
-          : 5
-      options.set(qty, (options.get(qty) || 0) + 1)
-    }
-    if (!options.size && active.length && active.length < list.length) {
-      return suggest(
-        checks,
-        list.filter((row) => !last.has(row.itemId)),
-      )
-    }
-    return [...options.keys()].sort((a, b) => options.get(b) - options.get(a) || a - b)[0]
-  }
-
-  // Optional batch input. Inspect only a list the user explicitly pastes.
-  // The template is inert and never mounted. Do not retain the clipboard,
-  // accept names alone, or infer absences from an incomplete selection.
-  function pastedIds(data, product, qty, list) {
-    const text = data?.getData("text/plain") || ""
-    const html = data?.getData("text/html") || ""
-    if (!html || html.length > 2000000 || text.length > 200000) return []
-    const amounts = [...text.matchAll(/\bquantidade\s*:\s*(\d+)\s*unidades?\b/giu)]
-    if (amounts.length !== 1 || Number(amounts[0][1]) !== qty) return []
-    const template = document.createElement("template")
-    template.innerHTML = html
-    const links = template.content.querySelectorAll("a[href]")
-    if (links.length > 2000) return []
-    const candidates = new Map(
-      list.filter((r) => canCheck(r) && r.store).map((r) => [r.itemId, r.store]),
+      buttons.length !== 1 ||
+      button.closest(blocked + ', [disabled], [aria-disabled="true"]') ||
+      (rendered && !visible(button)) ||
+      !/^comprar agora$/iu.test(button.textContent.trim().replace(/\s+/g, " "))
     )
-    const found = new Set()
-    let sameProduct = false
-    for (const a of links) {
-      if (a.closest("[hidden],[aria-hidden=true]")) continue
-      let url
-      try {
-        url = new URL(a.getAttribute("href"))
-      } catch {
-        continue
-      }
-      if (url.username || url.password) continue
-      const path = url.pathname.replace(/\/$/, "")
-      if (url.origin === origin && path.endsWith("/p/" + product)) sameProduct = true
-      const ids = url.searchParams.getAll("item_id")
-      if (ids.length === 1 && candidates.get(ids[0]) === url.origin + path) found.add(ids[0])
-    }
-    return sameProduct ? [...found] : []
+      return null
+    return { low: count, high: null }
   }
-
-  const css = `
-  #offers #stockToggle {color:var(--primary);display:flex;align-items:center;gap:5px}
-  #offers #stockToggle[aria-expanded=true] {background:var(--tint);border-color:#83bda9}
-  #offers #stockCheck {background:#f4faf7;border-bottom:1px solid var(--stroke);padding:11px 16px;font-size:12px;max-height:33dvh;overflow:auto}
-  #offers .stockTools {display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-  #offers #stockCheck input {border:1px solid #b7d1c6;border-radius:7px;padding:6px;font-size:13px;background:white;width:62px}
-  #offers #stockCheck .action,#offers .decision .action {min-height:31px}
-  #offers #stockOpen {text-decoration:none;background:#11694f;color:#fff;border-color:#11694f}
-  #offers .decision{white-space:nowrap;padding-inline:8px}
-  #offers .decision button{min-width:36px;margin:1px}
-  #offers .decision [aria-pressed=true]{background:#d6f6e6;color:#075940;border-color:#55a586}
-  #offers .decision .absent[aria-pressed=true]{background:#f9ebdf;color:#833d13;border-color:#d39a73}
-  #offers #stockCheck button:disabled{cursor:default;opacity:.52}
-  #offers .stockNote{margin:7px 0 0;color:#34594c;line-height:1.5}
-  #offers .number.checked{color:#07644a;font-weight:700}
-  #offers .number.reported{color:#235da5}
-  #offers .number.conflict{color:#9e3d0e}
-  #offers #stockNote{border-radius:5px}
-  #offers #stockCheck :focus-visible,#offers .decision button:focus-visible{outline:2px solid #237c62;outline-offset:2px}
-  @media(max-width:735px){#offers #stockCheck{padding:9px 11px}#offers .decision{padding:0}#offers .decision .action{padding:6px 9px}}
-  `
-  const toggle = `<button type="button" class="action" id="stockToggle" aria-controls="stockCheck" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m12 3 9 5v9l-9 5-9-5V8zM3 8l9 5 9-5m-9 5v9M7.5 5.5l9 5"/></svg>Conferir estoque</button>`
-  const panel = `<section id="stockCheck" aria-label="Conferência por quantidade" hidden>
-    <div class="stockTools">
-      <label for="stockQty">Quantidade</label><input id="stockQty" type="number" inputmode="numeric" min="1" max="100" value="5" autocomplete="off">
-      <a class="action" id="stockOpen" target="_blank" rel="noopener noreferrer">Ver ofertas ↗</a>
-      <button type="button" class="action" id="stockSave" disabled>Confirmar</button>
-      <button type="button" class="action" id="stockRest" hidden>Marcar demais como ausentes</button>
-      <button type="button" class="action" id="stockUndo" hidden>Desfazer</button>
-      <button type="button" class="action" id="stockReset" hidden>Recomeçar</button>
-    </div>
-    <p id="stockNote" tabindex="0" role="status" class="stockNote"></p>
-  </section>`
-
-  function create({ $, product, valid, refresh, add }) {
-    const qty = $("stockQty"),
-      link = $("stockOpen"),
-      bar = $("stockCheck"),
-      trigger = $("stockToggle")
-    const draft = new Map(),
-      checks = []
-    let list = [],
-      opened = 0,
-      pasted = false
-    const quantity = () => (/^([1-9]\d?|100)$/.test(qty.value) ? Number(qty.value) : 0)
-    const note = (s) => {
-      $("stockNote").textContent = s
-    }
-    const resetDraft = () => {
-      opened = 0
-      pasted = false
-      draft.clear()
-    }
-    const show = (on) => {
-      bar.hidden = !on
-      trigger.setAttribute("aria-expanded", String(on))
-      resetDraft()
-    }
-    const sync = () => {
-      const q = quantity()
-      const url = filterUrl(product(), q)
-      link.hidden = !url
-      if (url) link.href = url
-      link.textContent = "Ver " + q + (q === 1 ? " unidade" : " unidades") + " ↗"
-      $("stockSave").disabled = !draft.size || !q || opened !== q
-      $("stockSave").textContent = draft.size ? "Confirmar (" + draft.size + ")" : "Confirmar"
-      $("stockUndo").hidden = !checks.length
-      $("stockReset").hidden = !checks.length && !draft.size
-      $("stockRest").hidden =
-        !pasted || !list.some((r) => canCheck(r) && r.store && !draft.has(r.itemId))
-    }
-    const start = () => {
-      resetDraft()
-      const next = suggest(checks, list)
-      if (next) qty.value = String(next)
-      note(
-        next
-          ? "Abra as ofertas e confira a mesma variação, o CEP e a quantidade. Só marque ausência se a lista estiver completa."
-          : "Confira os resultados. ≈ indica o limite observado e ≥ indica o mínimo disponível para compra.",
-      )
-      refresh()
-    }
-    const clear = () => {
-      checks.length = 0
-      show(false)
-      trigger.hidden = true
-      $("colCheck").hidden = true
-      note("")
-      qty.value = "5"
-    }
-    clear()
-    trigger.onclick = () => {
-      if (!valid()) return
-      show(bar.hidden)
-      if (!bar.hidden) {
-        for (const key of ["offerHelp", "offerHistory"]) {
-          $(key).hidden = true
-          $(key + "Toggle").setAttribute("aria-expanded", "false")
-        }
-        start()
-      } else refresh()
-    }
-    qty.oninput = () => {
-      if (!valid() || bar.hidden) return
-      resetDraft()
-      note(
-        quantity()
-          ? "Confira essa quantidade nas ofertas do mesmo produto e CEP."
-          : "Escolha um número inteiro de 1 a 100.",
-      )
-      refresh()
-    }
-    link.onclick = (e) => {
-      if (!valid() || bar.hidden || link.href !== filterUrl(product(), quantity())) {
-        e.preventDefault()
-        return
-      }
-      opened = quantity()
-      $("stockNote").focus?.({ preventScroll: true })
-      note(
-        "Na outra aba, use Ctrl+A e Ctrl+C. Volte e cole aqui com Ctrl+V ou marque Sim e Não por oferta. Ignore listas incompletas.",
-      )
-      refresh()
-    }
-    const paste = (e) => {
-      if (bar.hidden || !opened || !valid() || opened !== quantity() || e.target === qty) return
-      e.stopPropagation?.()
-      e.preventDefault()
-      const ids = pastedIds(e.clipboardData, product(), opened, list)
-      if (!ids.length) {
-        draft.clear()
-        pasted = false
-        refresh()
-        note(
-          "Não reconheci a lista. Confira a quantidade e o produto. Você também pode marcar as ofertas à mão.",
-        )
-        return
-      }
-      draft.clear()
-      for (const id of ids) draft.set(id, true)
-      pasted = true
-      refresh()
-      note(
-        "Confira as marcações. Só marque as demais como ausentes se conferiu a lista completa para essa quantidade.",
-      )
-    }
-    $("offers").onpaste = paste
-    $("stockRest").onclick = () => {
-      if (!valid() || !pasted || !opened || bar.hidden) return
-      for (const r of list)
-        if (canCheck(r) && r.store && !draft.has(r.itemId)) draft.set(r.itemId, false)
-      refresh()
-    }
-    $("stockSave").onclick = () => {
-      if (!valid() || !draft.size || !opened || opened !== quantity() || bar.hidden) return
-      checks.push({ qty: opened, answers: new Map(draft) })
-      start()
-    }
-    $("stockUndo").onclick = () => {
-      if (!valid() || bar.hidden) return
-      checks.pop()
-      start()
-    }
-    $("stockReset").onclick = () => {
-      if (!valid() || bar.hidden) return
-      checks.length = 0
-      start()
-    }
-    function prepare(rows, ready) {
-      list = rows
-      trigger.hidden = !ready || !rows.some(canCheck)
-      if (trigger.hidden) show(false)
-      const marking = !bar.hidden && !!opened
-      $("colCheck").hidden = !marking
-      if (!bar.hidden) sync()
-      return marking
-    }
-    function answer(tr, row) {
-      const td = add(tr, "td", "", "decision")
-      if (!canCheck(row)) return
-      const question = opened
-      add(td, "span", "Aparece?", "mobileName")
-      const options = []
-      for (const yes of [true, false]) {
-        const button = add(td, "button", yes ? "Sim" : "Não", yes ? "action" : "action absent")
-        button.type = "button"
-        button.setAttribute(
-          "aria-label",
-          row.nickname + " com " + opened + " un. — " + button.textContent,
-        )
-        button.setAttribute("aria-pressed", String(draft.get(row.itemId) === yes))
-        options.push(button)
-        button.onclick = () => {
-          if (!valid() || bar.hidden || !opened || question !== opened || !list.includes(row))
-            return
-          if (draft.get(row.itemId) === yes) draft.delete(row.itemId)
-          else draft.set(row.itemId, yes)
-          options[0].setAttribute("aria-pressed", String(draft.get(row.itemId) === true))
-          options[1].setAttribute("aria-pressed", String(draft.get(row.itemId) === false))
-          sync()
+  function fromCard(card, rendered, metadata, selected) {
+    const evidence = labels(
+      card,
+      ".ui-pdp-s-available-quantity__title, .ui-pdp-s-available-quantity__subtitle, .ui-pdp-buybox__quantity__available, .ui-pdp-buybox__quantity__available-quantity, [data-testid='available-quantity']",
+      rendered,
+    )
+    if (metadata?.inventory) evidence.push(metadata.inventory)
+    evidence.push(buyable(card, rendered, selected))
+    return intersection(evidence)
+  }
+  // Limit the measurement to the main purchase form. Resolve the listing by
+  // its unique seller link or the selected item when that link is absent.
+  function primary(product, selectedId) {
+    if (
+      location.origin !== origin ||
+      !location.pathname.replace(/\/$/, "").endsWith("/p/" + product)
+    )
+      return null
+    const results = []
+    for (const box of document.querySelectorAll(
+      '.ui-pdp-buybox, [data-testid="buy-box-container"]',
+    )) {
+      if (!visible(box)) continue
+      if (box.closest(".ui-pdp-s-table__row")) continue
+      const links = new Map()
+      let conflict = false
+      for (const a of box.querySelectorAll('a[href*="item_id="]')) {
+        if (!visible(a)) continue
+        try {
+          const u = new URL(a.getAttribute("href"), origin)
+          if (u.username || u.password) continue
+          const path = u.pathname.replace(/\/$/, "")
+          if (
+            !(u.origin === origin && /^\/(?:loja|pagina)\/[\w-]+$/.test(path)) &&
+            !(u.origin === "https://lista.mercadolivre.com.br" && /^\/_CustId_\d+$/.test(path))
+          )
+            continue
+          const ids = u.searchParams.getAll("item_id")
+          const store = u.origin + path
+          if (
+            ids.length !== 1 ||
+            !/^MLB\d{1,18}$/.test(ids[0]) ||
+            ids[0] === product ||
+            u.searchParams.has("variation_id") ||
+            (links.has(ids[0]) && links.get(ids[0]) !== store)
+          ) {
+            conflict = true
+            break
+          }
+          links.set(ids[0], store)
+        } catch {
+          /* Not a listing link */
         }
       }
+      const [id, store] = links.entries().next().value || [selectedId, null]
+      if (conflict || !id || links.size > 1 || (selectedId && selectedId !== id)) continue
+      const values = labels(
+        box,
+        '.ui-pdp-buybox__quantity__available, .ui-pdp-buybox__quantity__available-quantity, .ui-pdp-stock-information, [data-testid="available-quantity"], [role="combobox"] span',
+        true,
+      )
+      const value = intersection(values)
+      if (value) results.push({ id, store, value })
     }
-    return { clear, prepare, answer, resetDraft, describe: (row) => describe(row, checks) }
+    const first = results[0]
+    if (!first || results.some((r) => r.id !== first.id || r.store !== first.store)) return null
+    const value = intersection(results.map((r) => r.value))
+    return value ? { ...first, value } : null
   }
-  globalThis.BranchOfferStock = { css, toggle, panel, create }
+  function describe(row, main) {
+    const exact = typeof row.stock === "string" && /^\d+$/.test(row.stock)
+    if (exact)
+      return {
+        value: row.stock,
+        hint: "Estoque confirmado da conta conectada.",
+        style: "stockExact",
+      }
+    const reported =
+      integer(row.catalogQuantity) ?? (row.winner ? integer(row.reportedQuantity) : null)
+    const active =
+      main &&
+      !row.ignoreMain &&
+      main.id === row.itemId &&
+      (!main.store || !row.store || main.store === row.store)
+        ? main.value
+        : null
+    const range = typeof row.stock === "string" && row.stock.match(/^([\d.]+)–([\d.]+)$/)
+    const limits = range && {
+      low: Number(range[1].replaceAll(".", "")),
+      high: Number(range[2].replaceAll(".", "")),
+    }
+    const evidence = intersection([
+      limits,
+      reported && { low: reported, high: reported },
+      row.publicUnits,
+      active,
+    ])
+    const fallback = {
+      value: range ? row.stock : row.inStock ? "≥ 1" : null,
+      style: range ? "stockRange" : "stockMuted",
+      hint: range
+        ? "Faixa de unidades informada pelo Mercado Livre."
+        : row.inStock
+          ? "Oferta disponível, sem contagem confirmada."
+          : "",
+    }
+    if (!evidence || (!reported && !row.publicUnits && !active)) return fallback
+    const { low, high } = evidence
+    if (
+      low === high &&
+      !reported &&
+      ![row.publicUnits, active].some((v) => v?.low === v?.high && v?.low === low)
+    )
+      return fallback
+    const fmt = (n) => n.toLocaleString("pt-BR")
+    if (high === null)
+      return {
+        value: "≥ " + fmt(low),
+        hint:
+          "A oferta indica pelo menos " +
+          fmt(low) +
+          (low === 1 ? " unidade." : " unidades.") +
+          " O total pode ser maior.",
+        style: low === 1 ? "stockMuted" : "stockLower",
+      }
+    if (low !== high)
+      return {
+        value: fmt(low) + "–" + fmt(high),
+        hint: "Faixa disponível para esta oferta.",
+        style: "stockRange",
+      }
+    return {
+      value: "≈ " + fmt(low),
+      hint: "Quantidade indicada para esta oferta. Pode variar por destino e horário.",
+      style: "stockReported",
+    }
+  }
+  globalThis.BranchOfferStock = { primary, fromCard, inventory, describe, selection }
 })()

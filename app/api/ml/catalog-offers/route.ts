@@ -165,6 +165,18 @@ const singleItem = z.object({
   variation_id: z.null().optional(),
   variations: z.tuple([]).optional(),
 })
+// Only parse a quantity from a product offer. Items may invalidate that
+// evidence, but their available_quantity is never a source of this field.
+const catalogAvailability = singleItem.extend({
+  available_quantity: z
+    .number()
+    .int()
+    .positive()
+    .lt(1_000_000)
+    .refine((q) => !stockRanges.has(q)),
+})
+const winnerIdentity = z.object({ buy_box_winner: z.object({ item_id: id }) })
+
 function agreesWithItem(quantity: number, reference: number | null | undefined) {
   if (reference == null) return true
   if (!stockRanges.has(reference)) return quantity === reference
@@ -278,35 +290,42 @@ export async function GET(request: Request) {
       (!candidate.catalog_product_id || candidate.catalog_product_id === catalog)
         ? candidate
         : null
-    let reportedQuantity =
-      winner?.available_quantity &&
-      !stockRanges.has(winner.available_quantity) &&
-      winner.seller_id &&
-      mlUserId &&
-      winner.seller_id !== String(mlUserId) &&
+    const confirmedCatalog = !!info && !!mlUserId && !variation_id
+    const otherListing = (itemId: string, sellerId: string) =>
+      confirmedCatalog && sellerId !== String(mlUserId) && !(parentListing && item_id === itemId)
+    const winnerItemId = winnerIdentity.safeParse(meta).data?.buy_box_winner.item_id
+    const reportedQuantity =
+      winner?.seller_id &&
       winner.price &&
       winner.currency_id === "BRL" &&
-      !variation_id &&
-      !(parentListing && item_id === winner.item_id) &&
-      singleItem.safeParse(winner).success
-        ? winner.available_quantity
+      otherListing(winner.item_id, winner.seller_id)
+        ? catalogAvailability.safeParse(winner).data?.available_quantity
         : undefined
+    const quantities = new Map<string, number>()
+    const ambiguous = new Set<string>()
     const seen = new Set<string>()
     const rows = page.results.flatMap((raw) => {
       const row = offer.safeParse(raw).data
-      if (
-        reportedQuantity &&
-        winner &&
-        raw &&
-        typeof raw === "object" &&
-        "item_id" in raw &&
-        raw.item_id === winner.item_id &&
-        (!row ||
-          !matchesWinner(winner, row) ||
+      if (raw && typeof raw === "object" && "item_id" in raw && typeof raw.item_id === "string") {
+        const key = raw.item_id
+        if (
+          !row ||
+          seen.has(key) ||
+          (row.catalog_product_id && row.catalog_product_id !== catalog) ||
           !singleItem.safeParse(raw).success ||
-          (row.catalog_product_id && row.catalog_product_id !== catalog))
-      )
-        reportedQuantity = undefined
+          (key === winnerItemId &&
+            (!winner || !matchesWinner(winner, row) || !singleItem.safeParse(winner).success))
+        ) {
+          ambiguous.add(key)
+        } else if (otherListing(key, row.seller_id)) {
+          const quantity = catalogAvailability.safeParse(raw).data?.available_quantity
+          if (quantity != null) {
+            if (key === winnerItemId && reportedQuantity != null && quantity !== reportedQuantity)
+              ambiguous.add(key)
+            else quantities.set(key, quantity)
+          }
+        }
+      }
       if (
         !row ||
         row.item_id === catalog ||
@@ -336,20 +355,24 @@ export async function GET(request: Request) {
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
       for (const raw of Array.isArray(bulk) ? bulk : []) {
         const response = itemEntry.safeParse(raw).data
-        if (
-          reportedQuantity &&
-          winner &&
-          raw?.status_code === 200 &&
-          (raw.id === winner.item_id || raw.body?.id === winner.item_id) &&
-          (!response ||
-            response.body.id !== winner.item_id ||
-            (response.id && response.id !== winner.item_id) ||
-            response.body.catalog_product_id !== catalog ||
-            !singleItem.safeParse(response.body).success ||
-            !agreesWithItem(reportedQuantity, response.body.available_quantity) ||
-            details.has(winner.item_id))
-        )
-          reportedQuantity = undefined
+        if (raw?.status_code === 200) {
+          for (const key of new Set([raw.id, raw.body?.id])) {
+            const quantity =
+              quantities.get(key) ?? (key === winnerItemId ? reportedQuantity : undefined)
+            if (
+              quantity != null &&
+              (!response ||
+                response.body.id !== key ||
+                (response.body.item_id != null && response.body.item_id !== key) ||
+                (response.id && response.id !== key) ||
+                response.body.catalog_product_id !== catalog ||
+                !singleItem.safeParse(response.body).success ||
+                !agreesWithItem(quantity, response.body.available_quantity) ||
+                details.has(key))
+            )
+              ambiguous.add(key)
+          }
+        }
         if (!response) continue
         const body = response.body
         if (
@@ -360,11 +383,12 @@ export async function GET(request: Request) {
         )
           continue
         const detail = offer.safeParse({ ...body, item_id: body.id }).data
-        if (winner && winner.item_id === body.id && (!detail || !matchesWinner(winner, detail)))
-          reportedQuantity = undefined
+        if (!detail || (winner?.item_id === body.id && !matchesWinner(winner, detail)))
+          ambiguous.add(body.id)
         if (!detail) continue
         const listed = rows.find((r) => r.item_id === detail.item_id)
         if (listed && (listed.seller_id !== detail.seller_id || listed.price !== detail.price)) {
+          ambiguous.add(detail.item_id)
           if (winner?.item_id === detail.item_id) winner = null
           continue
         }
@@ -463,6 +487,7 @@ export async function GET(request: Request) {
       const sharedWinner = competition.get(r.item_id) === "sharing_first_place"
       const won = !!winner && matchesWinner(winner, r)
       const first = won ? offer.safeParse(winner).data : undefined
+      const catalogQuantity = ambiguous.has(r.item_id) ? undefined : quantities.get(r.item_id)
       const location = [
         r.seller_address,
         detail?.seller_address,
@@ -479,7 +504,10 @@ export async function GET(request: Request) {
         city: location?.city ?? null,
         state: location?.state ?? null,
         stock: stock.get(r.item_id) ?? null,
-        ...(won && reportedQuantity != null ? { reportedQuantity } : {}),
+        ...(won && reportedQuantity != null && !ambiguous.has(r.item_id)
+          ? { reportedQuantity }
+          : {}),
+        ...(catalogQuantity != null ? { catalogQuantity } : {}),
         sold: sold.get(r.item_id) ?? null,
         price: r.price,
         plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,

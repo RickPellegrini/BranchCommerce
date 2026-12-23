@@ -272,8 +272,106 @@ it("keeps the winner's reported quantity separate from Items buckets and sibling
   const { data } = await (await query()).json()
   expect(data.offers[0]).toMatchObject({ winner: true, reportedQuantity: 18, stock: "1–50" })
   expect(data.offers[1]).not.toHaveProperty("reportedQuantity")
+  expect(data.offers[1].catalogQuantity).toBe(18)
   expect(data.winnerDetails).not.toHaveProperty("reportedQuantity")
   expect(ml.fetchMlApi).toHaveBeenCalledTimes(4)
+})
+const catalogSibling = { ...row, item_id: "MLB222", available_quantity: 4 }
+it("matches per-offer catalog counts by listing rather than shop or price, even if Items is restricted", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: reportedWinner })
+    .mockResolvedValueOnce(
+      page([
+        reportedWinner,
+        catalogSibling,
+        { ...catalogSibling, item_id: "MLB333", available_quantity: 14 },
+      ]),
+    )
+    .mockResolvedValueOnce([
+      itemEntry(row.item_id, { available_quantity: 1 }),
+      { id: "MLB222", status_code: 403 },
+      itemEntry("MLB333", { available_quantity: 1 }),
+    ])
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { itemId: "MLB111", reportedQuantity: 18, catalogQuantity: 18, stock: "1–50" },
+    { itemId: "MLB222", winner: false, catalogQuantity: 4, stock: null },
+    { itemId: "MLB333", winner: false, catalogQuantity: 14, stock: "1–50" },
+  ])
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(4)
+})
+it("does not copy values from recovered Items into product offer quantities", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce([itemEntry("MLB222", { available_quantity: 4 })])
+  const { data } = await (await query("product_id=MLB100&candidate_ids=MLB222")).json()
+  expect(data.offers[0].itemId).toBe("MLB222")
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
+})
+it("requires a verified catalog before reporting per-offer quantities", async () => {
+  ml.fetchMlApi.mockResolvedValueOnce(null).mockResolvedValueOnce(page([catalogSibling]))
+  const { data } = await (await query()).json()
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
+})
+it("keeps other offer facts while suppressing contradictions in the catalog and the winner", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: reportedWinner })
+    .mockResolvedValueOnce(
+      page([
+        { ...reportedWinner, available_quantity: 19 },
+        catalogSibling,
+        { ...catalogSibling, available_quantity: 6 },
+      ]),
+    )
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { winner: true, price: row.price },
+    { winner: false, price: catalogSibling.price },
+  ])
+  for (const offer of data.offers) {
+    expect(offer).not.toHaveProperty("reportedQuantity")
+    expect(offer).not.toHaveProperty("catalogQuantity")
+  }
+})
+it.each([
+  { variation_id: 8 },
+  { variations: [{ id: 7 }] },
+  { variations: null },
+  { price: 300 },
+  { seller_id: 72 },
+  { currency_id: "USD" },
+  { status: "paused" },
+  { catalog_product_id: "MLB900" },
+  { id: "MLB900" },
+  { item_id: "MLB900" },
+  { available_quantity: 0 },
+  { available_quantity: 50 },
+  { available_quantity: 8 },
+])("drops per-offer quantities on conflicting Items responses %o", async (override) => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockResolvedValueOnce(page([catalogSibling]))
+    .mockResolvedValueOnce([itemEntry("MLB222", { available_quantity: 1, ...override })])
+  const { data } = await (await query()).json()
+  expect(data.offers[0]).toMatchObject({ itemId: "MLB222", price: catalogSibling.price })
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
+})
+it.each([
+  { variation_id: 8 },
+  { variations: [{ id: 7 }] },
+  { variations: null },
+  { seller_id: 9999 },
+  ...[undefined, null, "4", 0, -4, 2.5, 1_000_000, 1, 50, 100, 150, 200, 250, 500, 5000, 50000].map(
+    (available_quantity) => ({ available_quantity }),
+  ),
+])("ignores non-specific, owned or invalid list quantities %o", async (override) => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockResolvedValueOnce(page([{ ...catalogSibling, ...override }]))
+  const { data } = await (await query()).json()
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
 })
 it("preserves the verified product winner quantity when the list is unavailable", async () => {
   ml.fetchMlApi
@@ -375,9 +473,10 @@ it("never attributes a parent quantity to a selected variation", async () => {
       variations: [{ id: 7, catalog_product_id: meta.id }],
     })
     .mockResolvedValueOnce({ ...meta, buy_box_winner: reportedWinner })
-    .mockResolvedValueOnce(page([row]))
+    .mockResolvedValueOnce(page([reportedWinner]))
   const { data } = await (await query("item_id=MLB111&variation_id=7")).json()
   expect(data.offers[0]).not.toHaveProperty("reportedQuantity")
+  expect(data.offers[0]).not.toHaveProperty("catalogQuantity")
 })
 
 it("enriches a partial catalog with validated item IDs, keeping stock buckets separate from seller metrics", async () => {

@@ -522,7 +522,6 @@
         render()
       }
     shadow.querySelectorAll("input").forEach((el) => {
-      if (el.id === "stockQty") return
       let previous = el.value
       el.addEventListener("focus", () => {
         previous = el.value

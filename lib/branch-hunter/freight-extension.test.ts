@@ -26,10 +26,6 @@ beforeAll(async () => {
 })
 afterEach(() => vi.useRealTimers())
 class ElementStub {
-  attributes: Record<string, string> = {}
-  setAttribute(name: string, value: string) {
-    this.attributes[name] = value
-  }
   children: ElementStub[] = []
   textContent = ""
   open = false
@@ -55,8 +51,6 @@ type Field = ElementStub & {
   hidden: boolean
   href?: string
   disabled?: boolean
-  oninput?: () => void
-  onpaste?: (e: unknown) => void
   onchange?: () => void
   onclick?: () => void
   events: Record<string, () => void>
@@ -174,6 +168,7 @@ function calculator(
     widgets[custom ? "custom" : "free"].events.input()
   }
   return {
+    document,
     readPage,
     widgets,
     input,
@@ -298,7 +293,7 @@ it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação
   expect(text("offerStatus")).toBe("1 loja · 2 anúncios exibidos · Lista parcial")
   expect(widgets.offerRows.children[0].children[1].textContent).toContain("410,00")
   expect(widgets.offerRows.children[0].children[0].children[0].textContent).toBe("Oferta vencedora")
-  expect(widgets.offerRows.children[0].children[3].children[0].textContent).toBe("FULL")
+  expect(widgets.offerRows.children[0].children[4].children[0].textContent).toBe("FULL")
   sendMessage.mockResolvedValueOnce({
     ...common,
     offers: [{ ...other, itemId: "MLB3", sellerId: "18", nickname: null, price: 390 }],
@@ -339,6 +334,8 @@ class TestTemplate {
     function wrap(el: import("cheerio").Cheerio<import("domhandler").AnyNode>): unknown {
       return {
         textContent: el.text(),
+        innerText: el.text(),
+        getClientRects: () => [1],
         getAttribute: (k: string) => el.attr(k),
         closest: (q: string) => el.closest(q).length > 0,
         querySelector: (q: string) => (el.find(q).length ? wrap(el.find(q).first()) : null),
@@ -405,11 +402,11 @@ it("lê preços à vista, lojas e Full só nas linhas públicas do produto confi
   expect(text("offerStatus")).not.toContain("MLB")
   expect(rows[0].children[0].children[2].textContent).toBe("+250 mil vendas na loja")
   expect(rows[0].children[1].children[0].textContent).toBe("8x R$33,75 sem juros")
-  expect(rows[0].children[2].textContent).toBe("Chegará grátis amanhã")
+  expect(rows[0].children[3].textContent).toBe("Chegará grátis amanhã")
   expect(rows[0].children[1].textContent).toContain("269,99")
-  expect(rows[0].children[3].children[0].textContent).toBe("FULL")
+  expect(rows[0].children[4].children[0].textContent).toBe("FULL")
   expect(rows[7].children[1].textContent).toContain("1.299,00")
-  expect(rows[7].children[3].textContent).toBe("—")
+  expect(rows[7].children[4].textContent).toBe("—")
   widgets.closeOffers.onclick?.()
   readPage.mockResolvedValueOnce(publicResponse(html, "MLB8"))
   sendMessage.mockResolvedValueOnce({ ...catalog, winnerId: "MLB1" })
@@ -456,12 +453,12 @@ it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", 
   await widgets.seeOffers.onclick?.()
   expect(
     widgets.offerRows.children.map(
-      (r) => r.children[3].children[0]?.textContent ?? r.children[3].textContent,
+      (r) => r.children[4].children[0]?.textContent ?? r.children[4].textContent,
     ),
   ).toEqual(["Flex", "Agência", "—", "—"])
 })
 
-it("filtra logística, estado e loja, destaca a liderança e mostra só colunas com dados", async () => {
+it("filtra logística, estado e loja, destaca a liderança e mostra o estoque e oculta campos opcionais vazios", async () => {
   const { widgets, sendMessage, readPage, text } = calculator("Ferro", 410, () => ({}))
   await vi.advanceTimersByTimeAsync(25)
   readPage.mockResolvedValueOnce(
@@ -531,8 +528,8 @@ it("filtra logística, estado e loja, destaca a liderança e mostra só colunas 
   expect(winner[0].children.map((e) => e.textContent)).toContain("Liderança compartilhada")
   expect(winner[1].textContent).toContain("304,00")
   expect(winner[1].children).toHaveLength(0)
-  expect(winner[3].children[0].textContent).toBe("Coleta")
-  expect(winner[4].textContent).toBe("0")
+  expect(winner[4].children[0].textContent).toBe("Coleta")
+  expect(winner[2].textContent).toBe("0")
   expect(winner[5].textContent).toBe("0")
   expect(winner[6].children[0].textContent).toBe("Premium")
   expect(second[0].children.map((e) => e.textContent)).toEqual([
@@ -540,11 +537,11 @@ it("filtra logística, estado e loja, destaca a liderança e mostra só colunas 
     "MercadoLíder Platinum",
     "Curitiba, PR",
   ])
-  expect(second[3].children[0].textContent).toBe("Agência")
-  expect(second[4].textContent).toBe("1–50")
+  expect(second[4].children[0].textContent).toBe("Agência")
+  expect(second[2].textContent).toBe("1–50")
   expect(second[5].textContent).toBe("—")
   expect(second[6].children[0].textContent).toBe("Clássico")
-  expect(third[3].children[0].textContent).toBe("Flex")
+  expect(third[4].children[0].textContent).toBe("Flex")
   expect(widgets.colSold.hidden).toBe(false)
   widgets.bySeller.value = "55"
   widgets.bySeller.onchange?.()
@@ -574,7 +571,7 @@ it("mostra ofertas públicas enquanto aguarda a confirmação e descarta linhas 
   expect(text("offerStatus")).toContain("Atualizando")
   expect(widgets.colSold.hidden).toBe(true)
   expect(widgets.colPlan.hidden).toBe(true)
-  expect(widgets.colStock.hidden).toBe(true)
+  expect(widgets.colStock.hidden).toBe(false)
   expect(widgets.offerRows.children).toHaveLength(1)
   await vi.advanceTimersByTimeAsync(320)
   await ready
@@ -608,200 +605,181 @@ it("usa disponibilidade estruturada apenas na oferta correspondente e rejeita a 
   await widgets.seeOffers.onclick?.()
   const rows = widgets.offerRows.children
   expect(rows[0].children[0].children.map((e) => e.textContent)).not.toContain("Oferta vencedora")
-  expect(rows[0].children[4].textContent).toBe("Disponível")
-  expect(rows[1].children[4].textContent).toBe("—")
+  expect(rows[0].children[2].textContent).toBe("≥ 1")
+  expect(rows[1].children[2].textContent).toBe("—")
 })
 
-describe("Conferência local das ofertas por quantidade no ZIP", () => {
-  const store = "https://www.mercadolivre.com.br/loja/"
-  const url = "https://www.mercadolivre.com.br/produto/p/MLB68773047"
-  const sellers = [
-    ["MLB1", "arno", "269"],
-    ["MLB2", "casas", "290"],
-    ["MLB3", "casas", "290"],
-    ["MLB4", "bazahome", "345"],
-  ]
-  async function start(offers: Record<string, unknown>[] = []) {
-    const api = calculator("Ferro", 410, () => ({}))
-    const { widgets: w, readPage, sendMessage } = api
+describe("Estoque automático no ZIP", () => {
+  const numbers = (w: Fields) => w.offerRows.children.map((r) => r.children[2].textContent)
+  const card = (id: number, label = "", price = "290", store = "loja") =>
+    publicCard("MLB" + id, "/loja/" + store, price).replace(
+      '<div class="ui-pdp-s-table__row">',
+      '<div class="ui-pdp-s-table__row">' + label,
+    )
+  const qty = (value: string) =>
+    '<span class="ui-pdp-s-available-quantity__title">' + value + "</span>"
+  const listing = (id: number, values: Record<string, unknown>) => ({
+    itemId: "MLB" + id,
+    sellerId: "42",
+    price: 290,
+    ...values,
+  })
+  const open = async (html: string, offers: Record<string, unknown>[] = []) => {
+    const api = calculator("Ferro", 259.99, () => ({}))
     await vi.advanceTimersByTimeAsync(25)
-    const html = sellers.map(([id, name, price]) => publicCard(id, store + name, price)).join("")
-    readPage.mockResolvedValueOnce(publicResponse(html))
-    sendMessage.mockResolvedValueOnce({ ...catalog, offers })
-    await w.seeOffers.onclick?.()
-    expect(w.stockToggle.hidden).toBe(false)
-    expect(w.stockCheck.hidden).toBe(true)
-    w.stockToggle.onclick?.()
-    const stock = () => w.offerRows.children.map((r) => r.children[4].textContent)
-    const open = (n: number) => {
-      w.stockQty.value = String(n)
-      w.stockQty.oninput?.()
-      expect(w.stockOpen.href).toBe(url + "/s?quantity=" + n)
-      w.stockOpen.onclick?.()
-      expect(w.colCheck.hidden).toBe(false)
-    }
-    const button = (row: number, yes: boolean) =>
-      w.offerRows.children[row].children[7].children[yes ? 1 : 2] as Field
-    const paste = (qty: number, links: string, product = url) => {
-      const clipboardData = {
-        getData: (type: string) =>
-          type === "text/plain"
-            ? "Quantidade:\n" + qty + " unidades\nPreço"
-            : '<a href="' + product + '/">Ferro</a>' + links,
-      }
-      w.offers.onpaste?.({ clipboardData, preventDefault: vi.fn() })
-    }
-    const link = (i: number) =>
-      '<a href="' + store + sellers[i][1] + "?item_id=" + sellers[i][0] + '">Loja</a>'
-    return {
-      ...api,
-      w,
-      html,
-      stock,
-      open,
-      button,
-      paste,
-      link,
-      save: () => w.stockSave.onclick?.(),
-    }
+    const before = [api.text("profit"), api.text("freight")]
+    api.readPage.mockResolvedValueOnce(publicResponse(html))
+    api.sendMessage.mockResolvedValueOnce({ ...catalog, offers })
+    await api.widgets.seeOffers.onclick?.()
+    expect(api.widgets.colStock.hidden).toBe(false)
+    expect(api.widgets.stockToggle).toBeUndefined()
+    expect(api.widgets.stockQty).toBeUndefined()
+    expect(api.widgets.colCheck).toBeUndefined()
+    expect([api.text("profit"), api.text("freight")]).toEqual(before)
+    expect(api.readPage).toHaveBeenCalledTimes(1)
+    return api
   }
-  it("confirma cortes de compra sem alterar frete, conta ou histórico e apaga ao fechar", async () => {
-    const { w, open, button, save, stock, sendMessage, readPage, html, text } = await start()
-    const count = sendMessage.mock.calls.length
-    const shipping = text("freight")
-    expect(w.stockOpen.href).toBe(url + "/s?quantity=5")
-    open(4)
-    button(3, true).onclick?.()
-    save()
-    expect(stock()[3]).toBe("≥ 4")
-    open(5)
-    button(3, false).onclick?.()
-    save()
-    expect(stock()[3]).toBe("≈ 4")
-    open(19)
-    button(0, false).onclick?.()
-    save()
-    expect(stock()[0]).toBe("—")
-    open(18)
-    button(0, true).onclick?.()
-    save()
-    open(100)
-    button(1, true).onclick?.()
-    button(2, true).onclick?.()
-    save()
-    expect(stock()).toEqual(["≈ 18", "≥ 100", "≥ 100", "≈ 4"])
-    expect(text("freight")).toBe(shipping)
-    expect(sendMessage).toHaveBeenCalledTimes(count)
-    expect(readPage).toHaveBeenCalledTimes(1)
-    w.stockToggle.onclick?.()
-    expect(w.stockCheck.hidden).toBe(true)
-    expect(stock()[3]).toBe("≈ 4")
+  it("separa anúncios, usa dados atuais e atualiza ao reabrir sem intervenção", async () => {
+    const {
+      widgets: w,
+      readPage,
+      sendMessage,
+    } = await open(
+      card(1) +
+        card(2, qty("(+100 disponíveis)")) +
+        card(3, qty("4 unidades disponíveis")) +
+        card(4) +
+        card(5) +
+        card(6, qty("Restam 2 unidades")) +
+        card(7),
+      [
+        listing(1, { winner: true, reportedQuantity: 18, stock: "1–50" }),
+        listing(4, { catalogQuantity: 14 }),
+        listing(5, { stock: "51–100" }),
+        listing(6, { stock: "0" }),
+      ],
+    )
+    expect(numbers(w)).toEqual(["≈ 18", "≥ 100", "≈ 4", "≈ 14", "51–100", "0", "—"])
+    expect(w.offerRows.children[0].children[2].children[0].textContent).toBe("Estoque")
+    w.bySeller.value = "42"
+    w.bySeller.onchange?.()
+    expect(numbers(w)).toEqual(["≈ 18", "≥ 100", "≈ 4", "≈ 14", "51–100", "0", "—"])
     w.closeOffers.onclick?.()
-    readPage.mockResolvedValueOnce(publicResponse(html))
+    readPage.mockResolvedValueOnce(publicResponse(card(1, qty("2 disponíveis")) + card(3)))
     sendMessage.mockResolvedValueOnce(catalog)
     await w.seeOffers.onclick?.()
-    expect(w.colStock.hidden).toBe(true)
-    expect(w.stockCheck.hidden).toBe(true)
+    expect(numbers(w)).toEqual(["≈ 2", "—"])
+    expect(readPage).toHaveBeenCalledTimes(2)
   })
-  it("separa anúncios iguais e não marca como ausente quem faltou na cópia parcial", async () => {
-    const { w, open, stock, paste, button, link, save, text } = await start()
-    open(4)
-    paste(4, link(1) + link(3))
-    expect(text("stockSave")).toBe("Confirmar (2)")
-    expect(button(1, true).attributes["aria-pressed"]).toBe("true")
-    expect(button(2, true).attributes["aria-pressed"]).toBe("false")
-    save()
-    open(5)
-    paste(5, link(2))
-    save()
-    expect(stock()).toEqual(["—", "≥ 4", "≥ 5", "≥ 4"])
-    open(5)
-    paste(5, link(2))
-    w.stockRest.onclick?.()
-    save()
-    expect(stock()).toEqual(["—", "≈ 4", "≥ 5", "≈ 4"])
-    w.stockUndo.onclick?.()
-    expect(stock()).toEqual(["—", "≥ 4", "≥ 5", "≥ 4"])
-    w.stockReset.onclick?.()
-    expect(w.colStock.hidden).toBe(true)
+  it("não confunde números de vendas, campos de compra, textos ocultos ou divergência de preço com estoque", async () => {
+    const { widgets } = await open(
+      card(1, qty("Última unidade")) +
+        card(2, "<span hidden>" + qty("19 disponíveis") + "</span>") +
+        card(3, qty("10 vendidos")) +
+        card(4, qty("4 disponíveis") + qty("15 disponíveis")) +
+        card(5, "<input type=number max=14 value=1>") +
+        card(6, qty("18 disponíveis")) +
+        card(7, '<span aria-hidden="true">' + qty("9 disponíveis") + "</span>") +
+        card(8, qty("40 disponíveis")) +
+        card(9, qty("4 disponíveis")),
+      [
+        listing(1, { reportedQuantity: 20, winner: false }),
+        listing(6, { price: 300 }),
+        listing(8, { catalogQuantity: 3 }),
+        listing(9, { stock: "51–100" }),
+      ],
+    )
+    expect(numbers(widgets)).toEqual(["—", "—", "—", "—", "—", "—", "—", "51–100", "—"])
   })
-  it("rejeita quantidade incorreta, domínio alheio, loja trocada e produto diferente", async () => {
-    const { w, open, stock, paste, link, save } = await start()
-    open(5)
-    paste(6, link(0))
-    paste(5, link(3), url + "9")
-    paste(5, link(3).replace("www.mercadolivre.com.br", "invalido.example"))
-    paste(5, link(3).replace("bazahome", "casas"))
-    paste(5, link(3).replace("MLB4", "MLB4&item_id=MLB1"))
-    expect(w.stockSave.disabled).toBe(true)
-    save()
-    expect(stock()).toEqual(["—", "—", "—", "—"])
-    for (const qty of ["0", "-1", "101", "2.3", "4e1", ""]) {
-      w.stockQty.value = qty
-      w.stockQty.oninput?.()
-      expect(w.stockOpen.hidden).toBe(true)
-    }
+  it("usa inventoryLevel só com oferta, preço, moeda, disponibilidade e unidade compatíveis", async () => {
+    const metadata = (id: number, details: Record<string, unknown> = {}) => ({
+      "@type": "Offer",
+      url: "https://www.mercadolivre.com.br/p/MLB68773047?item_id=MLB" + id,
+      price: 290,
+      priceCurrency: "BRL",
+      availability: "https://schema.org/InStock",
+      inventoryLevel: { "@type": "QuantitativeValue", value: 4, unitCode: "C62" },
+      ...details,
+    })
+    const offers = [
+      metadata(1),
+      metadata(2, { price: 300 }),
+      metadata(3, { priceCurrency: "USD" }),
+      metadata(4, { inventoryLevel: { "@type": "QuantitativeValue", value: 25, unitCode: "KGM" } }),
+      metadata(5, { availability: "https://schema.org/OutOfStock" }),
+      metadata(6),
+      metadata(6, { inventoryLevel: { "@type": "QuantitativeValue", value: 8 } }),
+      metadata(7, { inventoryLevel: { "@type": "QuantitativeValue", minValue: 2, maxValue: 8 } }),
+      metadata(8, { "@type": "AggregateOffer" }),
+      metadata(9, { url: "https://www.mercadolivre.com.br/p/MLB22?item_id=MLB9" }),
+    ]
+    const { widgets } = await open(
+      Array.from({ length: 9 }, (_, i) => card(i + 1)).join("") +
+        '<script type="application/ld+json">' +
+        JSON.stringify({ "@type": "Product", offers }) +
+        "</script>",
+    )
+    expect(numbers(widgets)).toEqual(["≈ 4", "—", "—", "≥ 1", "—", "—", "2–8", "—", "—"])
   })
-  it("protege o estoque confirmado, separa a quantidade da vencedora e sinaliza contraditórios", async () => {
-    const { w, open, button, stock, save } = await start([
-      {
-        itemId: "MLB1",
-        price: 269,
-        sellerId: "1",
-        reportedQuantity: 18,
-        winner: true,
-        stock: "1–50",
-      },
-      { itemId: "MLB2", price: 290, sellerId: "2", stock: "0" },
-      { itemId: "MLB3", price: 290, sellerId: "2", reportedQuantity: 15, winner: false },
-    ])
-    expect(stock()).toEqual(["≈ 18", "0", "—", "—"])
-    open(3)
-    expect(w.offerRows.children[1].children[7].children).toHaveLength(0)
-    button(3, false).onclick?.()
-    save()
-    open(4)
-    button(3, true).onclick?.()
-    save()
-    expect(stock()[3]).toBe("Rever")
-    w.stockUndo.onclick?.()
-    expect(stock()[3]).toBe("—")
-    open(2)
-    button(3, true).onclick?.()
-    save()
-    expect(stock()[3]).toBe("≈ 2")
+  it("captura os IDs das ofertas mesmo em uma página lenta, no mesmo lote", async () => {
+    const { widgets, readPage, sendMessage } = calculator("Ferro", 259.99, () => ({}))
+    await vi.advanceTimersByTimeAsync(25)
+    readPage.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 650))
+      return publicResponse(card(1) + card(2))
+    })
+    sendMessage.mockResolvedValueOnce({ ...catalog, offers: [listing(2, { catalogQuantity: 4 })] })
+    const pending = widgets.seeOffers.onclick?.()
+    await vi.advanceTimersByTimeAsync(700)
+    await pending
+    const requests = sendMessage.mock.calls.filter(([x]) => x.type === "BRANCH_CATALOG")
+    expect(requests).toHaveLength(1)
+    expect(requests[0][0].params.candidate_ids).toEqual("MLB1,MLB2")
+    expect(numbers(widgets)).toEqual(["—", "≈ 4"])
   })
-  it("converge para todos os 100 limites simulados usando as sugestões sem tráfego adicional", async () => {
-    const { w, stock, button, save, readPage, sendMessage } = await start()
-    const messages = sendMessage.mock.calls.length
-    for (let limit = 1; limit <= 100; limit++) {
-      w.stockReset.onclick?.()
-      const expected = limit === 100 ? "≥ 100" : "≈ " + limit
-      const visited = new Set<number>()
-      for (let n = 0; n < 12 && stock()[3] !== expected; n++) {
-        const q = Number(w.stockQty.value)
-        expect(visited.has(q)).toBe(false)
-        expect(q).toBeGreaterThanOrEqual(1)
-        expect(q).toBeLessThanOrEqual(100)
-        visited.add(q)
-        w.stockOpen.onclick?.()
-        button(3, q <= limit).onclick?.()
-        save()
-      }
-      expect(stock()[3]).toBe(expected)
-    }
-    expect(readPage).toHaveBeenCalledTimes(1)
-    expect(sendMessage).toHaveBeenCalledTimes(messages)
+  it("só usa o mínimo da oferta principal na loja e no anúncio correspondentes", async () => {
+    const { document, readPage, widgets, sendMessage } = calculator("Ferro", 259.99, () => ({}))
+    await vi.advanceTimersByTimeAsync(25)
+    const buybox = new TestTemplate()
+    buybox.innerHTML =
+      '<div class="ui-pdp-buybox"><a href="/loja/arno?item_id=MLB1">Loja oficial</a><span class="ui-pdp-buybox__quantity__available">(+10 disponíveis)</span></div>'
+    const elements = buybox.content as Pick<typeof document, "querySelectorAll">
+    const original = document.querySelectorAll
+    document.querySelectorAll = (q) =>
+      q.startsWith(".ui-pdp-buybox,") ? elements.querySelectorAll(q) : original(q)
+    readPage.mockResolvedValueOnce(
+      publicResponse(card(1, "", "290", "arno") + card(2, "", "290", "arno")),
+    )
+    sendMessage.mockResolvedValueOnce(catalog)
+    await widgets.seeOffers.onclick?.()
+    expect(numbers(widgets)).toEqual(["≥ 10", "—"])
+    widgets.closeOffers.onclick?.()
+    readPage.mockResolvedValueOnce(publicResponse(card(1)))
+    sendMessage.mockResolvedValueOnce(catalog)
+    await widgets.seeOffers.onclick?.()
+    expect(numbers(widgets)).toEqual(["—"])
   })
-  it("descarta a marcação se a quantidade muda antes da confirmação", async () => {
-    const { w, open, button, save, stock } = await start()
-    open(10)
-    button(0, true).onclick?.()
-    w.stockQty.value = "12"
-    w.stockQty.oninput?.()
-    save()
-    expect(w.stockSave.disabled).toBe(true)
-    expect(stock()[0]).toBe("—")
-    expect(w.colCheck.hidden).toBe(true)
+  it("usa somente a quantidade que pode ser comprada na oferta habilitada, como mínimo", async () => {
+    const trigger =
+      '<button role="combobox" class="ui-pdp-buybox__quantity__trigger" aria-label="Quantidade: 1 unidade">Quantidade: 1 unidade</button>'
+    const buy = '<button class="ui-pdp-action--primary">Comprar agora</button>'
+    const html =
+      card(1, buy) +
+      card(2, buy.replace("<button", "<button disabled")) +
+      card(3, buy.replace("Comprar agora", "Avisar")) +
+      card(4, qty("4 disponíveis") + buy) +
+      card(5, buy.replace("<button", '<button aria-disabled="true"'))
+    const { widgets } = await open(trigger + html)
+    expect(numbers(widgets)).toEqual(["≥ 1", "—", "—", "≈ 4", "—"])
+    const invalid = await open(trigger.replaceAll("1 unidade", "4 unidades") + html)
+    expect(numbers(invalid.widgets)).toEqual(["—", "—", "—", "≈ 4", "—"])
+  })
+  it("preenche uma lista com 100 quantidades distintas sem abrir outras telas", async () => {
+    const { widgets } = await open(
+      Array.from({ length: 100 }, (_, i) =>
+        card(i + 1, qty(i + 1 + " disponíveis"), String(290 + i)),
+      ).join(""),
+    )
+    expect(numbers(widgets)).toEqual(Array.from({ length: 100 }, (_, i) => "≈ " + (i + 1)))
   })
 })
