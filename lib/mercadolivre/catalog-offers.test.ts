@@ -143,3 +143,34 @@ it("rejects another product or page and distinguishes empty results from failure
   expect(fail.status).toBe(502)
   expect(await fail.text()).not.toContain("private-token")
 })
+it("preserves a verified winner if both offer requests fail", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id, buy_box_winner: row })
+    .mockRejectedValueOnce({ status: 403 })
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({
+    partial: true,
+    nextOffset: null,
+    offers: [{ sellerId: "42", price: 259.99, winner: true, logistics: "fulfillment" }],
+  })
+})
+it("keeps product offers without inventing a winner if the product header fails", async () => {
+  ml.fetchMlApi
+    .mockRejectedValueOnce({ status: 500 })
+    .mockResolvedValueOnce(page([row]))
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({ partial: true, offers: [{ sellerId: "42", winner: false }] })
+})
+it("accepts the original first page without optional pagination", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockRejectedValueOnce({ status: 400 })
+    .mockResolvedValueOnce(page([row]))
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(ml.fetchMlApi.mock.calls[2][0]).toBe("/products/MLB100/items")
+  expect(data).toMatchObject({ partial: false, offers: [{ winner: true }] })
+})

@@ -37,6 +37,11 @@ const product = z.object({
     .object({
       item_id: id,
       seller_id: numeric.nullish(),
+      listing_type_id: z.unknown(),
+      shipping: z.unknown(),
+      catalog_product_id: z.unknown(),
+      site_id: z.unknown(),
+      status: z.unknown(),
       price: z.number().nullish(),
       currency_id: z.string().nullish(),
     })
@@ -95,12 +100,14 @@ export async function GET(request: Request) {
   const { organizationId, product_id, item_id, variation_id, offset } = input.data
   if ((!product_id && !item_id) || (variation_id && !item_id) || item_id === product_id)
     return jsonError("Identifique o produto de catálogo.", 400)
+  let stage = "session"
   try {
     const me = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
+    stage = "connection"
     const { accessToken } = await getValidMlConnection(me, current.organization._id)
     const end = AbortSignal.any([request.signal, AbortSignal.timeout(14000)])
     const get = (path: string, ms = 5500) =>
@@ -109,6 +116,7 @@ export async function GET(request: Request) {
     // /p/ identifies a catalog directly. An individual listing or variation
     // requires an explicit relation. Never use title search or a suggested category.
     if (item_id && (!catalog || variation_id)) {
+      stage = "variation"
       const item = listing.parse(
         await get("/items/" + item_id + (variation_id ? "?include_attributes=all" : "")),
       )
@@ -126,14 +134,31 @@ export async function GET(request: Request) {
     }
     if (!catalog || catalog === item_id) return jsonError("Catálogo não identificado.", 422)
     const path = "/products/" + catalog
+    stage = "catalog"
+    const read = async (url: string, source: string) => {
+      try {
+        return await get(url, 4100)
+      } catch (error) {
+        const code =
+          error && typeof error === "object" && "status" in error ? Number(error.status) : 0
+        console.warn("[catalog-offers]", source, code || "network")
+        return null
+      }
+    }
     const [meta, data] = await Promise.all([
-      get(path),
-      get(path + "/items?offset=" + offset + "&limit=20"),
+      read(path, "product"),
+      read(path + "/items?offset=" + offset + "&limit=20", "offers"),
     ])
-    const info = product.parse(meta)
-    const page = pageSchema.parse(data)
-    if (info.id !== catalog || (page.paging?.offset != null && page.paging.offset !== offset))
+    const info = product.safeParse(meta).data
+    if (info && info.id !== catalog) return jsonError(changed, 409)
+    let result = pageSchema.safeParse(data).data
+    if (!result && offset === 0 && !end.aborted) {
+      result = pageSchema.safeParse(await read(path + "/items", "first-page")).data
+    }
+    if (result?.paging?.offset != null && result.paging.offset !== offset)
       return jsonError(changed, 409)
+    const page = result ?? { results: [], paging: null }
+    const winner = info?.buy_box_winner
     const seen = new Set<string>()
     const rows = page.results.flatMap((raw) => {
       const row = offer.safeParse(raw).data
@@ -147,6 +172,34 @@ export async function GET(request: Request) {
       seen.add(row.item_id)
       return [row]
     })
+    let winnerOnly = false
+    if (!rows.length && offset === 0) {
+      const first = offer.safeParse(winner).data
+      if (
+        first &&
+        first.item_id !== catalog &&
+        (!first.catalog_product_id || first.catalog_product_id === catalog)
+      ) {
+        rows.push(first)
+        winnerOnly = true
+      }
+    }
+    if (!result || !info || page.results.length !== seen.size) {
+      console.warn(
+        "[catalog-offers] coverage",
+        JSON.stringify({
+          product: !!info,
+          winner: !!winner,
+          winnerOnly,
+          page: !!result,
+          received: page.results.length,
+          valid: seen.size,
+        }),
+      )
+    }
+    if (!result && !rows.length)
+      return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
+    stage = "profiles"
     const ids = [...new Set(rows.map((r) => r.seller_id))]
     const names = new Map<string, string>()
     // Profile access is optional. Only expose a nickname matched by seller ID.
@@ -168,7 +221,6 @@ export async function GET(request: Request) {
         }
       }),
     )
-    const winner = info.buy_box_winner
     const next = offset + page.results.length
     const total = page.paging?.total
     const offers = rows.map((r) => ({
@@ -190,13 +242,29 @@ export async function GET(request: Request) {
       winnerId: winner?.item_id ?? null,
       offers,
       partial:
+        winnerOnly ||
+        !info ||
         total == null ||
         rows.length !== page.results.length ||
         next > total ||
         (!page.results.length && offset < total),
       nextOffset: total != null && next < total && next > offset ? next : null,
     })
-  } catch {
-    return jsonError("Não foi possível conferir as ofertas do catálogo.", 502)
+  } catch (error) {
+    console.warn(
+      "[catalog-offers]",
+      stage,
+      error instanceof z.ZodError
+        ? "schema"
+        : error && typeof error === "object" && "status" in error
+          ? Number(error.status)
+          : "failed",
+    )
+    return jsonError(
+      stage === "variation"
+        ? "Não foi possível confirmar a variação do anúncio."
+        : "Não foi possível conferir as ofertas do catálogo.",
+      502,
+    )
   }
 }
