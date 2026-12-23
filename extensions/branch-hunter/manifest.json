@@ -2,22 +2,18 @@
   "manifest_version": 3,
   "name": "Branch Hunter",
   "description": "Simule tarifas, frete, payout e lucro no anúncio do Mercado Livre.",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "action": {
     "default_title": "Branch Hunter",
     "default_popup": "popup/popup.html"
   },
-  "permissions": ["tabs"],
+  "permissions": ["scripting"],
   "host_permissions": ["https://*.mercadolivre.com.br/*", "https://branchcommercehub.com/*"],
   "background": {
-    "service_worker": "src/background.js"
+    "service_worker": "src/background.js",
+    "type": "module"
   },
   "content_scripts": [
-    {
-      "matches": ["https://branchcommercehub.com/*"],
-      "js": ["src/app-bridge.js"],
-      "run_at": "document_idle"
-    },
     {
       "matches": ["https://*.mercadolivre.com.br/*"],
       "js": ["src/domain/profit-core.js", "src/ml-page-utils.js", "src/content-script.js"],

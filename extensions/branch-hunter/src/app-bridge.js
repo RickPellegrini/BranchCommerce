@@ -1,61 +1,55 @@
-// Runs only on the trusted BranchCommerce origin. Never forwards a session token.
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (
-    sender.id !== chrome.runtime.id ||
-    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message?.type)
-  )
-    return false
-  ;(async () => {
-    try {
-      const contextResponse = await fetch("/api/workspace/context", {
-        credentials: "same-origin",
-        cache: "no-store",
-      })
-      const context = await contextResponse.json()
-      if (!contextResponse.ok || !context.ok)
-        throw new Error("Entre no BranchCommerce e selecione a empresa.")
-      if (
-        message.params?.organizationId &&
-        context.data.organizationId !== message.params.organizationId
-      )
-        throw new Error("Empresa alterada. Recarregue o anúncio.")
-      const item = message.type === "BRANCH_ITEM"
-      const allowed = item
-        ? ["id", "catalog"]
-        : [
-            "item_id",
-            "price",
-            "category_id",
-            "listing_type_id",
-            "logistic_type",
-            "shipping_mode",
-            "billable_weight",
-            "dimensions",
-            "condition",
-            "free_shipping",
-          ]
-      const params = new URLSearchParams({ organizationId: context.data.organizationId })
-      for (const key of allowed) {
-        const value = message.params?.[key]
-        if (value !== undefined && value !== "") params.set(key, String(value))
-      }
-      const response = await fetch(
-        (item ? "/api/ml/calculator-item?" : "/api/ml/quote?") + params,
-        {
-          credentials: "same-origin",
-          cache: "no-store",
-        },
-      )
-      const result = await response.json()
-      if (!response.ok || !result.ok || result.data.organizationId !== context.data.organizationId)
-        throw new Error(result.error || "Tarifa indisponível.")
-      respond({ ok: true, ...result.data, fee: result.data.saleFee, company: context.data.name })
-    } catch (error) {
-      respond({
-        ok: false,
-        error: error instanceof Error ? error.message : "Falha ao consultar tarifa.",
-      })
+// Chrome serializes this function into the app tab's isolated world. Keep it
+// self-contained and verify the origin again in case the tab navigated.
+export async function queryBranch(origin, type, fields) {
+  if (location.origin !== origin) {
+    return { ok: false, error: "Abra a BranchCommerce na empresa correta e tente novamente." }
+  }
+  const item = type === "BRANCH_ITEM"
+  if (!item && type !== "BRANCH_V2_QUOTE") return { ok: false, error: "Consulta inválida." }
+  const login = "Entre na BranchCommerce, selecione a empresa e tente novamente."
+  const changed = "Empresa alterada. Recarregue o anúncio."
+  const get = async (path) => {
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      cache: "no-store",
+      mode: "same-origin",
+      signal: AbortSignal.timeout(20000),
+    })
+    if (response.redirected || response.status === 401) return { ok: false, error: login }
+    const body = await response.json()
+    if (!response.ok || !body?.ok)
+      return { ok: false, error: body?.error || "Consulta indisponível." }
+    return body
+  }
+  try {
+    const context = await get("/api/workspace/context")
+    const organizationId = context.data?.organizationId
+    if (!context.ok || !organizationId) return { ok: false, error: context.error || login }
+    if (!item && fields.organizationId !== organizationId) return { ok: false, error: changed }
+    const allowed = item
+      ? ["id", "catalog"]
+      : [
+          "item_id",
+          "price",
+          "category_id",
+          "listing_type_id",
+          "logistic_type",
+          "shipping_mode",
+          "billable_weight",
+          "dimensions",
+          "condition",
+          "free_shipping",
+        ]
+    const params = new URLSearchParams({ organizationId })
+    for (const key of allowed) {
+      const value = fields[key]
+      if (value != null && value !== "") params.set(key, String(value))
     }
-  })()
-  return true
-})
+    const result = await get((item ? "/api/ml/calculator-item?" : "/api/ml/quote?") + params)
+    if (!result.ok) return result
+    if (result.data?.organizationId !== organizationId) return { ok: false, error: changed }
+    return { ok: true, ...result.data, fee: result.data.saleFee, company: context.data.name }
+  } catch {
+    return { ok: false, error: "A BranchCommerce não respondeu. Tente novamente." }
+  }
+}

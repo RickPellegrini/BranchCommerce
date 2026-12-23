@@ -4,6 +4,13 @@
     Number.isFinite(n) ? n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "—"
   const pct = (n) =>
     Number.isFinite(n) ? n.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "%" : "—"
+  const request = async (type, params) => {
+    try {
+      return await chrome.runtime.sendMessage({ type, params })
+    } catch {
+      return { ok: false, error: "Recarregue a página do anúncio para reconectar a extensão." }
+    }
+  }
   let activeUrl = "",
     dispose = () => {}
   function mount() {
@@ -29,8 +36,6 @@
           <input inputmode="decimal" id="${key}" value="${value}" placeholder="0,00" autocomplete="off">
         </span>
       </label>`
-    const toggle = (key, label) =>
-      `<label class="row">${label}<input type="checkbox" role="switch" id="${key}"></label>`
     const types = { gold_special: "Clássico", gold_pro: "Premium" }
     shadow.innerHTML = `<style>
       :host {display:block; width:100%; max-width:490px; min-width:0; margin:16px 0;
@@ -46,7 +51,7 @@
       .brand b {display:grid;place-items:center;background:#acf084;color:#154532;width:19px;height:19px;border-radius:6px;font-size:14px;line-height:1;letter-spacing:-.6px}
       label,.caption {font-size:12px;font-weight:600;color:#30453c;min-width:0}
       .field {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
-      .pair,.plans,.manual {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:9px}
+      .pair,.plans {display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:9px}
       .plans {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:5px}
       input,button {margin:0;color:inherit;font:inherit;min-width:0}
       .input {border:1px solid #cad7cf;border-radius:8px;min-width:0;padding:0 10px;height:39px;background:#fff;gap:7px}
@@ -54,7 +59,7 @@
       .percent .unit {order:1}
       .input input {flex:1 1 0;width:0;line-height:1.3;font-size:15px;font-weight:600;color:#162e25;outline:0;border:0;background:transparent;padding:0}
       .input input::placeholder {color:#87978f;font-weight:400}
-      .input:focus-within,button:focus-visible,input[role=switch]:focus-visible {outline:2px solid #248467;outline-offset:2px}
+      .input:focus-within,button:focus-visible,input[type=radio]:focus-visible {outline:2px solid #248467;outline-offset:2px}
       button,.row {cursor:pointer}
       .plans button {border:1px solid #d2dcd6;background:#fff;border-radius:9px;padding:8px 10px;display:grid;gap:4px;text-align:left}
       .plans button:hover {border-color:#40916d}
@@ -66,14 +71,11 @@
       .fees b {font-size:14px;white-space:nowrap;letter-spacing:-.25px}
       small {font-weight:500;font-size:11px;color:#52685e}
       .fees small:empty {display:none}
-      .row {min-height:32px;font-weight:500;font-size:13px}
-      .row input {appearance:none;border:0;flex:none;width:35px;padding:3px;cursor:pointer;background:#ccd6d0;border-radius:20px}
-      .row input:before {content:"";display:block;width:15px;height:15px;background:#fff;border-radius:100%;box-shadow:0 1px 3px #0002}
-      .row input:checked {background:#147653}
-      .row input:checked:before {transform:translateX(14px)}
-      .row input:disabled {opacity:.65;cursor:not-allowed}
-      .manual {grid-template-columns:repeat(2,minmax(0,1fr));margin-top:7px}
-      .manual small {grid-column:1/-1}
+      .modes {display:flex;flex-wrap:wrap;gap:2px 16px;justify-content:space-between}
+      .row {min-height:32px;justify-content:flex-start;font-weight:500}
+      .row:has(:checked) {color:#0a6045;font-weight:600}
+      .row input {accent-color:#147653;cursor:pointer;width:15px;height:15px;flex:none}
+      #manual {margin-top:7px}
       .line {font-size:12px;color:#455c52;min-height:23px}
       .line b {color:#1d362c;font-weight:600}
       .payout {border-top:1px solid #e1e9e3;padding-top:9px;margin-top:6px;color:#173c30;font-size:14px;font-weight:650}
@@ -88,7 +90,7 @@
       #message {font-size:12px;color:#52665d;line-height:1.45;overflow-wrap:anywhere}
       #retry {font-size:12px;font-weight:600;background:transparent;padding:0;border:0;color:#116346;text-decoration:underline;text-underline-offset:2px}
       @container (max-width: 292px) {article{padding:12px;gap:11px}.plans button{padding:8px}.fees small{width:100%}.input{padding:0 7px;gap:4px}}
-      @container (max-width: 230px) {.brand{display:none}.pair,.manual{grid-template-columns:minmax(0,1fr)}.plan-title:after{display:none}.fees b{font-size:12px}.plans button{padding:6px}.payout small{display:none}}
+      @container (max-width: 230px) {.brand{display:none}.pair{grid-template-columns:minmax(0,1fr)}.plan-title:after{display:none}.fees b{font-size:12px}.plans button{padding:6px}.payout small{display:none}}
     </style>
     <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
       <header>Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter</span></header>
@@ -108,11 +110,11 @@
       </div>
       <div class="pair">${field("cost", "Custo do produto")}${field("tax", "Imposto", "%", "0")}</div>
       <div>
-        ${toggle("free", "Frete grátis")}${toggle("custom", "Frete personalizado")}
-        <div id="manual" class="manual" hidden>
-          ${field("shipping", "Frete")}${field("credit", "Crédito Flex", "R$", "0")}
-          <small>No Flex, informe o valor contratado e o crédito confirmado.</small>
+        <div class="modes" role="radiogroup" aria-label="Frete">
+          <label class="row"><input type="radio" name="freight" id="free" checked>Frete grátis</label>
+          <label class="row"><input type="radio" name="freight" id="custom">Frete personalizado</label>
         </div>
+        <div id="manual" hidden>${field("shipping", "Valor do frete")}</div>
       </div>
       <div>
         <div class="line"><span>Tarifa ML</span><b id="fee">—</b></div>
@@ -153,24 +155,28 @@
       }
     }
     setPrice(globalThis.BranchHunterPageUtils.extractPriceFromPage())
+    // A manual seller cost does not change the buyer's shipping benefit.
+    const freeForBuyer = () =>
+      $("free").checked || !!item?.mandatoryFreeShipping || !!item?.freeShipping
     function render() {
       const price = value("price"),
         q = quotes[plan],
         custom = $("custom").checked
+      if (custom && !written.has("shipping") && !freeForBuyer()) {
+        $("shipping").value = Number.isFinite(q?.shippingCost)
+          ? q.shippingCost.toFixed(2).replace(".", ",")
+          : ""
+      }
       const shipping = custom ? value("shipping") : q?.shippingCost
-      const credit = custom ? value("credit") : 0
-      const freight =
-        Number.isFinite(shipping) && Number.isFinite(credit)
-          ? (cents(shipping) - cents(credit)) / 100
-          : null
       const fee = q?.fee
       const tax = Math.round((cents(price) * cents(value("tax"))) / 10000) / 100
       $("manual").hidden = !custom
       for (const key in types) {
         $(key).setAttribute("aria-pressed", String(key === plan))
-        $("rate_" + key).textContent = busy
-          ? "…"
-          : (quotes[key]?.partial ? "≈ " : "") + money(quotes[key]?.fee)
+        $("rate_" + key).textContent =
+          busy && !quotes[key] && !errors[key]
+            ? "…"
+            : (quotes[key]?.partial ? "≈ " : "") + money(quotes[key]?.fee)
         $("pct_" + key).textContent = Number.isFinite(quotes[key]?.commissionPercent)
           ? pct(quotes[key].commissionPercent)
           : ""
@@ -182,16 +188,15 @@
         shipping,
         tax,
         otherCosts: 0,
-        credit,
       })
-      const payout = [price, fee, freight].every(Number.isFinite)
-        ? (cents(price) - cents(fee) - cents(freight)) / 100
+      const payout = [price, fee, shipping].every(Number.isFinite)
+        ? (cents(price) - cents(fee) - cents(shipping)) / 100
         : null
       $("profit").textContent = money(result?.netProfit)
       $("profit").parentElement.classList.toggle("loss", !!result && result.netProfit < 0)
       $("margin").textContent = pct(result?.margin)
       $("roi").textContent = pct(result?.roi)
-      $("freight").textContent = money(freight)
+      $("freight").textContent = money(shipping)
       $("fee").textContent = money(fee)
       $("taxValue").textContent = money(tax)
       $("payout").textContent = money(payout)
@@ -200,12 +205,12 @@
         (!!item && !(price > 0)) ||
         (Object.keys(quotes).length === 2 && (custom || Number.isFinite(shipping)) && !q?.partial)
       $("message").textContent = !q
-        ? status || errors[plan] || "Tarifa indisponível para este tipo de anúncio."
+        ? errors[plan] || status || "Tarifa indisponível para este tipo de anúncio."
         : [
             q.partial ? "Tarifa de referência. Faltam dados para confirmar a cotação." : "",
-            freight === null
+            !Number.isFinite(shipping)
               ? custom
-                ? "Confira o frete e o crédito Flex."
+                ? "Informe o valor do frete."
                 : "Frete indisponível. Use o frete personalizado."
               : !Number.isFinite(value("cost"))
                 ? "Informe o custo do produto para ver o lucro."
@@ -236,7 +241,7 @@
         item_id: item.itemId,
         category_id: item.category,
         price: String(value("price")),
-        free_shipping: String($("free").checked),
+        free_shipping: String(freeForBuyer()),
       }
       if (/^[a-z_]+$/.test(item.logistics || "")) params.logistic_type = item.logistics
       if (/^[a-z0-9_]+$/.test(item.mode || "")) params.shipping_mode = item.mode
@@ -250,19 +255,18 @@
         await Promise.all(
           Object.keys(types).map(async (key) => {
             try {
-              const r = await chrome.runtime.sendMessage({
-                type: "BRANCH_V2_QUOTE",
-                params: { ...params, listing_type_id: key },
-              })
+              const r = await request("BRANCH_V2_QUOTE", { ...params, listing_type_id: key })
               if (!alive() || seq !== revision) return
               if (!r?.ok) throw new Error(r?.error || "Tarifa indisponível.")
               if (r.organizationId !== item.organizationId)
                 throw new Error("Empresa alterada. Recarregue o anúncio.")
-              if (Number.isFinite(r.fee) && r.fee >= 0) quotes[key] = r
+              if (!Number.isFinite(r.fee) || r.fee < 0) throw new Error("Tarifa indisponível.")
+              quotes[key] = r
             } catch (e) {
               if (alive() && seq === revision)
                 errors[key] = e.message || "Não foi possível consultar a tarifa."
             }
+            if (alive() && seq === revision) render()
           }),
         )
         if (!alive() || seq !== revision) return
@@ -301,7 +305,9 @@
           previous = raw
         }
         written.add(el.id)
-        if (["price", "free"].includes(el.id)) refresh(350)
+        if (el.id === "price") refresh(350)
+        else if (el.type === "radio" && !item?.mandatoryFreeShipping && !item?.freeShipping)
+          refresh()
         else render()
       })
       if (el.inputMode === "decimal" && el.id !== "tax")
@@ -315,14 +321,12 @@
       const seq = ++revision
       item = null
       quotes = {}
+      errors = {}
       status = "Consultando anúncio…"
       busy = true
       render()
       try {
-        const data = await chrome.runtime.sendMessage({
-          type: "BRANCH_ITEM",
-          params: { id, catalog: !!catalog },
-        })
+        const data = await request("BRANCH_ITEM", { id, catalog: !!catalog })
         if (!alive() || seq !== revision) return
         if (!data?.ok || !data.category || !data.organizationId)
           throw new Error(data?.error || "Dados do anúncio indisponíveis.")
@@ -330,13 +334,11 @@
         shadow.querySelector(".brand").title = item.company || "Branch Hunter"
         if (!Number.isFinite(value("price"))) setPrice(item.price)
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
-        $("free").disabled = !!item.mandatoryFreeShipping
-        $("free").parentElement.title = $("free").disabled
-          ? "Frete grátis obrigatório neste anúncio."
-          : ""
-        if ($("free").disabled) $("free").checked = true
-        else if (!written.has("free") && typeof item.freeShipping === "boolean")
-          $("free").checked = item.freeShipping
+        if (!written.has("free") && !written.has("custom")) {
+          const mode =
+            !item.mandatoryFreeShipping && item.freeShipping === false ? "custom" : "free"
+          $(mode).checked = true
+        }
         refresh()
       } catch (err) {
         if (alive() && seq === revision) {

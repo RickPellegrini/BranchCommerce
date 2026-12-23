@@ -1,7 +1,40 @@
+import { queryBranch } from "./app-bridge.js"
+
+const appOrigin = "https://branchcommercehub.com"
+const retry = "Confira se a aba da BranchCommerce está aberta e tente novamente."
+
+async function requestQuote(message) {
+  const matches = await chrome.tabs.query({ url: [appOrigin + "/*"] })
+  const tabs = matches.filter((tab) => tab.url?.startsWith(appOrigin + "/"))
+  if (tabs.length !== 1 || !tabs[0].id) {
+    return {
+      ok: false,
+      error: tabs.length
+        ? "Deixe só uma aba da BranchCommerce aberta e tente novamente."
+        : "Abra a BranchCommerce, selecione a empresa e tente novamente.",
+    }
+  }
+  const tab = tabs[0]
+  if (tab.discarded)
+    return { ok: false, error: "Abra a aba suspensa da BranchCommerce e tente novamente." }
+
+  // An already-open tab may have no listener after installing or updating.
+  // Execute only on demand in the selected app tab, never in the listing.
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, frameIds: [0] },
+    world: "ISOLATED",
+    func: queryBranch,
+    args: [appOrigin, message.type, message.params],
+  })
+  return frame?.result ?? { ok: false, error: retry }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (
     sender.id !== chrome.runtime.id ||
-    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message?.type)
+    sender.frameId !== 0 ||
+    !message?.params ||
+    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message.type)
   )
     return false
   let url
@@ -15,24 +48,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     !(url.hostname === "mercadolivre.com.br" || url.hostname.endsWith(".mercadolivre.com.br"))
   )
     return false
-  ;(async () => {
-    try {
-      const tabs = await chrome.tabs.query({ url: ["https://branchcommercehub.com/*"] })
-      if (tabs.length !== 1 || !tabs[0].id)
-        throw new Error(
-          "Deixe uma única aba do BranchCommerce aberta, com a empresa correta selecionada.",
-        )
-      const result = await chrome.tabs.sendMessage(tabs[0].id, {
-        type: message.type,
-        params: message.params,
-      })
-      respond(result ?? { ok: false, error: "Atualize a aba do BranchCommerce." })
-    } catch (error) {
-      respond({
-        ok: false,
-        error: error instanceof Error ? error.message : "Conexão indisponível.",
-      })
-    }
-  })()
+  requestQuote(message).then(respond, () => respond({ ok: false, error: retry }))
   return true
 })
