@@ -212,3 +212,33 @@ it("preserva medidas da ficha pública quando o catálogo não responde", async 
     dimensionsSource: "specification",
   })
 })
+
+it("resolve a categoria pelo domínio do catálogo antes de sugerir pelo título", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: "MLB111", domain_id: "MLB-IRONING_IRONS", attributes: [] })
+    .mockResolvedValueOnce([{ id: "MLB123", name: "Ferros" }])
+  const { data } = await (await lookup(request({ product_id: "MLB111", title }))).json()
+  expect(data).toMatchObject({
+    category: "MLB123",
+    categorySource: "domain",
+    catalogStatus: "loaded",
+  })
+  expect(paths()).toEqual(["/products/MLB111", "/catalog_domains/MLB-IRONING_IRONS/categories"])
+})
+
+it("preserva a oferta vencedora quando a categoria do catálogo não está disponível", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({
+      id: "MLB111",
+      buy_box_winner: { item_id: "MLB777", shipping: { mode: "me2" } },
+    })
+    .mockRejectedValueOnce(new Error("offer inaccessible"))
+    .mockResolvedValueOnce([{ category_id: "MLB123" }])
+  const { data } = await (await lookup(request({ product_id: "MLB111", title }))).json()
+  expect(data).toMatchObject({
+    category: "MLB123",
+    quoteItemId: "MLB777",
+    referenceOffer: true,
+    mode: "me2",
+  })
+})

@@ -268,7 +268,11 @@
           ? q.shippingCost.toFixed(2).replace(".", ",")
           : ""
       }
-      const autoShipping = q?.shippingCost ?? q?.automaticReference ?? q?.categoryEstimate?.cost
+      const autoShipping =
+        q?.shippingCost ??
+        q?.automaticReference ??
+        q?.categoryEstimate?.cost ??
+        q?.weightReference?.cost
       const manualShipping = custom
       const shipping = manualShipping ? value("shipping") : autoShipping
       const fee = Number.isFinite(q?.fee) ? q.fee : value("manualFeeValue")
@@ -354,6 +358,11 @@
             : !q
               ? errors[plan] || "Não foi possível consultar o anúncio."
               : [
+                  q?.weightReference?.cost != null && !manualShipping
+                    ? "Referência pelo peso físico de " +
+                      (q.weightReference.grams / 1000).toLocaleString("pt-BR") +
+                      " kg, tabela verde. A embalagem e a cubagem podem aumentar o frete."
+                    : "",
                   q?.categoryEstimate && !manualShipping
                     ? "Frete estimado por " +
                       q.categoryEstimate.count +
@@ -411,6 +420,8 @@
       if (/^[a-z_]+$/.test(item.logistics || "")) params.logistic_type = item.logistics
       if (/^[a-z0-9_]+$/.test(item.mode || "")) params.shipping_mode = item.mode
       if (/^\d+x\d+x\d+,\d+$/.test(item.dimensions || "")) params.dimensions = item.dimensions
+      if (Number.isSafeInteger(item.physicalWeight?.grams) && item.physicalWeight.grams > 0)
+        params.physical_weight = String(item.physicalWeight.grams)
       if (["new", "used", "not_specified"].includes(item.condition))
         params.condition = item.condition
       // Catalog and suggested categories often have no package measurements.

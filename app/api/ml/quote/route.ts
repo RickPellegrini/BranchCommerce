@@ -28,6 +28,7 @@ const quoteInput = z.object({
     .string()
     .regex(/^[a-z0-9_]+$/)
     .optional(),
+  physical_weight: z.coerce.number().int().positive().max(10000000).optional(),
   billable_weight: z.preprocess(
     (v) => (v === "" ? undefined : v),
     z.coerce.number().positive().finite().optional(),
@@ -80,6 +81,7 @@ export async function GET(request: Request) {
     const {
       organizationId,
       dimensions,
+      physical_weight,
       free_shipping,
       condition,
       item_id,
@@ -275,6 +277,22 @@ export async function GET(request: Request) {
           }
       }
     }
+    // Physical weight alone is a lower-detail scenario, not a confirmed
+    // billable weight. Keep the green-table assumption explicit in the UI.
+    const weightReference =
+      auto_shipping === "true" &&
+      free_shipping === "true" &&
+      shippingCondition === "new" &&
+      shippingCost === null &&
+      automaticReference === null &&
+      categoryEstimate === null &&
+      physical_weight &&
+      (!siteParams.logistic_type ||
+        ["drop_off", "cross_docking", "xd_drop_off", "fulfillment"].includes(
+          siteParams.logistic_type,
+        ))
+        ? { cost: estimateGreenShipping(siteParams.price, physical_weight), grams: physical_weight }
+        : null
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries({
       ...siteParams,
@@ -304,6 +322,7 @@ export async function GET(request: Request) {
       shippingSource,
       automaticReference,
       categoryEstimate,
+      weightReference,
       shippingDiagnostic,
       shippingDebug: {
         attempts: shippingAttempts,

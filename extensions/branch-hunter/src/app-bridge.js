@@ -43,6 +43,7 @@ export async function queryBranch(origin, type, fields) {
           "logistic_type",
           "shipping_mode",
           "billable_weight",
+          "physical_weight",
           "dimensions",
           "condition",
           "free_shipping",

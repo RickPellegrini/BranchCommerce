@@ -57,3 +57,17 @@ export function specificationDimensions(
   ]
   return values.every((n) => n !== null) ? values.slice(0, 3).join("x") + "," + values[3] : null
 }
+
+// A single weight is useful for a provisional scenario, but cannot establish
+// volumetric or billable weight without the parcel dimensions.
+export function physicalWeight(attributes: PackageAttribute[] | null | undefined) {
+  for (const id of ["SELLER_PACKAGE_WEIGHT", "PACKAGE_WEIGHT", "WEIGHT"]) {
+    const grams = measurement(
+      attributes?.find((a) => a.id === id),
+      weightUnits,
+    )
+    if (grams != null)
+      return { grams, source: id === "WEIGHT" ? ("product" as const) : ("package" as const) }
+  }
+  return null
+}
