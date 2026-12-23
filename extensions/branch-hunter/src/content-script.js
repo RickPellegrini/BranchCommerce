@@ -264,6 +264,7 @@
     const resume = () => {
       if (
         !alive() ||
+        $("offers").open ||
         busy ||
         Number.isFinite(quotes[plan]?.fee) ||
         Number.isFinite(value("manualFeeValue")) ||
@@ -521,6 +522,7 @@
         render()
       }
     shadow.querySelectorAll("input").forEach((el) => {
+      if (el.id === "stockQty") return
       let previous = el.value
       el.addEventListener("focus", () => {
         previous = el.value

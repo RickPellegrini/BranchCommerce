@@ -26,6 +26,10 @@ beforeAll(async () => {
 })
 afterEach(() => vi.useRealTimers())
 class ElementStub {
+  attributes: Record<string, string> = {}
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = value
+  }
   children: ElementStub[] = []
   textContent = ""
   open = false
@@ -49,6 +53,10 @@ type Field = ElementStub & {
   textContent: string
   checked: boolean
   hidden: boolean
+  href?: string
+  disabled?: boolean
+  oninput?: () => void
+  onpaste?: (e: unknown) => void
   onchange?: () => void
   onclick?: () => void
   events: Record<string, () => void>
@@ -602,4 +610,198 @@ it("usa disponibilidade estruturada apenas na oferta correspondente e rejeita a 
   expect(rows[0].children[0].children.map((e) => e.textContent)).not.toContain("Oferta vencedora")
   expect(rows[0].children[4].textContent).toBe("Disponível")
   expect(rows[1].children[4].textContent).toBe("—")
+})
+
+describe("Conferência local das ofertas por quantidade no ZIP", () => {
+  const store = "https://www.mercadolivre.com.br/loja/"
+  const url = "https://www.mercadolivre.com.br/produto/p/MLB68773047"
+  const sellers = [
+    ["MLB1", "arno", "269"],
+    ["MLB2", "casas", "290"],
+    ["MLB3", "casas", "290"],
+    ["MLB4", "bazahome", "345"],
+  ]
+  async function start(offers: Record<string, unknown>[] = []) {
+    const api = calculator("Ferro", 410, () => ({}))
+    const { widgets: w, readPage, sendMessage } = api
+    await vi.advanceTimersByTimeAsync(25)
+    const html = sellers.map(([id, name, price]) => publicCard(id, store + name, price)).join("")
+    readPage.mockResolvedValueOnce(publicResponse(html))
+    sendMessage.mockResolvedValueOnce({ ...catalog, offers })
+    await w.seeOffers.onclick?.()
+    expect(w.stockToggle.hidden).toBe(false)
+    expect(w.stockCheck.hidden).toBe(true)
+    w.stockToggle.onclick?.()
+    const stock = () => w.offerRows.children.map((r) => r.children[4].textContent)
+    const open = (n: number) => {
+      w.stockQty.value = String(n)
+      w.stockQty.oninput?.()
+      expect(w.stockOpen.href).toBe(url + "/s?quantity=" + n)
+      w.stockOpen.onclick?.()
+      expect(w.colCheck.hidden).toBe(false)
+    }
+    const button = (row: number, yes: boolean) =>
+      w.offerRows.children[row].children[7].children[yes ? 1 : 2] as Field
+    const paste = (qty: number, links: string, product = url) => {
+      const clipboardData = {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? "Quantidade:\n" + qty + " unidades\nPreço"
+            : '<a href="' + product + '/">Ferro</a>' + links,
+      }
+      w.offers.onpaste?.({ clipboardData, preventDefault: vi.fn() })
+    }
+    const link = (i: number) =>
+      '<a href="' + store + sellers[i][1] + "?item_id=" + sellers[i][0] + '">Loja</a>'
+    return {
+      ...api,
+      w,
+      html,
+      stock,
+      open,
+      button,
+      paste,
+      link,
+      save: () => w.stockSave.onclick?.(),
+    }
+  }
+  it("confirma cortes de compra sem alterar frete, conta ou histórico e apaga ao fechar", async () => {
+    const { w, open, button, save, stock, sendMessage, readPage, html, text } = await start()
+    const count = sendMessage.mock.calls.length
+    const shipping = text("freight")
+    expect(w.stockOpen.href).toBe(url + "/s?quantity=5")
+    open(4)
+    button(3, true).onclick?.()
+    save()
+    expect(stock()[3]).toBe("≥ 4")
+    open(5)
+    button(3, false).onclick?.()
+    save()
+    expect(stock()[3]).toBe("≈ 4")
+    open(19)
+    button(0, false).onclick?.()
+    save()
+    expect(stock()[0]).toBe("—")
+    open(18)
+    button(0, true).onclick?.()
+    save()
+    open(100)
+    button(1, true).onclick?.()
+    button(2, true).onclick?.()
+    save()
+    expect(stock()).toEqual(["≈ 18", "≥ 100", "≥ 100", "≈ 4"])
+    expect(text("freight")).toBe(shipping)
+    expect(sendMessage).toHaveBeenCalledTimes(count)
+    expect(readPage).toHaveBeenCalledTimes(1)
+    w.stockToggle.onclick?.()
+    expect(w.stockCheck.hidden).toBe(true)
+    expect(stock()[3]).toBe("≈ 4")
+    w.closeOffers.onclick?.()
+    readPage.mockResolvedValueOnce(publicResponse(html))
+    sendMessage.mockResolvedValueOnce(catalog)
+    await w.seeOffers.onclick?.()
+    expect(w.colStock.hidden).toBe(true)
+    expect(w.stockCheck.hidden).toBe(true)
+  })
+  it("separa anúncios iguais e não marca como ausente quem faltou na cópia parcial", async () => {
+    const { w, open, stock, paste, button, link, save, text } = await start()
+    open(4)
+    paste(4, link(1) + link(3))
+    expect(text("stockSave")).toBe("Confirmar (2)")
+    expect(button(1, true).attributes["aria-pressed"]).toBe("true")
+    expect(button(2, true).attributes["aria-pressed"]).toBe("false")
+    save()
+    open(5)
+    paste(5, link(2))
+    save()
+    expect(stock()).toEqual(["—", "≥ 4", "≥ 5", "≥ 4"])
+    open(5)
+    paste(5, link(2))
+    w.stockRest.onclick?.()
+    save()
+    expect(stock()).toEqual(["—", "≈ 4", "≥ 5", "≈ 4"])
+    w.stockUndo.onclick?.()
+    expect(stock()).toEqual(["—", "≥ 4", "≥ 5", "≥ 4"])
+    w.stockReset.onclick?.()
+    expect(w.colStock.hidden).toBe(true)
+  })
+  it("rejeita quantidade incorreta, domínio alheio, loja trocada e produto diferente", async () => {
+    const { w, open, stock, paste, link, save } = await start()
+    open(5)
+    paste(6, link(0))
+    paste(5, link(3), url + "9")
+    paste(5, link(3).replace("www.mercadolivre.com.br", "invalido.example"))
+    paste(5, link(3).replace("bazahome", "casas"))
+    paste(5, link(3).replace("MLB4", "MLB4&item_id=MLB1"))
+    expect(w.stockSave.disabled).toBe(true)
+    save()
+    expect(stock()).toEqual(["—", "—", "—", "—"])
+    for (const qty of ["0", "-1", "101", "2.3", "4e1", ""]) {
+      w.stockQty.value = qty
+      w.stockQty.oninput?.()
+      expect(w.stockOpen.hidden).toBe(true)
+    }
+  })
+  it("protege o estoque confirmado, separa a quantidade da vencedora e sinaliza contraditórios", async () => {
+    const { w, open, button, stock, save } = await start([
+      {
+        itemId: "MLB1",
+        price: 269,
+        sellerId: "1",
+        reportedQuantity: 18,
+        winner: true,
+        stock: "1–50",
+      },
+      { itemId: "MLB2", price: 290, sellerId: "2", stock: "0" },
+      { itemId: "MLB3", price: 290, sellerId: "2", reportedQuantity: 15, winner: false },
+    ])
+    expect(stock()).toEqual(["≈ 18", "0", "—", "—"])
+    open(3)
+    expect(w.offerRows.children[1].children[7].children).toHaveLength(0)
+    button(3, false).onclick?.()
+    save()
+    open(4)
+    button(3, true).onclick?.()
+    save()
+    expect(stock()[3]).toBe("Rever")
+    w.stockUndo.onclick?.()
+    expect(stock()[3]).toBe("—")
+    open(2)
+    button(3, true).onclick?.()
+    save()
+    expect(stock()[3]).toBe("≈ 2")
+  })
+  it("converge para todos os 100 limites simulados usando as sugestões sem tráfego adicional", async () => {
+    const { w, stock, button, save, readPage, sendMessage } = await start()
+    const messages = sendMessage.mock.calls.length
+    for (let limit = 1; limit <= 100; limit++) {
+      w.stockReset.onclick?.()
+      const expected = limit === 100 ? "≥ 100" : "≈ " + limit
+      const visited = new Set<number>()
+      for (let n = 0; n < 12 && stock()[3] !== expected; n++) {
+        const q = Number(w.stockQty.value)
+        expect(visited.has(q)).toBe(false)
+        expect(q).toBeGreaterThanOrEqual(1)
+        expect(q).toBeLessThanOrEqual(100)
+        visited.add(q)
+        w.stockOpen.onclick?.()
+        button(3, q <= limit).onclick?.()
+        save()
+      }
+      expect(stock()[3]).toBe(expected)
+    }
+    expect(readPage).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenCalledTimes(messages)
+  })
+  it("descarta a marcação se a quantidade muda antes da confirmação", async () => {
+    const { w, open, button, save, stock } = await start()
+    open(10)
+    button(0, true).onclick?.()
+    w.stockQty.value = "12"
+    w.stockQty.oninput?.()
+    save()
+    expect(w.stockSave.disabled).toBe(true)
+    expect(stock()[0]).toBe("—")
+    expect(w.colCheck.hidden).toBe(true)
+  })
 })

@@ -3,7 +3,9 @@
   const people =
     '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 6"/></svg>'
   const button = `<button type="button" id="seeOffers" aria-haspopup="dialog" hidden>${people}Ver concorrentes<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
+  const stockTools = globalThis.BranchOfferStock
   const dialog = `<style>
+ ${stockTools.css}
  #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
  #seeOffers:hover,#moreOffers:hover{background:#dff3e8;border-color:#71b49a}
  #offers {margin:auto;width:min(710px,94vw);max-width:none;max-height:85dvh;overflow:hidden;border:none;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 20px 70px #072d2533; font:inherit}
@@ -94,15 +96,17 @@
  <select id="byState" aria-label="Filtrar por estado"></select>
  <select id="bySeller" aria-label="Filtrar por vendedor"></select>
  <button class="action" type="button" id="clearFilters" hidden>Limpar</button>
+ ${stockTools.toggle}
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden>O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal e a entrega depende do destino. Estoque pode ser uma faixa. Unidades vendidas pertencem ao anúncio, não à loja inteira. O traço indica um dado sem confirmação. Cada consulta atualiza a lista.</div>
+ ${stockTools.panel}
+ <div id="offerHelp" hidden>O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal e a entrega depende do destino. Estoque pode ser uma faixa. ≈ indica uma quantidade aproximada e ≥ indica o mínimo visto para compra. A conferência vale só enquanto este painel estiver aberto. Não some anúncios da mesma loja. Unidades vendidas pertencem ao anúncio, não à loja inteira. O traço indica um dado sem confirmação. Cada consulta atualiza a lista.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
  <table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th><th scope="col" id="colCheck" hidden>Aparece?</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
@@ -394,8 +398,10 @@
       [$("bySeller"), "Vendedor", (r) => r.storeKey, (r) => r.nickname],
     ]
     let generation = 0,
-      controller
+      controller,
+      stock
     const close = () => {
+      stock?.clear()
       generation++
       controller?.abort()
       if (modal.open) modal.close()
@@ -518,7 +524,7 @@
         restricted = false,
         historyNote = ""
       function valid() {
-        if (seq !== generation || !modal.open || !alive()) return false
+        if (signal.aborted || seq !== generation || !modal.open || !alive()) return false
         const now = read()
         if (
           now.product_id !== product_id ||
@@ -531,7 +537,15 @@
         }
         return true
       }
+      stock = stockTools.create({
+        $,
+        product: () => product,
+        valid,
+        refresh: () => paint(false),
+        add,
+      })
       function clear() {
+        stock.clear()
         body.replaceChildren()
         $("offerTable").hidden =
           $("offerFilters").hidden =
@@ -591,10 +605,12 @@
               : partial || !more.hidden
                 ? "Nenhuma oferta confirmada nesta página."
                 : "Nenhuma oferta no catálogo."
+        // With a variation the bridge confirms its catalog before returning.
+        const checking = stock.prepare(list, !busy && !!product && !signal.aborted)
         const fields = {
           colDelivery: all.some((r) => r.delivery),
           colMode: all.some((r) => labelFor(modes, r.logistics)),
-          colStock: all.some((r) => r.stock != null),
+          colStock: all.some((r) => stock.describe(r).value != null),
           colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
           colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
@@ -623,7 +639,15 @@
                 '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
               )
           }
-          cell(tr, fields.colStock, row.stock, "Estoque", "number")
+          const quantity = stock.describe(row)
+          const stockCell = cell(
+            tr,
+            fields.colStock,
+            quantity.value,
+            "Estoque",
+            "number " + quantity.style,
+          )
+          if (quantity.hint) stockCell.title = quantity.hint
           cell(
             tr,
             fields.colSold,
@@ -637,6 +661,7 @@
           const planCell = cell(tr, fields.colPlan, plan ? "" : null)
           if (plan)
             add(planCell, "span", plan, "pill " + (row.plan === "gold_pro" ? "type" : "classic"))
+          if (checking) stock.answer(tr, row)
         }
         if (historyNote) $("offerHistoryList").textContent = historyNote
         else
@@ -645,8 +670,13 @@
             list,
           )
       }
-      for (const [el] of filters) el.onchange = () => paint(false)
+      for (const [el] of filters)
+        el.onchange = () => {
+          stock.resetDraft()
+          paint(false)
+        }
       $("clearFilters").onclick = () => {
+        stock.resetDraft()
         for (const [el] of filters) el.value = ""
         paint(false)
       }
@@ -662,6 +692,10 @@
       const load = async () => {
         if (busy || !valid()) return
         busy = true
+        if (offset) {
+          stock.resetDraft()
+          paint(false)
+        }
         more.disabled = true
         more.textContent = "Carregando…"
         const first = offset === 0

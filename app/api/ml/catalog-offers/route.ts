@@ -56,6 +56,9 @@ const product = z.object({
       status: z.literal("active").nullish(),
       price: money.nullish(),
       currency_id: z.literal("BRL").nullish(),
+      available_quantity: z.number().int().positive().lt(1_000_000).nullish().catch(null),
+      variation_id: z.unknown().optional(),
+      variations: z.unknown().optional(),
     })
     .nullish()
     .catch(null),
@@ -156,6 +159,24 @@ const itemEntry = z.object({
 type Offer = z.infer<typeof offer>
 type Winner = NonNullable<z.infer<typeof product>["buy_box_winner"]>
 
+// A product winner can report availability separately from the public Items
+// buckets. Never assign a parent total to a single variation.
+const singleItem = z.object({
+  variation_id: z.null().optional(),
+  variations: z.tuple([]).optional(),
+})
+function agreesWithItem(quantity: number, reference: number | null | undefined) {
+  if (reference == null) return true
+  if (!stockRanges.has(reference)) return quantity === reference
+  // Each code is the exclusive lower bound, apart from the first (1–50).
+  let expected = 1
+  for (const boundary of stockRanges.keys()) {
+    if (quantity <= boundary) break
+    expected = boundary
+  }
+  return quantity <= 99_999 && expected === reference
+}
+
 function matchesWinner(winner: Winner, row: Offer) {
   return (
     winner.item_id === row.item_id &&
@@ -186,6 +207,7 @@ export async function GET(request: Request) {
     const get = (path: string, ms = 5500) =>
       fetchMlApi<unknown>(path, accessToken, AbortSignal.any([end, AbortSignal.timeout(ms)]))
     let catalog = product_id
+    let parentListing = false
     // /p/ identifies a catalog directly. An individual listing or variation
     // requires an explicit relation. Never use title search or a suggested category.
     if (item_id && (!catalog || variation_id)) {
@@ -194,6 +216,7 @@ export async function GET(request: Request) {
         await get("/items/" + item_id + (variation_id ? "?include_attributes=all" : "")),
       )
       if (item.id !== item_id) return jsonError(changed, 409)
+      parentListing = !singleItem.safeParse(item).success
       const linked = variation_id
         ? item.variations?.find((v) => v.id === variation_id)?.catalog_product_id
         : item.catalog_product_id
@@ -255,9 +278,35 @@ export async function GET(request: Request) {
       (!candidate.catalog_product_id || candidate.catalog_product_id === catalog)
         ? candidate
         : null
+    let reportedQuantity =
+      winner?.available_quantity &&
+      !stockRanges.has(winner.available_quantity) &&
+      winner.seller_id &&
+      mlUserId &&
+      winner.seller_id !== String(mlUserId) &&
+      winner.price &&
+      winner.currency_id === "BRL" &&
+      !variation_id &&
+      !(parentListing && item_id === winner.item_id) &&
+      singleItem.safeParse(winner).success
+        ? winner.available_quantity
+        : undefined
     const seen = new Set<string>()
     const rows = page.results.flatMap((raw) => {
       const row = offer.safeParse(raw).data
+      if (
+        reportedQuantity &&
+        winner &&
+        raw &&
+        typeof raw === "object" &&
+        "item_id" in raw &&
+        raw.item_id === winner.item_id &&
+        (!row ||
+          !matchesWinner(winner, row) ||
+          !singleItem.safeParse(raw).success ||
+          (row.catalog_product_id && row.catalog_product_id !== catalog))
+      )
+        reportedQuantity = undefined
       if (
         !row ||
         row.item_id === catalog ||
@@ -287,6 +336,20 @@ export async function GET(request: Request) {
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
       for (const raw of Array.isArray(bulk) ? bulk : []) {
         const response = itemEntry.safeParse(raw).data
+        if (
+          reportedQuantity &&
+          winner &&
+          raw?.status_code === 200 &&
+          (raw.id === winner.item_id || raw.body?.id === winner.item_id) &&
+          (!response ||
+            response.body.id !== winner.item_id ||
+            (response.id && response.id !== winner.item_id) ||
+            response.body.catalog_product_id !== catalog ||
+            !singleItem.safeParse(response.body).success ||
+            !agreesWithItem(reportedQuantity, response.body.available_quantity) ||
+            details.has(winner.item_id))
+        )
+          reportedQuantity = undefined
         if (!response) continue
         const body = response.body
         if (
@@ -297,6 +360,8 @@ export async function GET(request: Request) {
         )
           continue
         const detail = offer.safeParse({ ...body, item_id: body.id }).data
+        if (winner && winner.item_id === body.id && (!detail || !matchesWinner(winner, detail)))
+          reportedQuantity = undefined
         if (!detail) continue
         const listed = rows.find((r) => r.item_id === detail.item_id)
         if (listed && (listed.seller_id !== detail.seller_id || listed.price !== detail.price)) {
@@ -414,6 +479,7 @@ export async function GET(request: Request) {
         city: location?.city ?? null,
         state: location?.state ?? null,
         stock: stock.get(r.item_id) ?? null,
+        ...(won && reportedQuantity != null ? { reportedQuantity } : {}),
         sold: sold.get(r.item_id) ?? null,
         price: r.price,
         plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,

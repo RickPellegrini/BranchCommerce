@@ -2,6 +2,7 @@
 import { Suspense, useEffect, useRef } from "react"
 import { CatalogValidation } from "./validation"
 import { queryBranch } from "@/extensions/branch-hunter/src/app-bridge.js"
+import "@/extensions/branch-hunter/src/offer-stock.js"
 import "@/extensions/branch-hunter/src/catalog-offers.js"
 
 type Catalog = {
