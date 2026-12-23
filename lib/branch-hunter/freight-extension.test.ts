@@ -495,6 +495,43 @@ it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", 
   ).toEqual(["Flex", "Agência", "—", "—"])
 })
 
+it("mostra o Flex secundário no filtro e respeita a negativa da API e os selos ocultos", async () => {
+  const { widgets, readPage, sendMessage } = calculator("Ferro", 410, () => ({}))
+  await vi.advanceTimersByTimeAsync(25)
+  const cards = [
+    '<svg class="ui-pdp-icon--flex"></svg>',
+    '<span aria-label="Envios Flex"></span>',
+    "<span hidden>Flex</span>",
+    "<span>Chegará hoje</span>",
+  ].map((icon, i) =>
+    publicCard("MLB" + (i + 1), "/loja/l" + i, String(100 + i), "", i === 0).replace(
+      '<div class="ui-pdp-s-shipping-summary">',
+      '<div class="ui-pdp-s-shipping-summary">' + icon,
+    ),
+  )
+  readPage.mockResolvedValueOnce(publicResponse(cards.join("")))
+  sendMessage.mockResolvedValueOnce({
+    ...catalog,
+    offers: [
+      {
+        itemId: "MLB2",
+        sellerId: "800",
+        price: 101,
+        flexActive: false,
+        logistics: "cross_docking",
+      },
+    ],
+  })
+  await widgets.seeOffers.onclick?.()
+  const labels = () =>
+    widgets.offerRows.children.map((r) => r.children[4].children.map((e) => e.textContent))
+  expect(labels()).toEqual([["FULL", "Flex"], ["Coleta"], [], []])
+  expect(widgets.byMode.children.map((e) => e.textContent)).toContain("Flex")
+  widgets.byMode.value = "self_service"
+  widgets.byMode.onchange?.()
+  expect(labels()).toEqual([["FULL", "Flex"]])
+})
+
 it("filtra logística, estado e loja, destaca a liderança e mostra o estoque e oculta campos opcionais vazios", async () => {
   const { widgets, sendMessage, readPage, text } = calculator("Ferro", 410, () => ({}))
   await vi.advanceTimersByTimeAsync(25)
@@ -574,7 +611,7 @@ it("filtra logística, estado e loja, destaca a liderança e mostra o estoque e 
     "MercadoLíder Platinum",
     "Curitiba, PR",
   ])
-  expect(second[4].children[0].textContent).toBe("Agência")
+  expect(second[4].children.map((e) => e.textContent)).toEqual(["Agência", "Flex"])
   expect(second[2].textContent).toBe("1–50")
   expect(second[5].textContent).toBe("—")
   expect(second[6].children[0].textContent).toBe("Clássico")
@@ -585,7 +622,7 @@ it("filtra logística, estado e loja, destaca a liderança e mostra o estoque e 
   expect(widgets.offerRows.children).toHaveLength(2)
   widgets.byMode.value = "self_service"
   widgets.byMode.onchange?.()
-  expect(text("offerStatus")).toContain("1 de 3")
+  expect(text("offerStatus")).toContain("2 de 3")
   widgets.byState.value = "SP"
   widgets.byState.onchange?.()
   expect(widgets.offerEmpty.hidden).toBe(false)
@@ -847,6 +884,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
   }
   type Scenario =
     | "ok"
+    | "403"
     | "429"
     | "wrong-quantity"
     | "wrong-product"
@@ -861,6 +899,9 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     | "challenge"
     | "incomplete"
     | "minimum"
+    | "iron-filter"
+    | "limited-three"
+    | "all-prices"
   async function start(
     scenario: Scenario,
     limits: number[],
@@ -884,7 +925,17 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       if (qty > 1 && scenario === "wrong-product") url.pathname = "/p/MLB999/s"
       const current = qty > 1 && scenario === "wrong-quantity" ? 1 : qty
       let html = list(current, limits)
-      if (scenario === "partial" && qty > 1) html += '<nav class="andes-pagination"></nav>'
+      if (scenario === "iron-filter") {
+        // The 10-row cap can hide a different seller that appears at 4 units.
+        html = list(current, current >= 4 ? [...limits, 4] : limits)
+      }
+      if (scenario === "all-prices" && qty > 1)
+        html = html.replaceAll(
+          'class="andes-money-amount__fraction">',
+          'class="andes-money-amount__fraction">1',
+        )
+      if ((scenario === "partial" && qty > 1) || (scenario === "limited-three" && qty === 3))
+        html += '<nav class="andes-pagination"></nav>'
       if (scenario === "price" && qty > 1) html = html.replace(">270<", ">280<")
       if (scenario === "variant" || scenario === "stable") {
         const attrs =
@@ -919,7 +970,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         )
       return Object.defineProperty(
         new Response(html, {
-          status: qty > 1 && scenario === "429" ? 429 : 200,
+          status: qty > 1 && (scenario === "403" || scenario === "429") ? Number(scenario) : 200,
           headers: { "content-type": "text/html; charset=utf-8" },
         }),
         "url",
@@ -966,6 +1017,84 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       expect(values(widgets)).toEqual(["≥ 1", "≥ 1"])
     },
   )
+  it("reabrir na pausa mostra contagem regressiva e retoma uma única vez sem outro clique", async () => {
+    const { widgets, sendMessage, readPage, text } = await start("ok", [2, 100])
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(values(widgets)).toEqual(["≈ 2", "≥ 100"])
+    widgets.closeOffers.onclick?.()
+    sendMessage.mockResolvedValueOnce({ ...catalog, canCheckPurchaseLimits: true })
+    await widgets.seeOffers.onclick?.()
+    const count = readPage.mock.calls.length
+    const remaining = () => Number(text("offerTime").match(/em (\d+) s/)?.[1])
+    const seconds = remaining()
+    expect(seconds).toBeGreaterThan(10)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(remaining()).toBe(seconds - 1)
+    await vi.advanceTimersByTimeAsync((seconds - 1) * 1000)
+    expect(readPage).toHaveBeenCalledTimes(count)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(values(widgets)).toEqual(["≈ 2", "≥ 100"])
+    expect(text("offerTime")).toContain("Limites de compra conferidos")
+    const calls = readPage.mock.calls.map(([url]) => String(url))
+    expect(calls.slice(count - 1)).toEqual(calls.slice(0, count - 1))
+  })
+  it.each(["fechar", "ocultar"] as const)(
+    "não retoma a conferência depois de %s durante a pausa",
+    async (action) => {
+      const { widgets, sendMessage, readPage, document } = await start("ok", [2, 100])
+      await vi.advanceTimersByTimeAsync(15000)
+      widgets.closeOffers.onclick?.()
+      sendMessage.mockResolvedValueOnce({ ...catalog, canCheckPurchaseLimits: true })
+      await widgets.seeOffers.onclick?.()
+      const count = readPage.mock.calls.length
+      if (action === "fechar") widgets.closeOffers.onclick?.()
+      else document.hidden = true
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(readPage).toHaveBeenCalledTimes(count)
+    },
+  )
+  it("mantém os 10 anúncios iniciais ao trocar para 7 ofertas, uma delas nova", async () => {
+    const { widgets, finish } = await start("iron-filter", [18, 100, 100, 5, 6, 14, 2, 2, 2, 2])
+    const requests = await finish()
+    expect(requests.slice(0, 3)).toEqual([1, 2, 4])
+    expect(values(widgets)).toEqual([
+      "≈ 18",
+      "≥ 100",
+      "≥ 100",
+      "≈ 5",
+      "≈ 6",
+      "≈ 14",
+      "≈ 2",
+      "≈ 2",
+      "≈ 2",
+      "≈ 2",
+    ])
+  })
+  it("usa a página quando a lista oficial está restrita, sem atribuir Flex pelo prazo", async () => {
+    const { widgets, finish, text } = await start("ok", [4, 100], [], {
+      restricted: true,
+      canCheckPurchaseLimits: true,
+    })
+    const requests = await finish()
+    expect(requests.slice(0, 3)).toEqual([1, 2, 4])
+    expect(values(widgets)).toEqual(["≈ 4", "≥ 100"])
+    expect(widgets.colMode.hidden).toBe(true)
+    expect(text("offerStatus")).toContain("Lista parcial")
+    expect(text("offerTime")).toContain("Limites de compra conferidos")
+  })
+
+  it("uma página parcial com três unidades não interrompe os demais anúncios", async () => {
+    const { widgets, finish } = await start("limited-three", [2, 100])
+    await finish()
+    expect(values(widgets)).toEqual(["≥ 2", "≥ 100"])
+  })
+  it("explica no rodapé quando nenhum preço corresponde", async () => {
+    const { widgets, finish, text } = await start("all-prices", [2, 100])
+    expect(await finish()).toEqual([1, 2])
+    expect(values(widgets)).toEqual(["≥ 1", "≥ 1"])
+    expect(text("offerTime")).toContain("Ofertas ou preços mudaram")
+  })
+
   it("encontra os limites em conjunto, sem selecionar quantidades e sem confundir anúncios", async () => {
     const { widgets, finish } = await start("ok", [18, 100, 100, 4, 14, 2, 2, 2])
     const requests = await finish()
@@ -983,7 +1112,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     await finish()
     expect(values(widgets)).toEqual(["23", "≈ 2", "≥ 100"])
   })
-  it.each(["429", "wrong-quantity", "wrong-product"] as const)(
+  it.each(["403", "429", "wrong-quantity", "wrong-product"] as const)(
     "interrompe a consulta em %s sem inferir ausência",
     async (scenario) => {
       const { widgets, finish } = await start(scenario, [2, 100, 4])
@@ -1041,16 +1170,17 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     await hidden.finish()
     expect(values(hidden.widgets)).toEqual(["≥ 4"])
   })
-  it.each(["429", "challenge"] as const)(
+  it.each(["403", "429", "challenge"] as const)(
     "ao receber %s interrompe e não tenta outra leitura ao reabrir",
     async (scenario) => {
-      const { widgets, readPage, sendMessage, finish } = await start(scenario, [2, 100])
+      const { widgets, readPage, sendMessage, finish, text } = await start(scenario, [2, 100])
       expect(await finish()).toHaveLength(2)
       widgets.closeOffers.onclick?.()
       sendMessage.mockResolvedValueOnce(catalog)
       await widgets.seeOffers.onclick?.()
       await vi.advanceTimersByTimeAsync(5000)
       expect(readPage).toHaveBeenCalledTimes(2)
+      expect(text("offerTime")).toContain("Consulta pausada pelo Mercado Livre")
     },
   )
   it("cobre todos os limites de 1 a 100 sem repetir uma consulta", async () => {

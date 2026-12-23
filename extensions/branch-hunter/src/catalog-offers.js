@@ -71,6 +71,7 @@
  #offers .level i:after{content:'';position:absolute;width:6px;height:6px;top:-2px;border:1px solid white;border-radius:50%;box-shadow:0 0 0 1px currentColor;background:currentColor;left:var(--pos)}
  #offers .r1 i{--pos:0%;color:#c05041}#offers .r2 i{--pos:21%;color:#dc7119}#offers .r3 i{--pos:42%;color:#b7990c}#offers .r4 i{--pos:63%;color:#5e993b}#offers .r5 i{--pos:84%;color:#038055}
  #offers .medal{color:#6d4a0b;font-size:11px;font-weight:600;display:block}
+ #offers .pill+.pill{margin-left:4px}
  #offers .xd_drop_off{color:#654498;background:#f4edfe}
  #offers .cross_docking{color:#974e11;background:#fff0da}
  #offers .number{font-weight:550;white-space:nowrap;text-align:right}
@@ -104,7 +105,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada ou limite de compra observado, ≥ mínimo, — sem confirmação. Passe o mouse sobre o número para conferir a origem. O estoque físico pode ser diferente. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. A logística mostra a modalidade principal. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden>Estoque por anúncio · ≈ quantidade indicada ou limite de compra observado, ≥ mínimo, — sem confirmação. Passe o mouse sobre o número para conferir a origem. O estoque físico pode ser diferente. A disponibilidade pode variar por destino e horário. O destaque indica liderança confirmada, que pode ser compartilhada. Flex aparece quando confirmado, inclusive junto de outra modalidade. Um traço indica que o envio não foi identificado. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -123,30 +124,38 @@
     "5_green": "Verde",
   }
   function publicLogistics(card) {
-    const scope = card.querySelector(".ui-pdp-shipping")
-    if (!scope || scope.closest("[hidden],[aria-hidden=true]")) return null
-    if (scope.querySelector(".ui-pdp-icon--full")) return "fulfillment"
-    // A pickup point for the buyer does not identify the seller's dispatch method.
-    const labels = [
-      scope,
-      ...scope.querySelectorAll("[aria-label], [title], img[alt], svg title, span"),
-    ]
-    for (const node of labels) {
-      if (node.closest("[hidden],[aria-hidden=true]")) continue
-      for (const value of [
-        node.getAttribute("aria-label"),
-        node.getAttribute("title"),
-        node.getAttribute("alt"),
-        node.textContent,
+    const found = new Set()
+    const hidden =
+      '[hidden],[aria-hidden="true"],[inert],[style*="display:none" i],[style*="display: none" i]'
+    for (const scope of card.querySelectorAll(".ui-pdp-shipping, .ui-pdp-s-shipping-summary")) {
+      if (scope.closest(hidden)) continue
+      for (const node of [
+        scope,
+        ...scope.querySelectorAll(
+          "[aria-label], [title], img[alt], svg, svg title, span, .ui-pdp-icon--full, .ui-pdp-icon--flex",
+        ),
       ]) {
-        const label = value?.trim().replace(/\s+/g, " ")
-        if (/^(?:envios? )?flex$/i.test(label)) return "self_service"
-        if (/^(?:envios? )?full$/i.test(label)) return "fulfillment"
-        if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/i.test(label))
-          return "xd_drop_off"
+        if (node.closest(hidden)) continue
+        const classes = (node.getAttribute("class") || "").split(/\s+/)
+        if (classes.includes("ui-pdp-icon--full")) found.add("fulfillment")
+        if (classes.includes("ui-pdp-icon--flex")) found.add("self_service")
+        // Delivery speed or pickup by the buyer never establish a seller's mode.
+        for (const value of [
+          node.getAttribute("aria-label"),
+          node.getAttribute("title"),
+          node.getAttribute("alt"),
+          node.querySelector(hidden) ? null : node.textContent,
+        ]) {
+          const label = value?.trim().replace(/\s+/g, " ")
+          if (/^(?:mercado )?(?:envios? )?flex$/i.test(label)) found.add("self_service")
+          if (/^(?:mercado )?(?:envios? )?full$/i.test(label)) found.add("fulfillment")
+          if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/i.test(label))
+            found.add("xd_drop_off")
+        }
       }
     }
-    return null
+    const flexActive = found.delete("self_service") ? true : null
+    return { logistics: found.size === 1 ? [...found][0] : null, flexActive }
   }
 
   // Only consume explicit Offer data already attached to this page. An
@@ -297,7 +306,7 @@
         sellerId: account ? account[1] : null,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        logistics: publicLogistics(card),
+        ...publicLogistics(card),
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
@@ -395,9 +404,8 @@
         inStock: samePrice && card.inStock,
         delivery: card.delivery,
         payment: samePrice ? card.payment : null,
-        logistics:
-          row.logistics ||
-          (row.flexActive === false && card.logistics === "self_service" ? null : card.logistics),
+        logistics: row.logistics || card.logistics,
+        flexActive: row.flexActive ?? (samePrice && !card.ignoreMain ? card.flexActive : null),
       })
     }
     const sorted = [...merged.values()].sort(
@@ -410,7 +418,11 @@
       const ids = stores.get(r.store)
       r.storeKey = r.sellerId || (ids?.size === 1 ? [...ids][0] : r.store)
       r.nickname = r.nickname || "Vendedor " + r.sellerId
-      if (!r.logistics && r.flexActive === true) r.logistics = "self_service"
+      r.modes =
+        labelFor(modes, r.logistics) && !(r.logistics === "self_service" && r.flexActive === false)
+          ? [r.logistics]
+          : []
+      if (r.flexActive === true && !r.modes.includes("self_service")) r.modes.push("self_service")
     }
     return sorted
   }
@@ -422,10 +434,12 @@
       more = $("moreOffers"),
       link = $("offerLink")
     const filters = [
-      [$("byMode"), "Logística", (r) => r.logistics, (r) => labelFor(modes, r.logistics)],
-      [$("byState"), "Estado", (r) => r.state, (r) => r.state],
-      [$("bySeller"), "Vendedor", (r) => r.storeKey, (r) => r.nickname],
+      [$("byMode"), "Logística", (r) => r.modes, (_, id) => labelFor(modes, id)],
+      [$("byState"), "Estado", (r) => [r.state], (r) => r.state],
+      [$("bySeller"), "Vendedor", (r) => [r.storeKey], (r) => r.nickname],
     ]
+    const matchesFilters = (row) =>
+      filters.every(([select, , keys]) => !select.value || keys(row).includes(select.value))
     let generation = 0,
       controller
     const close = () => {
@@ -614,10 +628,11 @@
       function paint(updateFilters = true) {
         const all = combine(rows, visible, winner)
         if (updateFilters)
-          for (const [select, name, key, label] of filters) {
+          for (const [select, name, keys, label] of filters) {
             const selected = select.value,
               choices = new Map()
-            for (const row of all) if (key(row) && label(row)) choices.set(key(row), label(row))
+            for (const row of all)
+              for (const id of keys(row)) if (id && label(row, id)) choices.set(id, label(row, id))
             select.replaceChildren()
             add(select, "option", name).value = ""
             for (const [id, description] of [...choices].sort((a, b) =>
@@ -627,9 +642,7 @@
             select.disabled = !choices.size
             select.value = choices.has(selected) ? selected : ""
           }
-        const list = all.filter((r) =>
-          filters.every(([select, , key]) => !select.value || key(r) === select.value),
-        )
+        const list = all.filter(matchesFilters)
         const n = new Set(list.map((r) => r.storeKey)).size
         const filtered = filters.some(([el]) => !!el.value)
         $("clearFilters").hidden = !filtered
@@ -637,6 +650,10 @@
         $("offerEmpty").hidden = !all.length || !!list.length
         $("offerTable").hidden = !list.length
         $("offerFoot").hidden = !all.length && link.hidden
+        status.title =
+          restricted && all.length
+            ? "O Mercado Livre restringiu a lista via API. A página pública pode omitir estoque e logística."
+            : ""
         status.textContent = all.length
           ? n +
             (n === 1 ? " loja" : " lojas") +
@@ -654,7 +671,7 @@
                 : "Nenhuma oferta no catálogo."
         const fields = {
           colDelivery: all.some((r) => r.delivery),
-          colMode: all.some((r) => labelFor(modes, r.logistics)),
+          colMode: all.some((r) => r.modes.length),
           colStock: true,
           colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
           colPlan: all.some((r) => labelFor(plans, r.plan)),
@@ -685,11 +702,13 @@
           stockCells.set(row.itemId, { row, el: stockCell })
           if (quantity.hint) stockCell.title = quantity.hint
           cell(tr, fields.colDelivery, row.delivery, "Entrega")
-          const mode = labelFor(modes, row.logistics)
-          const target = cell(tr, fields.colMode, mode ? "" : null)
-          if (mode) {
-            const pill = add(target, "span", mode, "pill " + row.logistics)
-            if (row.logistics === "fulfillment")
+          const target = cell(tr, fields.colMode, row.modes.length ? "" : null)
+          if (!row.modes.length) target.title = "Logística sem confirmação para esta oferta"
+          for (const mode of row.modes) {
+            const pill = add(target, "span", modes[mode], "pill " + mode)
+            if (mode === "self_service")
+              pill.title = "Flex ativo no anúncio. A entrega depende do destino."
+            if (mode === "fulfillment")
               pill.insertAdjacentHTML(
                 "afterbegin",
                 '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
@@ -841,26 +860,29 @@
         $("offerTime").textContent =
           "Consultado às " + clock(Date.now()) + " · " + (stockNote || "Atualiza ao abrir")
         paint()
-        if (
+        if (limits?.blocked()) updateStock("Consulta pausada pelo Mercado Livre")
+        else if (
           limits &&
           result.canCheckPurchaseLimits === true &&
           first &&
-          base &&
           !variation_id &&
           product_id === product &&
           !candidate_ids
         ) {
-          comparison = limits.create({
-            base,
-            product,
-            rows: combine(rows, visible, winner),
-            main: mainUnits,
-            readPublic,
-            valid,
-            signal,
-            update: updateStock,
-          })
-          if (comparison) void comparison.run()
+          if (!base && visible.size) updateStock("O ML não confirmou o filtro de quantidade")
+          else if (base) {
+            comparison = limits.create({
+              base,
+              product,
+              rows: combine(rows, visible, winner),
+              main: mainUnits,
+              readPublic,
+              valid,
+              signal,
+              update: updateStock,
+            })
+            if (comparison) void comparison.run()
+          }
         }
         if (!result.historyTicket || !(rows.size || visible.size)) return
         ticket = result.historyTicket
@@ -881,9 +903,7 @@
         $("offerHistoryToggle").hidden = !history.size
         paintHistory(
           [...history.values()].sort((a, b) => b.at - a.at),
-          combine(rows, visible, winner).filter((r) =>
-            filters.every(([select, , key]) => !select.value || key(r) === select.value),
-          ),
+          combine(rows, visible, winner).filter(matchesFilters),
         )
       }
       more.onclick = load

@@ -126,10 +126,10 @@
     return [...groups].sort(([a, x], [b, y]) => y - x || a - b)[0]?.[0]
   }
 
-  function pause(signal) {
+  function pause(signal, duration = spacing) {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve()
-      const timer = setTimeout(finish, spacing)
+      const timer = setTimeout(finish, duration)
       function finish() {
         clearTimeout(timer)
         signal.removeEventListener("abort", finish)
@@ -252,46 +252,58 @@
         } else matched++
       }
       if (!matched && !batch.empty) return false
-      let changed = false
       for (const [id, s] of states) {
         if (s.conflict) continue
         if (batch.cards.has(id)) {
-          if (q > s.low) {
-            s.low = q
-            changed = true
-          }
+          s.low = Math.max(s.low, q)
         } else if (comparable && q < s.high) {
           s.high = q
-          changed = true
         }
         if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
       }
-      return changed
+      // A partial list can be inconclusive for one offer while other
+      // groups still have untested quantities. next() skips completed checks.
+      return true
     }
 
     async function run() {
-      if (Date.now() < cooldown || blocked()) {
-        update(
-          blocked()
-            ? "Consulta pausada pelo Mercado Livre"
-            : "Nova conferência em " + Math.ceil((cooldown - Date.now()) / 1000) + " s",
-        )
+      if (blocked()) {
+        update("Consulta pausada pelo Mercado Livre")
         return
       }
       const stop = new AbortController()
       const abort = () => stop.abort()
-      const timeout = setTimeout(abort, 45000)
+      let timeout
+      let note = "Conferência parcial"
       const inactive = () => {
-        if (document.hidden) abort()
+        if (document.hidden) {
+          note = "Conferência interrompida ao sair da aba"
+          abort()
+        }
       }
       const active = AbortSignal.any([stop.signal, signal])
       const current = () =>
         !active.aborted && !document.hidden && location.href === here.href && valid()
       const completed = new Set([1])
-      let note = "Conferência parcial"
       document.addEventListener?.("visibilitychange", inactive)
       globalThis.addEventListener?.("pagehide", abort, { once: true })
       try {
+        // Only the dialog the user just opened can resume. Never retry a
+        // denied request or carry a past observation to a new dialog.
+        while (current() && Date.now() < cooldown && !blocked()) {
+          const remaining = cooldown - Date.now()
+          update("Nova conferência em " + Math.ceil(remaining / 1000) + " s")
+          await pause(active, Math.min(remaining, 1000))
+        }
+        if (!current()) return
+        if (blocked()) {
+          note = "Consulta pausada pelo Mercado Livre"
+          return
+        }
+        timeout = setTimeout(() => {
+          note = "Tempo esgotado · conferência parcial"
+          abort()
+        }, 45000)
         for (let i = 0; i < maxChecks && current(); i++) {
           const quantity = next(states, completed)
           if (!quantity) break
@@ -319,12 +331,22 @@
             res.redirected ||
             !res.headers.get("content-type")?.includes("text/html")
           ) {
+            note = res.ok
+              ? "Resposta do ML fora do formato esperado"
+              : "Consulta interrompida · HTTP " + res.status
             break
           }
           const target = new URL(res.url)
-          if (target.href !== url.href) break
+          if (target.href !== url.href) {
+            note = "O ML retornou outra página de ofertas"
+            break
+          }
           const html = await res.text()
-          if (!current() || !html || html.length > 5000000) break
+          if (!current()) break
+          if (!html || html.length > 5000000) {
+            note = "Não foi possível ler a lista de ofertas"
+            break
+          }
           const template = document.createElement("template")
           template.innerHTML = html
           const doc = template.content
@@ -338,13 +360,19 @@
           }
           const cards = readPublic(doc, product, target)
           const batch = snapshot(doc, target, product, cards)
-          if (!batch) break
+          if (!batch) {
+            note = "O ML não confirmou a lista para " + quantity + " un."
+            break
+          }
           if (batch.variant !== base.variant || batch.destination !== base.destination) {
             states.clear()
             note = "Variação ou destino mudou"
             break
           }
-          if (!apply(batch)) break
+          if (!apply(batch)) {
+            note = "Ofertas ou preços mudaram · comparação interrompida"
+            break
+          }
           if (
             [...states.values()].every(
               (s) => !s.conflict && (s.low === maxQuantity || s.low + 1 === s.high),
@@ -354,8 +382,13 @@
             break
           }
         }
-      } catch {
-        // A transport error or a changed page ends the run with only verified observations.
+      } catch (error) {
+        if (!active.aborted) {
+          note =
+            error?.name === "TimeoutError"
+              ? "O ML demorou para responder"
+              : "Falha ao consultar a lista de ofertas"
+        }
       } finally {
         clearTimeout(timeout)
         document.removeEventListener?.("visibilitychange", inactive)
