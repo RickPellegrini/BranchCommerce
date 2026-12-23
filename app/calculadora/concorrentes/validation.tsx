@@ -11,7 +11,16 @@ type Listing = {
   currency_id?: string
   price?: number
   listing_type_id?: string
-  sold_quantity?: number
+  sold_quantity?: number | null
+  available_quantity?: number | null
+  verification?:
+    | (Pick<Offer, "price"> & {
+        logistics: string | null
+        stock: string | null
+        sold: number | null
+        plan: string | null
+      })
+    | null
   shipping?: { logistic_type?: string }
 }
 type Listings = {
@@ -58,6 +67,10 @@ const empty = {
   comparable: 0,
   consistent: 0,
   example: "",
+  normalized: null as Record<
+    string,
+    { matched: number; compared: number; provided: number }
+  > | null,
 }
 type Summary = typeof empty
 
@@ -104,14 +117,21 @@ function samplePage(listings: Listing[]) {
   )
 }
 
-async function selectProducts(org: string, signal: AbortSignal, summary: Summary) {
+async function selectProducts(
+  org: string,
+  signal: AbortSignal,
+  summary: Summary,
+  ownOnly: boolean,
+) {
   const products = new Map<string, Listing>()
   for (const status of ["active", "paused", "closed"]) {
     let offset = 0
     const eligible: Listing[] = []
-    // At most 60 records per status. Normal listing mode skips per-item competition calls.
-    for (let page = 0; page < 3; page++) {
+    // No catalog filter here. The ordinary listing endpoint skips price-to-win requests.
+    const pageLimit = ownOnly ? 6 : 3
+    for (let page = 0; page < pageLimit; page++) {
       const params = new URLSearchParams({ organizationId: org, status, offset: String(offset) })
+      if (ownOnly) params.set("verifyCatalog", "true")
       const result = await read<Listings>("/api/ml/workspace-listings?" + params, signal, org)
       if (result.paging.offset !== offset || !result.complete) {
         throw new Error("A listagem da empresa chegou incompleta. Validação interrompida.")
@@ -128,7 +148,13 @@ async function selectProducts(org: string, signal: AbortSignal, summary: Summary
       }
       offset += result.paging.limit
       if (offset >= result.paging.total || !result.listings.length) break
-      if (page === 2) summary.sourceLimited = true
+      if (page === pageLimit - 1) summary.sourceLimited = true
+      if (
+        ownOnly &&
+        new Set([...products.keys(), ...eligible.map((row) => row.catalog_product_id)]).size >=
+          limit
+      )
+        break
     }
     for (const row of samplePage(eligible)) {
       if (products.has(row.catalog_product_id)) {
@@ -184,13 +210,52 @@ function record(summary: Summary, listing: Listing, result: Catalog) {
   }
 }
 
-async function validate(signal: AbortSignal, publish: (s: Summary) => void) {
+function checkOwnData(products: Listing[], summary: Summary) {
+  const fields: NonNullable<Summary["normalized"]> = {}
+  for (const row of products) {
+    const data = row.verification
+    const pairs: [string, unknown, unknown][] = [
+      ["Preço", row.currency_id === "BRL" ? row.price : null, data?.price],
+      ["Logística", row.shipping?.logistic_type, data?.logistics],
+      [
+        "Estoque",
+        row.available_quantity != null ? String(row.available_quantity) : null,
+        data?.stock,
+      ],
+      ["Tipo de anúncio", row.listing_type_id, data?.plan],
+      ["Unidades vendidas", row.sold_quantity, data?.sold],
+    ]
+    let complete = true
+    for (const [label, original, value] of pairs) {
+      const counts = (fields[label] ??= { provided: 0, compared: 0, matched: 0 })
+      if (value != null) counts.provided++
+      if (value != null && original != null) {
+        counts.compared++
+        if (value === original) counts.matched++
+      }
+      if (value == null || original == null || value !== original) complete = false
+    }
+    if (complete) summary.consistent++
+    if (data) summary.checked++
+  }
+  summary.normalized = fields
+}
+
+async function validate(signal: AbortSignal, publish: (s: Summary) => void, ownOnly: boolean) {
   const { organizationId } = await read<{ organizationId: string }>(
     "/api/workspace/context",
     signal,
   )
   const summary = { ...empty }
-  const sample = await selectProducts(organizationId, signal, summary)
+  const sample = await selectProducts(organizationId, signal, summary, ownOnly)
+  if (ownOnly) {
+    signal.throwIfAborted()
+    checkOwnData(sample, summary)
+    publish({ ...summary })
+    return sample.length
+      ? "Conferência dos dados próprios concluída."
+      : "Nenhum produto com catálogo e sem variações na amostra."
+  }
   publish({ ...summary })
   // Check access with one product before allowing a pair of requests in flight.
   for (let i = 0; i < sample.length; ) {
@@ -228,9 +293,13 @@ export function CatalogValidation() {
   return params.get("validacao") === "1" ? <Pilot /> : null
 }
 
+function count(n: number, single: string, plural: string) {
+  return n + " " + (n === 1 ? single : plural)
+}
+
 function Pilot() {
   const current = useRef<AbortController | null>(null)
-  const [running, setRunning] = useState(false)
+  const [running, setRunning] = useState<"catalog" | "own" | null>(null)
   const [summary, setSummary] = useState<Summary | null>(null)
   const [message, setMessage] = useState("")
   useEffect(
@@ -240,20 +309,24 @@ function Pilot() {
     },
     [],
   )
-  async function run() {
+  async function run(ownOnly: boolean) {
     if (current.current) return
     const controller = new AbortController()
     current.current = controller
-    setRunning(true)
+    setRunning(ownOnly ? "own" : "catalog")
     setSummary(null)
     setMessage("Selecionando produtos da empresa…")
     try {
-      const result = await validate(controller.signal, (s) => {
-        if (!controller.signal.aborted) {
-          setSummary(s)
-          setMessage("Conferindo catálogos…")
-        }
-      })
+      const result = await validate(
+        controller.signal,
+        (s) => {
+          if (!controller.signal.aborted) {
+            setSummary(s)
+            if (!ownOnly) setMessage("Conferindo catálogos…")
+          }
+        },
+        ownOnly,
+      )
       if (current.current === controller) setMessage(result)
     } catch (error) {
       if (current.current === controller) {
@@ -269,7 +342,7 @@ function Pilot() {
     } finally {
       if (current.current === controller) {
         current.current = null
-        setRunning(false)
+        setRunning(null)
       }
     }
   }
@@ -283,10 +356,19 @@ function Pilot() {
       </p>
       <button
         type="button"
-        onClick={() => (running ? current.current?.abort() : void run())}
-        className="mt-3 w-full cursor-pointer rounded-lg bg-[#10694f] px-4 py-2 font-medium text-white"
+        disabled={running === "own"}
+        onClick={() => (running ? current.current?.abort() : void run(false))}
+        className="mt-3 w-full cursor-pointer rounded-lg bg-[#10694f] px-4 py-2 font-medium text-white disabled:opacity-40"
       >
-        {running ? "Cancelar teste" : "Validar meus anúncios"}
+        {running === "catalog" ? "Cancelar teste" : "Validar meus anúncios"}
+      </button>
+      <button
+        type="button"
+        disabled={running === "catalog"}
+        onClick={() => (running ? current.current?.abort() : void run(true))}
+        className="mt-2 w-full cursor-pointer rounded-lg border border-[#10694f] px-4 py-2 font-medium text-[#10694f] disabled:opacity-40"
+      >
+        {running === "own" ? "Cancelar conferência" : "Conferir apenas dados próprios"}
       </button>
       <p role="status" className="mt-2 text-xs">
         {message}
@@ -294,48 +376,98 @@ function Pilot() {
       {s && s.sample > 0 ? (
         <div className="mt-3 space-y-2 text-xs">
           <p className="font-semibold">
-            Catálogos consultados · {s.checked} de {s.sample}
+            {s.normalized ? "Produtos com leitura normalizada" : "Catálogos consultados"} ·{" "}
+            {s.checked} de {s.sample}
           </p>
           <p>
-            {s.active} ativos · {s.repeatedProducts} produtos repetidos descartados
+            {count(s.active, "ativo", "ativos")} ·{" "}
+            {count(
+              s.repeatedProducts,
+              "produto repetido descartado",
+              "produtos repetidos descartados",
+            )}
             {s.sourceLimited ? " · Amostra limitada por paginação" : ""}
           </p>
-          <p>
-            {s.partial} consultas parciais · {s.winners} catálogos com vencedor identificado
-          </p>
-          <p className="pt-1 font-semibold">Cobertura nas ofertas da primeira página</p>
-          <dl className="space-y-1 tabular-nums">
-            {Object.entries({
-              Logística: s.logistics,
-              Estoque: s.stock,
-              Reputação: s.rating,
-              "Tipo de anúncio": s.plan,
-              "Unidades vendidas": s.sold,
-            }).map(([label, num]) => (
-              <div className="flex justify-between" key={label}>
-                <dt>{label}</dt>
-                <dd>
-                  {num} de {s.returned}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <p>
-            {s.duplicateOffers} ofertas repetidas · {s.own} anúncios próprios encontrados
-          </p>
-          <p>
-            {s.comparable
-              ? s.consistent +
-                " de " +
-                s.comparable +
-                " anúncios próprios coincidem nos campos comparáveis."
-              : "Sem anúncios próprios comparáveis."}
-          </p>
-          {s.example ? (
-            <a className="inline-block font-medium text-[#10694f] underline" href={s.example}>
-              Abrir produto da amostra
-            </a>
-          ) : null}
+          {s.normalized ? (
+            <div className="space-y-2">
+              <p>
+                Conferência interna da conversão dos campos da mesma listagem. Sem comparação
+                externa ou consulta a concorrentes.
+              </p>
+              <table className="w-full text-right tabular-nums">
+                <thead>
+                  <tr>
+                    <th className="text-left">Campo</th>
+                    <th>Com dado</th>
+                    <th>Conferem¹</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(s.normalized).map(([key, counts]) => (
+                    <tr key={key}>
+                      <td className="py-0.5 text-left">{key}</td>
+                      <td>
+                        {counts.provided} de {s.sample}
+                      </td>
+                      <td>{counts.compared ? counts.matched + " de " + counts.compared : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p>¹ Campos coincidentes entre os comparáveis.</p>
+              <p className="font-semibold">
+                Produtos com os cinco campos coincidentes · {s.consistent} de {s.sample}
+              </p>
+            </div>
+          ) : (
+            <>
+              <p>
+                {count(s.partial, "consulta parcial", "consultas parciais")} ·{" "}
+                {count(
+                  s.winners,
+                  "catálogo com vencedor identificado",
+                  "catálogos com vencedor identificado",
+                )}
+              </p>
+              <p className="pt-1 font-semibold">Cobertura nas ofertas da primeira página</p>
+              <dl className="space-y-1 tabular-nums">
+                {Object.entries({
+                  Logística: s.logistics,
+                  Estoque: s.stock,
+                  Reputação: s.rating,
+                  "Tipo de anúncio": s.plan,
+                  "Unidades vendidas": s.sold,
+                }).map(([label, num]) => (
+                  <div className="flex justify-between" key={label}>
+                    <dt>{label}</dt>
+                    <dd>
+                      {num} de {s.returned}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <p>
+                {count(s.duplicateOffers, "oferta repetida", "ofertas repetidas")} ·{" "}
+                {count(s.own, "anúncio próprio encontrado", "anúncios próprios encontrados")}
+              </p>
+              <p>
+                {s.comparable
+                  ? s.consistent +
+                    " de " +
+                    count(
+                      s.comparable,
+                      "anúncio próprio confere nos campos comparáveis.",
+                      "anúncios próprios coincidem nos campos comparáveis.",
+                    )
+                  : "Sem anúncios próprios comparáveis."}
+              </p>
+              {s.example ? (
+                <a className="inline-block font-medium text-[#10694f] underline" href={s.example}>
+                  Abrir produto da amostra
+                </a>
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
     </section>

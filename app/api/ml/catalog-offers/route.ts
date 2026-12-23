@@ -1,3 +1,4 @@
+import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -96,25 +97,7 @@ const offer = z.object({
   seller_address: address,
   currency_id: z.literal("BRL"),
   listing_type_id: z.enum(["gold_pro", "gold_special", "free"]).nullish().catch(null),
-  shipping: z
-    .object({
-      mode: z.literal("me1").nullish().catch(null),
-      logistic_type: z
-        .enum([
-          "fulfillment",
-          "cross_docking",
-          "xd_drop_off",
-          "drop_off",
-          "self_service",
-          "turbo",
-          "custom",
-        ])
-        .nullish()
-        .catch(null),
-      tags: z.array(z.string()).nullish().catch(null),
-    })
-    .nullish()
-    .catch(null),
+  shipping: shippingSchema,
 })
 const user = z.object({
   seller_reputation: z
@@ -182,13 +165,6 @@ function matchesWinner(winner: Winner, row: Offer) {
   )
 }
 
-function flex(shipping: Offer["shipping"]) {
-  const enabled =
-    shipping?.logistic_type === "self_service" || shipping?.tags?.includes("self_service_in")
-  if (shipping?.tags?.includes("self_service_out")) return enabled ? null : false
-  if (enabled) return true
-  return shipping?.tags?.includes("self_service_available") ? false : null
-}
 const changed = "O catálogo mudou. Abra a consulta novamente."
 
 export async function GET(request: Request) {
@@ -336,8 +312,9 @@ export async function GET(request: Request) {
         // quantity cannot be attributed to one option of a multi-variant item.
         if (!mlUserId || body.variations === null || body.variations?.length) continue
         if (detail.seller_id === String(mlUserId)) {
-          if (body.available_quantity != null) stock.set(body.id, String(body.available_quantity))
-          if (body.sold_quantity != null) sold.set(body.id, body.sold_quantity)
+          const units = ownUnits(body)
+          if (units.stock != null) stock.set(body.id, units.stock)
+          if (units.sold != null) sold.set(body.id, units.sold)
         } else if (body.available_quantity != null) {
           const range = stockRanges.get(body.available_quantity)
           if (range) stock.set(body.id, range)
@@ -428,16 +405,6 @@ export async function GET(request: Request) {
         profile?.address,
       ].find((a) => a?.city || a?.state)
       const shipping = [r.shipping, detail?.shipping, first?.shipping]
-      const main =
-        shipping.find((s) => s?.logistic_type)?.logistic_type ?? shipping.find((s) => s?.mode)?.mode
-      const flags = shipping.map(flex)
-      const flexActive = flags.includes(true)
-        ? flags.includes(false)
-          ? null
-          : true
-        : flags.includes(false)
-          ? false
-          : null
       return {
         itemId: r.item_id,
         sellerId: r.seller_id,
@@ -450,11 +417,7 @@ export async function GET(request: Request) {
         sold: sold.get(r.item_id) ?? null,
         price: r.price,
         plan: r.listing_type_id ?? detail?.listing_type_id ?? first?.listing_type_id ?? null,
-        logistics:
-          main === "self_service" && !flexActive
-            ? null
-            : (main ?? (flexActive ? "self_service" : null)),
-        flexActive,
+        ...resolveShipping(shipping),
         winner: won || sharedWinner,
         sharedWinner,
       }

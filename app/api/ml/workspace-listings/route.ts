@@ -1,3 +1,4 @@
+import { verifyOwnListing } from "@/lib/mercadolivre/catalog-facts"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -32,6 +33,7 @@ const item = z.object({
   currency_id: z.string().nullish(),
   status: z.string().nullish(),
   sold_quantity: z.number().nullish(),
+  available_quantity: z.number().int().safe().nonnegative().nullish().catch(null),
   catalog_listing: z.boolean().nullish(),
   catalog_product_id: z.string().nullish(),
   site_id: z.string().nullish(),
@@ -52,6 +54,7 @@ export async function GET(request: Request) {
     const query = new URL(request.url).searchParams
     const offset = Number(query.get("offset") ?? "0")
     const status = query.get("status") ?? "active"
+    const verifyCatalog = query.get("verifyCatalog") === "true"
     const catalog = query.get("catalog") === "true"
     const q = (query.get("q") ?? "").trim()
     if (
@@ -95,11 +98,17 @@ export async function GET(request: Request) {
         !page.results.includes(parsed.data.id)
       )
         return []
-      const { seller_id, attributes, variations, ...rest } = parsed.data
+      const { seller_id, attributes, variations, available_quantity, ...rest } = parsed.data
       void seller_id
       return [
         {
           ...rest,
+          ...(verifyCatalog
+            ? {
+                available_quantity: available_quantity ?? null,
+                verification: verifyOwnListing(row.body, connection.mlUserId),
+              }
+            : {}),
           hasVariations: Boolean(variations?.length),
           sku:
             attributes?.find((a) => a.id === "SELLER_SKU")?.value_name ??
