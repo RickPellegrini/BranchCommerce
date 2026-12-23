@@ -25,7 +25,25 @@ beforeAll(async () => {
   }
 })
 afterEach(() => vi.useRealTimers())
-type Field = {
+class ElementStub {
+  children: ElementStub[] = []
+  textContent = ""
+  open = false
+  append(node: ElementStub) {
+    this.children.push(node)
+  }
+  replaceChildren() {
+    this.children = []
+  }
+  showModal() {
+    this.open = true
+  }
+  close() {
+    this.open = false
+  }
+  insertAdjacentHTML() {}
+}
+type Field = ElementStub & {
   id: string
   value: string
   textContent: string
@@ -53,7 +71,7 @@ function calculator(
       $("[id]").each((_, node) => {
         const attr = $(node).attr()!
         const events: Field["events"] = {}
-        const el = {
+        const el = Object.assign(new ElementStub(), {
           id: attr.id,
           events,
           value: attr.value ?? "",
@@ -66,7 +84,7 @@ function calculator(
           addEventListener: (type: string, fn: () => void) => {
             events[type] = fn
           },
-        }
+        })
         widgets[attr.id] = el
         if (node.tagName === "input") inputs.push(el)
       })
@@ -80,7 +98,8 @@ function calculator(
   const document = {
     body: {},
     getElementById: () => null,
-    createElement: () => ({ isConnected: true, attachShadow: () => shadow }),
+    createElement: () =>
+      Object.assign(new ElementStub(), { isConnected: true, attachShadow: () => shadow }),
     querySelector: (q: string) =>
       q === ".ui-pdp-price"
         ? anchor
@@ -94,23 +113,25 @@ function calculator(
         ? [{ children: [{ textContent: "Peso" }, { textContent: weight }] }]
         : [],
   }
-  const sendMessage = vi.fn(async ({ type, params }: Message) => {
-    if (!quote) throw new Error("offline")
-    return type === "BRANCH_ITEM"
-      ? {
-          ok: true,
-          organizationId: "org",
-          category: "MLB42",
-          categorySource: "suggestion",
-          productId: params.product_id,
-        }
-      : {
-          ok: true,
-          organizationId: "org",
-          fee: params.listing_type_id === "gold_special" ? 45.1 : 65.6,
-          ...((await quote(params)) as object),
-        }
-  })
+  const sendMessage = vi.fn(
+    async ({ type, params }: Message): Promise<{ ok: boolean; [field: string]: unknown }> => {
+      if (!quote) throw new Error("offline")
+      return type === "BRANCH_ITEM"
+        ? {
+            ok: true,
+            organizationId: "org",
+            category: "MLB42",
+            categorySource: "suggestion",
+            productId: params.product_id,
+          }
+        : {
+            ok: true,
+            organizationId: "org",
+            fee: params.listing_type_id === "gold_special" ? 45.1 : 65.6,
+            ...((await quote(params)) as object),
+          }
+    },
+  )
   const sandbox = createContext({
     URL,
     URLSearchParams,
@@ -234,4 +255,62 @@ it("distingue frete zero confirmado de campo personalizado vazio", async () => {
   expect(widgets.freeBadge.hidden).toBe(true)
   input("shipping", "0")
   expect(text("profit")).toBe("R$ 27,41")
+})
+it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação", async () => {
+  const { widgets, sendMessage, text, input } = calculator("Ferro a vapor", 410, () => ({
+    shippingEstimate: { source: "item", cost: 27.05 },
+  }))
+  await vi.advanceTimersByTimeAsync(25)
+  input("cost", "273,00")
+  const before = [text("freight"), text("profit")]
+  expect(sendMessage.mock.calls.some(([m]) => m.type === "BRANCH_CATALOG")).toBe(false)
+  const common = { ok: true, organizationId: "org", productId: "MLB68773047", winnerId: "MLB1" }
+  const first = {
+    itemId: "MLB1",
+    sellerId: "17",
+    nickname: "Loja",
+    price: 410,
+    plan: "gold_pro",
+    logistics: "fulfillment",
+    winner: true,
+  }
+  const other = { ...first, itemId: "MLB2", price: 399, winner: false }
+  sendMessage.mockResolvedValueOnce({ ...common, offers: [first, other], nextOffset: 2 })
+  expect(widgets.seeOffers.hidden).toBe(false)
+  await widgets.seeOffers.onclick?.()
+  expect(widgets.offers.open).toBe(true)
+  expect(text("offerStatus")).toBe("1 vendedor · 2 ofertas · Lista parcial")
+  expect(widgets.offerRows.children[0].children[1].textContent).toContain("399,00")
+  expect(widgets.offerRows.children[1].children[0].children[0].textContent).toBe("Oferta vencedora")
+  expect(widgets.offerRows.children[0].children[3].children[0].textContent).toBe("FULL")
+  sendMessage.mockResolvedValueOnce({
+    ...common,
+    offers: [{ ...other, itemId: "MLB3", sellerId: "18", nickname: null, price: 390 }],
+    nextOffset: null,
+  })
+  await widgets.moreOffers.onclick?.()
+  expect(text("offerStatus")).toBe("2 vendedores · 3 ofertas")
+  expect(widgets.offerRows.children[0].children[0].textContent).toBe("ID 18")
+  expect(widgets.moreOffers.hidden).toBe(true)
+  widgets.closeOffers.onclick?.()
+  expect(widgets.offers.open).toBe(false)
+  expect([text("freight"), text("profit")]).toEqual(before)
+})
+it("descarta a consulta fechada e nenhuma linha aparece com falha", async () => {
+  const { widgets, sendMessage, text } = calculator("Ferro", 410, () => ({
+    shippingEstimate: null,
+  }))
+  await vi.advanceTimersByTimeAsync(25)
+  sendMessage.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return { ok: true, organizationId: "org", productId: "MLB68773047", offers: [] }
+  })
+  const pending = widgets.seeOffers.onclick?.()
+  widgets.closeOffers.onclick?.()
+  sendMessage.mockResolvedValueOnce({ ok: false, error: "Sem catálogo confirmado." })
+  await widgets.seeOffers.onclick?.()
+  await vi.advanceTimersByTimeAsync(400)
+  await pending
+  expect(text("offerStatus")).toBe("Sem catálogo confirmado.")
+  expect(widgets.offerTable.hidden).toBe(true)
 })

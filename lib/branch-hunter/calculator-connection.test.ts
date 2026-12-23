@@ -51,6 +51,29 @@ describe("Conexão da calculadora com a aba da empresa", () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it("sends only catalog identifiers through the active account", async () => {
+    fetchApp
+      .mockResolvedValueOnce(ok(company))
+      .mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123" }))
+    const params = {
+      ...company,
+      product_id: "MLB123",
+      offset: 0,
+      price: "999",
+      category_id: "MLB111",
+      title: "ignore",
+    }
+    await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({
+      ok: true,
+      offers: [],
+    })
+    expect(fetchApp.mock.calls[1][0]).toBe(
+      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&offset=0",
+    )
+    fetchApp.mockResolvedValueOnce(ok({ organizationId: "other" }))
+    await expect(request({ type: "BRANCH_CATALOG", params })).resolves.toMatchObject({ ok: false })
+    expect(fetchApp).toHaveBeenCalledTimes(3)
+  })
   it("consulta o anúncio sem depender de um receptor instalado na aba já aberta", async () => {
     expect(manifest.permissions).toContain("scripting")
     expect(manifest.background.type).toBe("module")

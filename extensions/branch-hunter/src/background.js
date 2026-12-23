@@ -34,7 +34,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     sender.id !== chrome.runtime.id ||
     sender.frameId !== 0 ||
     !message?.params ||
-    !["BRANCH_V2_QUOTE", "BRANCH_ITEM"].includes(message.type)
+    !["BRANCH_V2_QUOTE", "BRANCH_ITEM", "BRANCH_CATALOG"].includes(message.type)
   )
     return false
   let url

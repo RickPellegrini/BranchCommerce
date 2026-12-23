@@ -1,0 +1,190 @@
+// Runs in the extension's isolated world. Only static markup goes into the template.
+;(() => {
+  const people =
+    '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 6"/></svg>'
+  const button = `<button type="button" id="seeOffers" aria-haspopup="dialog" hidden>${people}Ver concorrentes<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
+  const dialog = `<style>
+ #seeOffers,#moreOffers{display:flex;align-items:center;justify-content:center;gap:7px;background:#edf8f2;border:1px solid #b7decd;color:#09654b;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer;padding:9px 12px}
+ #seeOffers:hover,#moreOffers:hover{background:#dff3e8;border-color:#71b49a}
+ #offers {margin:auto;width:min(710px,94vw);max-width:none;max-height:85dvh;overflow:hidden;border:none;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 20px 70px #072d2533; font:inherit}
+ #offers[open]{display:flex;flex-direction:column}
+ #offers::backdrop{background:#0c221f91}
+ #offers .top{display:flex;gap:12px;align-items:center;padding:18px 20px;border-bottom:1px solid var(--stroke)}
+ #offers .top>.ico{background:var(--tint);color:var(--primary);width:36px;height:36px;padding:8px;border-radius:11px}
+ #offers h2{font-size:17px;letter-spacing:-.35px;margin:0;line-height:1.3}
+ #offerStatus{color:var(--muted);font-size:12px;margin-top:3px}
+ #closeOffers{margin-left:auto;flex:none;border:0;border-radius:50%;cursor:pointer;width:34px;height:34px;background:var(--light);font-size:20px}
+ #closeOffers:hover{background:#e1eae6}
+ #offers .scroll{overflow:auto;overscroll-behavior:contain}
+ #offers table{width:100%;border-spacing:0;font:inherit}
+ #offers th,#offers td{padding:12px 16px;text-align:left;border-bottom:1px solid #edf1ef}
+ #offers th{background:#f5f8f6;position:sticky;top:0;color:var(--muted);font-size:12px;font-weight:550}
+ #offers td:first-child{font-weight:600;overflow-wrap:anywhere}
+ #offers td:nth-child(2),#offers th:nth-child(2){text-align:right;font-weight:650;white-space:nowrap}
+ #offers .winner{background:#effaf2}
+ #offers .winner small{display:block;color:#0b6b44;font-size:11px}
+ #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#eff3f6;color:#465d68;padding:3px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
+ #offers .fulfillment{color:#007349;background:#daf6e8;font-weight:800;font-style:italic}
+ #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
+ #offers .gold_pro{background:#f4edfe;color:#654498}
+ #moreOffers{margin:12px auto}
+ @media(max-width:540px){
+ #offers .top{padding:14px;gap:8px} #offers .top>.ico{display:none}
+ #offers h2{font-size:15px}
+ #offers thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #offers tbody,#offers table{display:block}
+ #offers tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding:12px 14px;border-bottom:1px solid var(--stroke)}
+ #offers td{border:0;padding:0} #offers td:nth-child(even){text-align:right}
+ }
+ </style>
+ <dialog id="offers" aria-labelledby="offersTitle" lang="pt-BR">
+ <div class="top">${people}<div><h2 id="offersTitle">Concorrentes do catálogo</h2><div role="status" id="offerStatus"></div></div><button id="closeOffers" type="button" aria-label="Fechar" autofocus>×</button></div>
+ <div class="scroll"><table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col">Anúncio</th><th scope="col">Logística</th></tr></thead>
+ <tbody id="offerRows"></tbody></table>
+ <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
+ </dialog>`
+  const plans = { gold_special: "Clássico", gold_pro: "Premium", free: "Grátis" }
+  const modes = {
+    fulfillment: "FULL",
+    self_service: "Flex",
+    cross_docking: "Coleta",
+    xd_drop_off: "Agência",
+    drop_off: "Postagem",
+    custom: "Próprio",
+    turbo: "Turbo",
+  }
+  function bind({ $, money, request, alive, read, company }) {
+    const modal = $("offers"),
+      trigger = $("seeOffers"),
+      status = $("offerStatus"),
+      body = $("offerRows"),
+      more = $("moreOffers")
+    let generation = 0
+    const reset = (offer = {}) => {
+      generation++
+      if (modal.open) modal.close()
+      trigger.hidden = !(offer.product_id || offer.item_id)
+    }
+    $("closeOffers").onclick = () => modal.close()
+    modal.onclick = (e) => {
+      if (e.target === modal) modal.close()
+    }
+    const add = (node, tag, text, style = "") => {
+      const el = document.createElement(tag)
+      el.textContent = text
+      el.className = style
+      node.append(el)
+      return el
+    }
+    const badge = (tr, labels, key) => {
+      const cell = add(tr, "td", "")
+      if (!Object.hasOwn(labels, key)) {
+        cell.textContent = "—"
+        return
+      }
+      const pill = add(cell, "span", labels[key], "pill " + key)
+      if (key === "fulfillment")
+        pill.insertAdjacentHTML(
+          "afterbegin",
+          '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
+        )
+    }
+    trigger.onclick = () => {
+      if (modal.open || !alive()) return
+      const { item_id, variation_id, product_id } = read()
+      const seq = ++generation,
+        rows = new Map()
+      let org = company(),
+        product = product_id,
+        winnerId,
+        offset = 0,
+        partial = false,
+        busy = false
+      body.replaceChildren()
+      $("offerTable").hidden = more.hidden = true
+      status.textContent = "Consultando ofertas…"
+      modal.showModal()
+      const load = async () => {
+        if (busy) return
+        busy = true
+        more.disabled = true
+        more.textContent = "Carregando…"
+        const result = await request("BRANCH_CATALOG", {
+          item_id,
+          variation_id,
+          product_id,
+          organizationId: org,
+          offset,
+        })
+        if (seq !== generation || !modal.open || !alive()) return
+        const now = read()
+        if (
+          now.product_id !== product_id ||
+          now.item_id !== item_id ||
+          now.variation_id !== variation_id
+        ) {
+          reset(now)
+          return
+        }
+        busy = false
+        more.disabled = false
+        more.textContent = "Carregar mais"
+        if (
+          !result?.ok ||
+          !Array.isArray(result.offers) ||
+          !result.organizationId ||
+          !result.productId ||
+          (org && org !== result.organizationId) ||
+          (company() && company() !== result.organizationId) ||
+          (offset > 0 && result.winnerId !== winnerId) ||
+          (product && product !== result.productId)
+        ) {
+          body.replaceChildren()
+          $("offerTable").hidden = true
+          status.textContent = result?.error || "Não foi possível confirmar o catálogo."
+          more.hidden = true
+          return
+        }
+        winnerId = result.winnerId
+        org = result.organizationId
+        product = result.productId
+        const count = rows.size
+        for (const row of result.offers) {
+          if (rows.has(row.itemId)) partial = true
+          else rows.set(row.itemId, row)
+        }
+        partial ||= result.partial || (offset > 0 && rows.size === count)
+        more.hidden = !(result.nextOffset > offset && (offset === 0 || rows.size > count))
+        offset = result.nextOffset
+        const sorted = [...rows.values()].sort((a, b) => a.price - b.price)
+        const n = new Set(sorted.map((r) => r.sellerId)).size
+        status.textContent = rows.size
+          ? n +
+            (n === 1 ? " vendedor" : " vendedores") +
+            " · " +
+            rows.size +
+            (rows.size === 1 ? " oferta" : " ofertas") +
+            (!more.hidden || partial ? " · Lista parcial" : "")
+          : partial || !more.hidden
+            ? "Nenhuma oferta confirmada nesta página."
+            : "Nenhuma oferta no catálogo."
+        body.replaceChildren()
+        for (const row of sorted) {
+          const tr = add(body, "tr", "", row.winner ? "winner" : "")
+          const seller = add(tr, "td", row.nickname || "ID " + row.sellerId)
+          seller.title = row.itemId
+          if (row.winner) add(seller, "small", "Oferta vencedora")
+          add(tr, "td", money(row.price))
+          badge(tr, plans, row.plan)
+          badge(tr, modes, row.logistics)
+        }
+        $("offerTable").hidden = !rows.size
+      }
+      more.onclick = load
+      return load()
+    }
+    return { reset }
+  }
+  globalThis.BranchCatalog = { bind, button, dialog }
+})()

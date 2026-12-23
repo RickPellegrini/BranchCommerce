@@ -226,7 +226,9 @@
           </div>
         </div>
       </div>
-    </article>`
+      ${globalThis.BranchCatalog.button}
+    </article>
+    ${globalThis.BranchCatalog.dialog}`
     shadow.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         const hint = event.target.closest?.(".hint[open]")
@@ -272,6 +274,7 @@
       void loadItem()
     }
     dispose = () => {
+      catalog.reset()
       globalThis.removeEventListener?.("focus", resume)
       clearTimeout(timer)
       checkOffer = () => {}
@@ -552,6 +555,14 @@
           if (Number.isFinite(n)) el.value = n.toFixed(2).replace(".", ",")
         })
     })
+    const catalog = globalThis.BranchCatalog.bind({
+      $,
+      money,
+      request,
+      alive,
+      read: () => page.readOffer(),
+      company: () => item?.organizationId,
+    })
     async function loadItem() {
       clearTimeout(timer)
       const offer = page.readOffer()
@@ -565,6 +576,7 @@
         }
         $("free").checked = true
       }
+      catalog.reset(offer)
       reading = offer
       offerKey = JSON.stringify(offer)
       const pagePrice = (lastPagePrice = page.extractPriceFromPage())
