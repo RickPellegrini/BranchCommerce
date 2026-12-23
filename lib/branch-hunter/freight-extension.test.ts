@@ -285,7 +285,7 @@ it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação
   expect(widgets.seeOffers.hidden).toBe(false)
   await widgets.seeOffers.onclick?.()
   expect(widgets.offers.open).toBe(true)
-  expect(text("offerStatus")).toBe("MLB68773047 · 1 loja · 2 anúncios exibidos · Lista parcial")
+  expect(text("offerStatus")).toBe("1 loja · 2 anúncios exibidos · Lista parcial")
   expect(widgets.offerRows.children[0].children[1].textContent).toContain("399,00")
   expect(widgets.offerRows.children[1].children[0].children[0].textContent).toBe("Oferta vencedora")
   expect(widgets.offerRows.children[0].children[3].children[0].textContent).toBe("FULL")
@@ -295,7 +295,7 @@ it("consulta só ao abrir, separa ofertas da mesma loja e preserva a simulação
     nextOffset: null,
   })
   await widgets.moreOffers.onclick?.()
-  expect(text("offerStatus")).toBe("MLB68773047 · 2 lojas · 3 anúncios exibidos")
+  expect(text("offerStatus")).toBe("2 lojas · 3 anúncios exibidos")
   expect(widgets.offerRows.children[0].children[0].textContent).toBe("ID 18")
   expect(widgets.moreOffers.hidden).toBe(true)
   widgets.closeOffers.onclick?.()
@@ -343,6 +343,9 @@ class TestTemplate {
 }
 const publicCard = (id: string, store: string, price: string, cents = "", full = false) => `
 <div class="ui-pdp-s-table__row">
+ <div class="ui-pdp-s-shipping-summary"><span class="ui-pdp-media__title">Chegará grátis amanhã</span></div>
+ <div class="ui-pdp-s-payment"><span class="ui-pdp-media__title">8x R$33,75 sem juros</span></div>
+ ${full ? '<p class="ui-pdp-seller__header__subtitle">+250 mil vendas</p>' : ""}
  <span class="andes-money-amount andes-money-amount--previous">999</span>
  <div class="ui-pdp-price__second-line"><span class="andes-money-amount">
  <span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">${price}</span>
@@ -388,6 +391,10 @@ it("lê preços à vista, lojas e Full só nas linhas públicas do produto confi
   const rows = widgets.offerRows.children
   expect(rows[0].children[0].children[1].textContent).toBe("Loja oficial")
   expect(rows[0].children[0].children[2].textContent).toBe("Oferta vencedora")
+  expect(text("offerStatus")).not.toContain("MLB")
+  expect(rows[0].children[0].children[3].textContent).toBe("+250 mil vendas na loja")
+  expect(rows[0].children[1].children[0].textContent).toBe("8x R$33,75 sem juros")
+  expect(rows[0].children[2].textContent).toBe("Chegará grátis amanhã")
   expect(rows[0].children[1].textContent).toContain("269,99")
   expect(rows[0].children[3].children[0].textContent).toBe("FULL")
   expect(rows[7].children[1].textContent).toContain("1.299,00")
@@ -419,4 +426,26 @@ it("combina pelo código, preservando a reputação e a oferta vencedora confirm
     "Oferta vencedora",
   ])
   expect(row[1].textContent).toContain("259,99")
+  expect(row[1].children).toHaveLength(0)
+})
+
+it("só identifica Flex ou Agência com sinal explícito do envio do vendedor", async () => {
+  const { widgets, readPage, sendMessage } = calculator("Ferro", 410, () => ({}))
+  await vi.advanceTimersByTimeAsync(25)
+  const html = ["Envios Flex", "Postagem em agência", "Retire na agência", "Chegará hoje"]
+    .map((label, i) =>
+      publicCard("MLB" + (i + 1), "/loja/a", String(100 + i)).replace(
+        '<div class="ui-pdp-shipping">',
+        '<div class="ui-pdp-shipping"><span>' + label + "</span>",
+      ),
+    )
+    .join("")
+  readPage.mockResolvedValueOnce(publicResponse(html))
+  sendMessage.mockResolvedValueOnce(catalog)
+  await widgets.seeOffers.onclick?.()
+  expect(
+    widgets.offerRows.children.map(
+      (r) => r.children[3].children[0]?.textContent ?? r.children[3].textContent,
+    ),
+  ).toEqual(["Flex", "Agência", "—", "—"])
 })

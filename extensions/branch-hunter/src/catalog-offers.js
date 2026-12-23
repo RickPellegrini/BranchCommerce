@@ -23,7 +23,7 @@
  #offers td:first-child{font-weight:600;overflow-wrap:anywhere}
  #offers td:nth-child(2),#offers th:nth-child(2){text-align:right;font-weight:650;white-space:nowrap}
  #offers .winner{background:#effaf2}
- #offers .winner small{display:block;color:#0b6b44;font-size:11px}
+ #offers .winner small:not(.detail){display:block;color:#0b6b44;font-size:11px}
  #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#eff3f6;color:#465d68;padding:3px 7px;border-radius:6px;font-weight:600;white-space:nowrap}
  #offers .fulfillment{color:#007349;background:#daf6e8;font-weight:800;font-style:italic}
  #offers .self_service,#offers .turbo{background:#e5efff;color:#215ba3}
@@ -31,6 +31,9 @@
  #offers .official,#offers .level{display:block;font-size:11px;color:#1465aa}
  #offers .level{color:#465d68} #offers td:nth-child(3){color:var(--muted);font-size:12px}
  #offers [hidden]{display:none!important}
+ #offers .detail{display:block;color:var(--muted);font-weight:400;font-size:11px;line-height:1.4;margin-top:3px;white-space:normal}
+ #offers .interest{color:#087352}
+ #offers td:nth-child(3){max-width:175px;line-height:1.4}
  #moreOffers{margin:12px auto}
  @media(max-width:540px){
  #offers .top{padding:14px;gap:8px} #offers .top>.ico{display:none}
@@ -44,7 +47,7 @@
  <dialog id="offers" aria-labelledby="offersTitle" lang="pt-BR">
  <div class="top">${people}<div><h2 id="offersTitle">Concorrentes do catálogo</h2><div role="status" id="offerStatus"></div></div><button id="closeOffers" type="button" aria-label="Fechar" autofocus>×</button></div>
  <div class="scroll"><table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col">Anúncio</th><th scope="col">Logística</th></tr></thead>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col">Entrega</th><th scope="col">Logística</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a>
@@ -57,6 +60,32 @@
     "3_yellow": "Amarela",
     "4_light_green": "Verde-clara",
     "5_green": "Verde",
+  }
+  function publicLogistics(card) {
+    const scope = card.querySelector(".ui-pdp-shipping")
+    if (!scope || scope.closest("[hidden],[aria-hidden=true]")) return null
+    if (scope.querySelector(".ui-pdp-icon--full")) return "fulfillment"
+    // A pickup point for the buyer does not identify the seller's dispatch method.
+    const labels = [
+      scope,
+      ...scope.querySelectorAll("[aria-label], [title], img[alt], svg title, span"),
+    ]
+    for (const node of labels) {
+      if (node.closest("[hidden],[aria-hidden=true]")) continue
+      for (const value of [
+        node.getAttribute("aria-label"),
+        node.getAttribute("title"),
+        node.getAttribute("alt"),
+        node.textContent,
+      ]) {
+        const label = value?.trim().replace(/\s+/g, " ")
+        if (/^(?:envios? )?flex$/i.test(label)) return "self_service"
+        if (/^(?:envios? )?full$/i.test(label)) return "fulfillment"
+        if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/i.test(label))
+          return "xd_drop_off"
+      }
+    }
+    return null
   }
   function readPublic(doc) {
     const found = new Map(),
@@ -101,7 +130,28 @@
         continue
       const value = Number(reais.replaceAll(".", "") + cents)
       if (!Number.isSafeInteger(value) || value <= 0) continue
+      const label = (selector, pattern) => {
+        const node = card.querySelector(selector)
+        if (!node || node.closest("[hidden],[aria-hidden=true]")) return null
+        const text = node.textContent.trim().replace(/\s+/g, " ")
+        return text.length <= 96 && pattern.test(text) ? text : null
+      }
+      const delivery = label(
+        ".ui-pdp-s-shipping-summary .ui-pdp-media__title",
+        /^(?:chega(?:rá)?|receba|entrega|frete|retire)(?=\s|$)/iu,
+      )
+      const payment = label(
+        ".ui-pdp-s-payment .ui-pdp-media__title",
+        /^(?:em )?\d{1,2}x\s*R\$\s*[\d.]+(?:,\d{2})?(?: sem juros)?$/i,
+      )
+      const sales = label(
+        ".ui-pdp-seller__header__subtitle",
+        /^\+?[\d.,]+(?: (?:mil|M|milhões))? vendas?$/i,
+      )
       const row = {
+        delivery,
+        payment,
+        sales,
         itemId,
         nickname,
         price: value / 100,
@@ -109,7 +159,7 @@
         sellerId: account ? account[1] : null,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        logistics: card.querySelector(".ui-pdp-shipping .ui-pdp-icon--full") ? "fulfillment" : null,
+        logistics: publicLogistics(card),
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
@@ -153,6 +203,9 @@
       merged.set(row.itemId, {
         ...row,
         store: card.store,
+        delivery: card.delivery,
+        sales: card.sales,
+        payment: card.price === row.price ? card.payment : null,
         official: card.official,
         nickname: card.nickname,
         logistics: row.logistics || card.logistics,
@@ -295,23 +348,16 @@
         offset = result.nextOffset
         const { sorted, n } = combine(rows, visible)
         $("offersTitle").textContent = result.productName || "Concorrentes do catálogo"
-        status.textContent =
-          product +
-          " · " +
-          (sorted.length
-            ? n +
-              (n === 1 ? " loja" : " lojas") +
-              " · " +
-              sorted.length +
-              (sorted.length === 1 ? " anúncio exibido" : " anúncios exibidos") +
-              (visible.size
-                ? " · Página pública"
-                : !more.hidden || partial
-                  ? " · Lista parcial"
-                  : "")
-            : partial || !more.hidden
-              ? "Nenhuma oferta confirmada nesta página."
-              : "Nenhuma oferta no catálogo.")
+        status.textContent = sorted.length
+          ? n +
+            (n === 1 ? " loja" : " lojas") +
+            " · " +
+            sorted.length +
+            (sorted.length === 1 ? " anúncio exibido" : " anúncios exibidos") +
+            (visible.size ? " · Página pública" : !more.hidden || partial ? " · Lista parcial" : "")
+          : partial || !more.hidden
+            ? "Nenhuma oferta confirmada nesta página."
+            : "Nenhuma oferta no catálogo."
         if (!sorted.length && result.partial && result.productName) {
           $("offersTitle").textContent = result.productName
           status.textContent = result.restricted
@@ -320,9 +366,9 @@
         }
         body.replaceChildren()
         for (const row of sorted) {
-          const tr = add(body, "tr", "", row.winner ? "winner" : "")
+          const won = row.winner || (!rows.has(row.itemId) && winnerId === row.itemId)
+          const tr = add(body, "tr", "", won ? "winner" : "")
           const seller = add(tr, "td", row.nickname || "ID " + row.sellerId)
-          seller.title = row.itemId
           if (row.store) {
             seller.textContent = ""
             const anchor = add(seller, "a", row.nickname + " ↗")
@@ -333,12 +379,19 @@
           if (row.official) add(seller, "small", "Loja oficial", "official")
           if (Object.hasOwn(levels, row.reputation))
             add(seller, "small", "Reputação " + levels[row.reputation].toLowerCase(), "level")
-          if (row.winner || (!rows.has(row.itemId) && winnerId === row.itemId))
-            add(seller, "small", "Oferta vencedora")
-          add(tr, "td", money(row.price)).title = rows.has(row.itemId)
-            ? "Preço do catálogo"
-            : "Preço na página de ofertas"
-          add(tr, "td", row.itemId)
+          if (won) add(seller, "small", "Oferta vencedora")
+          if (row.sales) add(seller, "small", row.sales + " na loja", "detail")
+          const price = add(tr, "td", money(row.price))
+          price.title = rows.has(row.itemId) ? "Preço do catálogo" : "Preço na página de ofertas"
+          if (row.payment)
+            add(
+              price,
+              "small",
+              row.payment,
+              /sem juros/i.test(row.payment) ? "detail interest" : "detail",
+            )
+          add(tr, "td", row.delivery || "—").title =
+            "Prazo exibido para o destino selecionado no Mercado Livre"
           badge(tr, modes, row.logistics)
         }
         $("offerTable").hidden = !sorted.length
