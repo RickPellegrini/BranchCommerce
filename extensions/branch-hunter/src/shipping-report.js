@@ -1,6 +1,14 @@
 // Local to this isolated content script. No DOM snapshots, seller data, price,
 // destination, URLs or untrusted error text are retained or exported.
 ;(() => {
+  const accessSources = {
+    product: "Ficha do produto",
+    offers: "Lista de ofertas",
+    "first-page": "Primeira página de ofertas",
+    bulk: "Detalhes dos anúncios",
+    competition: "Concorrência",
+    profiles: "Perfis dos vendedores",
+  }
   const modes = {
     fulfillment: "FULL",
     self_service: "Flex",
@@ -172,6 +180,26 @@
     clear()
     const entries = new Map()
     const general = new Map()
+    const refusals = new Map()
+    function access(issues) {
+      if (last !== snapshot || !Array.isArray(issues)) return
+      for (const issue of issues.slice(0, 18)) {
+        const { source, status, policy } = issue || {}
+        if (
+          typeof source !== "string" ||
+          !Object.hasOwn(accessSources, source) ||
+          ![401, 403, 429].includes(status)
+        )
+          continue
+        const key = source + "/" + status
+        const blocked = status === 403 && (policy === true || refusals.get(key)?.politica === true)
+        refusals.set(key, {
+          etapa: accessSources[source],
+          http: status,
+          ...(blocked ? { politica: true } : {}),
+        })
+      }
+    }
     const pending = new Set()
     const started = Date.now()
     let catalog = validId(product) ? product : null
@@ -275,6 +303,9 @@
           paginaGrandeDemais: count("page_size_single"),
           limiteTotalAtingido: general.get("individual")?.has(messages.page_size_total) ?? false,
         },
+        ...(refusals.size
+          ? { recusasDaApi: Array.from(refusals.values(), (row) => ({ ...row })) }
+          : {}),
         geral: pack(general),
         anuncios,
       }
@@ -284,6 +315,7 @@
     purge = () => {
       entries.clear()
       general.clear()
+      refusals.clear()
       pending.clear()
     }
     timer = setTimeout(clear, lifetime)
@@ -300,6 +332,7 @@
     )
     return {
       ...events,
+      access,
       update,
       task,
       product(value) {

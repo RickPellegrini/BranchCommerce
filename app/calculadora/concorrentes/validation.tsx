@@ -45,6 +45,31 @@ type Catalog = {
   nextOffset?: number
   restricted?: boolean
   validationStopped?: boolean
+  validationIssues?: { source: string; status: number; policy?: true }[]
+}
+const stages: Record<string, string> = {
+  product: "ficha do produto",
+  offers: "lista de ofertas",
+  "first-page": "lista de ofertas",
+  bulk: "detalhes dos anúncios",
+  competition: "concorrência",
+  profiles: "perfis",
+}
+function accessWarning(result: Catalog) {
+  const descriptions = (result.validationIssues ?? []).map(
+    ({ source, status, policy }) =>
+      (stages[source] || "consulta") +
+      " (HTTP " +
+      status +
+      (policy ? ", política de acesso" : "") +
+      ")",
+  )
+  const steps = Array.from(new Set(descriptions)).join(", ")
+  return (
+    "O Mercado Livre restringiu a consulta" +
+    (steps ? " em " + steps : "") +
+    ". Teste interrompido com resultados parciais."
+  )
 }
 const limit = 50
 const code = /^MLB\d{1,18}$/
@@ -275,10 +300,7 @@ async function validate(signal: AbortSignal, publish: (s: Summary) => void, ownO
         signal.throwIfAborted()
         record(summary, listing, result)
         publish({ ...summary })
-        if (result.restricted || result.validationStopped)
-          throw new Error(
-            "O Mercado Livre restringiu a consulta. Teste interrompido com resultados parciais.",
-          )
+        if (result.restricted || result.validationStopped) throw new Error(accessWarning(result))
       }),
     )
     i += batch.length
@@ -286,6 +308,47 @@ async function validate(signal: AbortSignal, publish: (s: Summary) => void, ownO
   return sample.length
     ? "Validação concluída."
     : "Nenhum produto com catálogo e sem variações na amostra."
+}
+
+type FlexValidation = {
+  checks: { announced: boolean; hasFlex: boolean | null; status: number | null }[]
+  stopped: number | null
+}
+
+async function validateFlex(signal: AbortSignal) {
+  const { organizationId } = await read<{ organizationId: string }>(
+    "/api/workspace/context",
+    signal,
+  )
+  const params = new URLSearchParams({ organizationId, verifyCatalog: "true", verifyFlex: "true" })
+  const { flexValidation } = await read<{ flexValidation: FlexValidation }>(
+    "/api/ml/workspace-listings?" + params,
+    signal,
+    organizationId,
+  )
+  signal.throwIfAborted()
+  const { checks, stopped } = flexValidation
+  if (!checks.length && !stopped)
+    return "Sem indicação explícita de Flex nos primeiros 20 anúncios ativos."
+  const lines = checks.map(({ announced, hasFlex, status }) => {
+    const source = announced ? "Anúncio com Flex" : "Anúncio sem Flex"
+    if (hasFlex === null)
+      return source + " · Flex inconclusivo" + (status ? " (HTTP " + status + ")." : ".")
+    return (
+      source +
+      (hasFlex ? " · API indica Flex ativo" : " · API indica Flex inativo") +
+      (announced === hasFlex ? " · Confere." : " · Divergência.")
+    )
+  })
+  if (stopped)
+    lines.push(
+      stopped === 429
+        ? "Limite de consultas atingido. Teste interrompido."
+        : stopped === 401 || stopped === 403
+          ? "Acesso recusado pelo Mercado Livre (HTTP " + stopped + "). Teste interrompido."
+          : "Resposta inválida ou indisponível. Teste interrompido.",
+    )
+  return lines.join("\n")
 }
 
 export function CatalogValidation() {
@@ -299,7 +362,8 @@ function count(n: number, single: string, plural: string) {
 
 function Pilot() {
   const current = useRef<AbortController | null>(null)
-  const [running, setRunning] = useState<"catalog" | "own" | null>(null)
+  type Mode = "catalog" | "own" | "flex"
+  const [running, setRunning] = useState<Mode | null>(null)
   const [summary, setSummary] = useState<Summary | null>(null)
   const [message, setMessage] = useState("")
   useEffect(
@@ -309,14 +373,20 @@ function Pilot() {
     },
     [],
   )
-  async function run(ownOnly: boolean) {
+  async function run(mode: Mode) {
     if (current.current) return
     const controller = new AbortController()
     current.current = controller
-    setRunning(ownOnly ? "own" : "catalog")
+    setRunning(mode)
     setSummary(null)
     setMessage("Selecionando produtos da empresa…")
     try {
+      if (mode === "flex") {
+        const message = await validateFlex(controller.signal)
+        if (current.current === controller) setMessage(message)
+        return
+      }
+      const ownOnly = mode === "own"
       const result = await validate(
         controller.signal,
         (s) => {
@@ -356,21 +426,32 @@ function Pilot() {
       </p>
       <button
         type="button"
-        disabled={running === "own"}
-        onClick={() => (running ? current.current?.abort() : void run(false))}
+        disabled={!!running && running !== "catalog"}
+        onClick={() => (running ? current.current?.abort() : void run("catalog"))}
         className="mt-3 w-full cursor-pointer rounded-lg bg-[#10694f] px-4 py-2 font-medium text-white disabled:opacity-40"
       >
         {running === "catalog" ? "Cancelar teste" : "Validar meus anúncios"}
       </button>
       <button
         type="button"
-        disabled={running === "catalog"}
-        onClick={() => (running ? current.current?.abort() : void run(true))}
+        disabled={!!running && running !== "own"}
+        onClick={() => (running ? current.current?.abort() : void run("own"))}
         className="mt-2 w-full cursor-pointer rounded-lg border border-[#10694f] px-4 py-2 font-medium text-[#10694f] disabled:opacity-40"
       >
         {running === "own" ? "Cancelar conferência" : "Conferir apenas dados próprios"}
       </button>
-      <p role="status" className="mt-2 text-xs">
+      <button
+        type="button"
+        disabled={!!running && running !== "flex"}
+        onClick={() => (running ? current.current?.abort() : void run("flex"))}
+        className="mt-2 w-full cursor-pointer rounded-lg border border-[#10694f] px-4 py-2 font-medium text-[#10694f] disabled:opacity-40"
+      >
+        {running === "flex" ? "Cancelar validação do Flex" : "Validar Flex nos meus anúncios"}
+      </button>
+      <p className="mt-1 text-xs text-[#526963]">
+        Flex · Só o titular pode comparar até dois anúncios próprios da primeira página com a API.
+      </p>
+      <p role="status" className="mt-2 whitespace-pre-line text-xs">
         {message}
       </p>
       {s && s.sample > 0 ? (

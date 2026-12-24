@@ -1,6 +1,13 @@
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
-import { countFailure, failureCounts, itemAccessStatus } from "@/lib/mercadolivre/catalog-flex"
+import {
+  countFailure,
+  failureCounts,
+  itemAccessStatus,
+  recordCatalogIssue,
+  type CatalogIssue,
+  type CatalogSource,
+} from "@/lib/mercadolivre/catalog-flex"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -56,8 +63,16 @@ const product = z.object({
       shipping: z.unknown(),
       seller_address: z.unknown(),
       catalog_product_id: id.nullish(),
-      site_id: z.literal("MLB").nullish(),
-      status: z.literal("active").nullish(),
+      // Product summaries can omit these optional fields or return null.
+      // Preserve the stricter contract on listings, including paused items.
+      site_id: z
+        .literal("MLB")
+        .nullish()
+        .transform((value) => value ?? undefined),
+      status: z
+        .literal("active")
+        .nullish()
+        .transform((value) => value ?? undefined),
       price: money.nullish(),
       currency_id: z.literal("BRL").nullish(),
       available_quantity: z.number().int().positive().lt(1_000_000).nullish().catch(null),
@@ -330,24 +345,30 @@ export async function GET(request: Request) {
       withFlexSignal: 0,
       ...failureCounts(),
     }
-    const checkAccess = (status: unknown) => {
+    const validationIssues: CatalogIssue[] = []
+    const checkAccess = (status: unknown, source: CatalogSource, body?: unknown) => {
+      recordCatalogIssue(validationIssues, source, status, body)
       if (status === 401 || status === 429) stop = true
       if (stop || status === 403) validationStopped = true
     }
-    const read = async (url: string, source: string, timeout = 4100) => {
+    const read = async (url: string, source: CatalogSource, timeout = 4100) => {
       try {
         const data = await get(url, timeout)
         if (Array.isArray(data)) {
           for (const raw of data) {
-            checkAccess(raw?.status_code)
-            checkAccess(raw?.code)
+            checkAccess(raw?.status_code, source, raw?.body ?? raw)
+            checkAccess(raw?.code, source, raw?.body ?? raw)
           }
         }
         return data
       } catch (error) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
-        checkAccess(code)
+        checkAccess(
+          code,
+          source,
+          error && typeof error === "object" && "body" in error ? error.body : null,
+        )
         if (source === "bulk") {
           countFailure(bulkCoverage, code)
           if (code === 403) itemAccess = "denied"
@@ -393,6 +414,9 @@ export async function GET(request: Request) {
         : undefined
     const quantities = new Map<string, number>()
     const ambiguous = new Set<string>()
+    // Quantity can change between reads while the listing and shipment agree.
+    // An identity conflict still suppresses both kinds of evidence.
+    const quantityConflicts = new Set<string>()
     const seen = new Set<string>()
     const rows = page.results.flatMap((raw) => {
       const row = offer.safeParse(raw).data
@@ -411,7 +435,7 @@ export async function GET(request: Request) {
           const quantity = catalogAvailability.safeParse(raw).data?.available_quantity
           if (quantity != null) {
             if (key === winnerItemId && reportedQuantity != null && quantity !== reportedQuantity)
-              ambiguous.add(key)
+              quantityConflicts.add(key)
             else quantities.set(key, quantity)
           }
         }
@@ -431,6 +455,16 @@ export async function GET(request: Request) {
     const listedCount = rows.length
     const candidates = [
       ...new Set([
+        // A verified header can identify our own item even when the public
+        // list is unavailable. Confirm it in the same bounded bulk request.
+        ...(!offset &&
+        denied &&
+        confirmedCatalog &&
+        winner?.seller_id === String(mlUserId) &&
+        winner.price == null &&
+        singleItem.safeParse(winner).success
+          ? [winner.item_id]
+          : []),
         ...(!offset ? [...(input.data.candidate_ids ?? []), ...(item_id ? [item_id] : [])] : []),
         ...rows.map((r) => r.item_id),
       ]),
@@ -464,18 +498,20 @@ export async function GET(request: Request) {
           for (const key of new Set([raw.id, raw.body?.id])) {
             const quantity =
               quantities.get(key) ?? (key === winnerItemId ? reportedQuantity : undefined)
+            if (quantity == null) continue
             if (
-              quantity != null &&
-              (!response ||
-                response.body.id !== key ||
-                (response.body.item_id != null && response.body.item_id !== key) ||
-                (response.id && response.id !== key) ||
-                response.body.catalog_product_id !== catalog ||
-                !singleItem.safeParse(response.body).success ||
-                !agreesWithItem(quantity, response.body.available_quantity) ||
-                details.has(key))
-            )
+              !response ||
+              response.body.id !== key ||
+              (response.body.item_id != null && response.body.item_id !== key) ||
+              (response.id && response.id !== key) ||
+              response.body.catalog_product_id !== catalog ||
+              !singleItem.safeParse(response.body).success ||
+              details.has(key)
+            ) {
               ambiguous.add(key)
+            } else if (!agreesWithItem(quantity, response.body.available_quantity)) {
+              quantityConflicts.add(key)
+            }
           }
         }
         if (!response) continue
@@ -649,19 +685,24 @@ export async function GET(request: Request) {
         const facts = competitionFacts.safeParse(raw).data
         if (!facts) return
         saveBoosts(r.item_id, facts.boosts)
-        // Never add a new offer from a winner summary. The same item and
-        // seller must already match the catalog and the exact BRL price.
-        if (lead && lead.currency_id === "BRL" && lead.price != null) {
-          const target = rows.find((row) => row.item_id === lead.item_id)
-          if (
-            target &&
-            target.price === lead.price &&
-            (lead.seller_id === target.seller_id ||
-              target.item_id === r.item_id ||
-              (winner?.item_id === lead.item_id && winner.seller_id === target.seller_id))
-          )
-            saveBoosts(target.item_id, facts.winner?.boosts)
-        }
+        // Competition can omit the winning seller. Only use the service on
+        // the same verified item at the same BRL price. Never promote a row.
+        if (!lead || lead.currency_id !== "BRL" || lead.price == null) return
+        const target = rows.find((row) => row.item_id === lead.item_id)
+        if (!target || target.price !== lead.price) return
+        const sellerMatched =
+          lead.seller_id === target.seller_id ||
+          target.item_id === r.item_id ||
+          (winner?.item_id === lead.item_id && winner.seller_id === target.seller_id)
+        // A validated listing must explicitly bind its seller to this catalog.
+        // A malformed or contradictory winner summary cannot authorize a join.
+        const listingMatched =
+          !lead.seller_id &&
+          (noProductWinner.safeParse(meta).success ||
+            (winner && matchesWinner(winner, target) && singleItem.safeParse(winner).success)) &&
+          (target.catalog_product_id === catalog ||
+            details.get(target.item_id)?.catalog_product_id === catalog)
+        if (sellerMatched || listingMatched) saveBoosts(target.item_id, facts.winner?.boosts)
       }),
       ...batches.map(async (batch) => {
         const users = await read("/users/bulk?ids=" + batch.join(","), "profiles", 3000)
@@ -696,7 +737,8 @@ export async function GET(request: Request) {
       const sharedWinner = competition.get(r.item_id) === "sharing_first_place"
       const won = !!winner && matchesWinner(winner, r)
       const first = won ? offer.safeParse(winner).data : undefined
-      const catalogQuantity = ambiguous.has(r.item_id) ? undefined : quantities.get(r.item_id)
+      const quantityBlocked = ambiguous.has(r.item_id) || quantityConflicts.has(r.item_id)
+      const catalogQuantity = quantityBlocked ? undefined : quantities.get(r.item_id)
       const location = [
         r.seller_address,
         detail?.seller_address,
@@ -722,9 +764,7 @@ export async function GET(request: Request) {
         city: location?.city ?? null,
         state: location?.state ?? null,
         stock: stock.get(r.item_id) ?? null,
-        ...(won && reportedQuantity != null && !ambiguous.has(r.item_id)
-          ? { reportedQuantity }
-          : {}),
+        ...(won && reportedQuantity != null && !quantityBlocked ? { reportedQuantity } : {}),
         ...(catalogQuantity != null ? { catalogQuantity } : {}),
         sold: sold.get(r.item_id) ?? null,
         price: r.price,
@@ -739,6 +779,7 @@ export async function GET(request: Request) {
       console.warn(
         "[catalog-offers] coverage",
         JSON.stringify({
+          ...(validationIssues.length ? { validationIssues } : {}),
           product: !!info,
           restricted: denied,
           winner: !!winner,
@@ -755,10 +796,28 @@ export async function GET(request: Request) {
     const canUsePublicList = denied && checksAllowed && confirmedCatalog && candidates.length > 0
     if (!result && !rows.length && !info?.name && !canUsePublicList)
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
+    // A restricted catalog can still return shipping without the winner's price.
+    // Pass only normalized facts for an exact item + seller match in the popup.
+    const unpricedShipping =
+      winner &&
+      safeSummary &&
+      confirmedCatalog &&
+      !listedWinner &&
+      !offset &&
+      safeSummary.price == null
+        ? resolveShipping([], shippingSchema.parse(safeSummary.shipping))
+        : null
+    const sendShipping =
+      unpricedShipping &&
+      !unpricedShipping.logisticsConflict &&
+      !unpricedShipping.flexConflict &&
+      (unpricedShipping.logistics || unpricedShipping.flexActive === true)
     return jsonOk({
       organizationId,
       company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
+      canCheckOfferShipping: checksAllowed,
+      ...(validationIssues.length ? { validationIssues } : {}),
       ...(input.data.check_flex ? { flexByItem: [] } : {}),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))
@@ -775,6 +834,7 @@ export async function GET(request: Request) {
             sellerId: winner.seller_id ?? null,
             price: winner.price ?? null,
             currency: winner.currency_id ?? null,
+            ...(sendShipping ? { shipping: unpricedShipping } : {}),
           }
         : null,
       offers,

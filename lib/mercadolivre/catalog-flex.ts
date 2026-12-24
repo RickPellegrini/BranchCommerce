@@ -33,3 +33,50 @@ export function itemAccessStatus(
   if (!rejected) return
   return rejected === candidates.length && rejected === entries.length ? "denied" : "partial"
 }
+
+// Keep diagnostics useful without forwarding exception text, item IDs or credentials.
+export type CatalogSource =
+  | "product"
+  | "offers"
+  | "first-page"
+  | "bulk"
+  | "competition"
+  | "profiles"
+export type CatalogIssue = {
+  source: CatalogSource
+  status: 401 | 403 | 429
+  policy?: true
+}
+
+function policyDenial(body: unknown) {
+  if (typeof body === "string") {
+    if (body.length > 4096) return false
+    try {
+      body = JSON.parse(body)
+    } catch {
+      return false
+    }
+  }
+  if (!body || typeof body !== "object") return false
+  const record = body as Record<string, unknown>
+  return (
+    record.blocked_by === "PolicyAgent" ||
+    record.code === "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" ||
+    record.error === "PA_UNAUTHORIZED_RESULT_FROM_POLICIES"
+  )
+}
+
+export function recordCatalogIssue(
+  issues: CatalogIssue[],
+  source: CatalogSource,
+  status: unknown,
+  body?: unknown,
+) {
+  if (status !== 401 && status !== 403 && status !== 429) return
+  let issue = issues.find((i) => i.source === source && i.status === status)
+  if (!issue) {
+    issue = { source, status }
+    issues.push(issue)
+  }
+  if (status === 403 && policyDenial(body)) issue.policy = true
+}

@@ -173,3 +173,22 @@ it("conta ME2 e negativa de Flex separadamente das modalidades específicas", ()
   expect(read().report.limitado).toBe(true)
   expect(read().report.anuncios).toHaveLength(500)
 })
+it("lista recusas por etapa e status sem mensagens, códigos desconhecidos ou credenciais", () => {
+  const { read, report } = setup()
+  report.access([
+    { source: "bulk", status: 403, body: "secreto" },
+    { source: "offers", status: 429, policy: true },
+    { source: "profiles", status: 401 },
+    { source: "bulk", status: 403, policy: true },
+    { source: "bulk", status: 403 },
+    { source: "secreto", status: 403 },
+    { source: "__proto__", status: 403 },
+    { source: "offers", status: 500 },
+  ])
+  expect(read().report.recusasDaApi).toEqual([
+    { etapa: "Detalhes dos anúncios", http: 403, politica: true },
+    { etapa: "Lista de ofertas", http: 429 },
+    { etapa: "Perfis dos vendedores", http: 401 },
+  ])
+  expect(JSON.stringify(read())).not.toMatch(/secreto|__proto__/)
+})

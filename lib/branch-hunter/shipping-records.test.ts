@@ -90,7 +90,7 @@ it("diferencia os motivos de recusa sem expor dados dos registros descartados", 
     [{ seller_id: "privado" }, "json_seller"],
     [{ variations: [{ id: 23 }] }, "json_variant"],
     [{ status: "deleted" }, "json_inactive"],
-    [{ shipping: { tags: ["self_service_available"] } }, "json_no_signal"],
+    [{ shipping: { tags: ["mandatory_free_shipping"] } }, "json_no_signal"],
     [{ shipping: { tags: ["self_service_in", "self_service_out"] } }, "json_conflict"],
   ] as const
   for (const [patch, code] of failures) {
@@ -256,6 +256,88 @@ const productRecord = {
   family_name: "Ferro",
   buy_box_winner: winner,
 }
+it.each([
+  { settings: {} },
+  { buy_box_winner_price_range: { min: { price: 269.99, currency_id: "BRL" } } },
+  { buy_box_activation_date: "2022-04-22T15:20:15Z" },
+  { buy_box_winner: { ...winner, tier: "candidate" } },
+  { buy_box_winner: { ...winner, deal_ids: ["PROMO"] } },
+  { parent_id: "MLB888", buy_box_winner: { ...winner, product_id: "MLB888" } },
+])("preserva Agência e Flex com o metadado de catálogo %#", (patch) => {
+  const lookup = page(markup({ ...productRecord, ...patch }, "product-data"))
+  expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: true,
+    unclearMode: false,
+  })
+})
+it("ignora frete dentro dos metadados e exige o vencedor direto do catálogo", () => {
+  const metadata = {
+    settings: { offers: [offer] },
+    buy_box_winner_price_range: { min: offer },
+    buy_box_activation_date: "2022-04-22T15:20:15Z",
+  }
+  const direct = { ...winner, tier: "candidate", product_id: product, deal_ids: [offer] }
+  const record = { ...productRecord, ...metadata, buy_box_winner: direct }
+  for (const data of [
+    { ...record, buy_box_winner: { ...direct, shipping: undefined } },
+    { ...record, buy_box_winner: { ...direct, catalog_product_id: "MLB999" } },
+    { ...record, buy_box_winner: { ...direct, product_id: "MLB999" } },
+    { ...record, parent_id: "MLA777", buy_box_winner: { ...direct, product_id: "MLA777" } },
+    { ...record, buy_box_winner: { ...direct, recommendations: [offer] } },
+    { ...record, recommendations: [offer] },
+    { ...record, id: undefined },
+    { ...record, id: "MLB999" },
+    { ...record, site_id: "MLA" },
+    { ...offer, product_id: "MLB999" },
+    { ...offer, tier: "candidate" },
+  ]) {
+    expect(page(markup(data, "product-data"))(offer.item_id, offer.price, 42)).toBeNull()
+  }
+})
+it.each([undefined, null])("uma cópia com envio %s não remove nem cria serviços", (shipping) => {
+  const copy = { ...offer, seller_id: "42", price: "290.50", shipping }
+  const empty = markup(paged([copy]))
+  const confirmed = markup(productRecord, "product-data")
+  for (const html of [empty + confirmed, confirmed + empty, empty + confirmed + empty]) {
+    const lookup = page(html)
+    expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+      logistics: "xd_drop_off",
+      flexActive: true,
+      unclearMode: false,
+    })
+    expect(lookup(offer.item_id, offer.price, "43")).toBeNull()
+    expect(lookup(offer.item_id, offer.price, null)).toBeNull()
+  }
+  const events: unknown[] = []
+  const lookup = page(empty + empty, (...event) => events.push(event))
+  expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+  expect(events).toContainEqual([offer.item_id, "json_no_signal"])
+})
+it.each([
+  { seller_id: undefined },
+  { seller_id: 43 },
+  { price: 290.51 },
+  { currency_id: "MXN" },
+  { site_id: "MLM" },
+  { catalog_product_id: "MLB999" },
+  { variation_id: 7 },
+  { variations: [{ id: 7 }] },
+  { status: "paused" },
+  { shipping: { tags: "self_service_in" } },
+  { shipping: { tags: ["self_service_out"] } },
+])("uma cópia inválida continua impedindo a associação dos serviços %#", (patch) => {
+  const copy = { ...offer, shipping: undefined, ...patch }
+  const empty = { ...offer, shipping: null }
+  for (const rows of [
+    [copy, offer],
+    [offer, copy],
+    [empty, copy, offer],
+    [offer, empty, copy, offer],
+  ]) {
+    expect(page(markup(rows))(offer.item_id, offer.price, 42)).toBeNull()
+  }
+})
 it("lê envio do vencedor declarado no próprio produto e limita o resultado à oferta de mesmo preço e loja", () => {
   const lookup = page(markup(productRecord, "product-data"))
   expect(lookup(offer.item_id, offer.price, 42)).toEqual({
@@ -356,8 +438,8 @@ it.each([
   const lookup = page(markup({ ...productRecord, ...patch }, "catalog-product"))
   expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
 })
-it("não confunde ME2 genérico, envio grátis ou elegibilidade com Flex ativo", () => {
-  const shipping = { mode: "me2", free_shipping: true, tags: ["self_service_available"] }
+it("não confunde ME2 genérico ou envio grátis com Flex ativo", () => {
+  const shipping = { mode: "me2", free_shipping: true, tags: ["mandatory_free_shipping"] }
   expect(page(markup({ ...offer, shipping }))(offer.item_id, offer.price, 42)).toEqual({
     logistics: null,
     flexActive: null,
@@ -371,6 +453,28 @@ it("não confunde ME2 genérico, envio grátis ou elegibilidade com Flex ativo",
       42,
     ),
   ).toBeNull()
+})
+it("trata elegibilidade sem ativação como Flex inativo e preserva a modalidade de despacho", () => {
+  const shipping = { mode: "me2", tags: ["self_service_available"] }
+  const eligible = { ...offer, shipping }
+  expect(page(markup(eligible))(offer.item_id, offer.price, 42)).toEqual({
+    logistics: null,
+    flexActive: false,
+    unclearMode: false,
+    me2: true,
+  })
+  const base = { ...offer, shipping: { logistic_type: "cross_docking" } }
+  for (const rows of [
+    [base, eligible],
+    [eligible, base],
+    [{ ...eligible, shipping: { ...shipping, ...base.shipping } }],
+  ]) {
+    expect(page(markup(rows))(offer.item_id, offer.price, 42)).toEqual({
+      logistics: "cross_docking",
+      flexActive: false,
+      unclearMode: false,
+    })
+  }
 })
 it.each([
   [{ mode: "custom" }, "custom", null],
