@@ -136,12 +136,12 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. “Est.” é uma estimativa pelo anúncio ou pelo limite de compra. “Mín.” indica o mínimo verificado. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. O número sem prefixo é o limite de compra observado ou o estoque confirmado da sua conta. “Mín.” indica o mínimo verificado e “100+” significa que a oferta aceitou 100 unidades. “Est.” indica a quantidade publicada no anúncio. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
  <table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística<small class="coverage" id="modeCoverage"></small></th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque<small class="coverage" id="stockProgress"></small></th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística<small class="coverage" id="modeCoverage"></small></th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
@@ -1125,22 +1125,33 @@
         const level = (n) => (n <= 3 ? "low" : n < 10 ? "medium" : "high")
         const limit = minimum ? Infinity : (upper ?? lower)
         const color = !raw ? "unknown" : level(lower) === level(limit) ? level(lower) : "partial"
-        const text = raw ? (minimum ? "Mín. " : estimated ? "Est. " : "") + raw : "—"
+        const text = q.capped
+          ? raw + "+"
+          : raw
+            ? (minimum ? "Mín. " : estimated ? "Est. " : "") + raw
+            : "—"
         const css = "units " + color
         const hint = q.hint || "Sem confirmação para esta oferta"
-        if (chip.textContent !== text) chip.textContent = text
         if (chip.className !== css) chip.className = css
-        if (chip.title !== hint) {
+        if (chip.title !== hint || chip.textContent !== text) {
+          chip.textContent = text
           chip.title = hint
           chip.ariaLabel =
-            (minimum ? "Mínimo verificado de " : estimated ? "Estimativa de " : "") +
+            (q.style === "stockChecked"
+              ? "Limite de compra observado de "
+              : minimum
+                ? "Mínimo verificado de "
+                : estimated
+                  ? "Estimativa de "
+                  : "") +
             (raw ? raw + " un. " : "") +
             hint
         }
       }
-      function updateStock(note) {
+      function updateStock(note, quantity) {
         if (!valid()) return
         stockNote = note
+        $("stockProgress").textContent = quantity ? "Testando " + quantity + " un." : ""
         $("offerTime").textContent = "Consulta das " + clock(Date.now()) + " · " + stockNote
         for (const { row, chip } of stockCells.values()) renderStock(chip, quantityFor(row))
       }
@@ -1261,6 +1272,7 @@
       $("offersTitle").textContent = "Concorrentes do catálogo"
       status.textContent = "Consultando ofertas…"
       $("offerTime").textContent = ""
+      $("stockProgress").textContent = ""
       modal.showModal()
       stockBusy(true)
       signal.addEventListener("abort", () => stockBusy(false), { once: true })

@@ -114,10 +114,10 @@ function open(
       document.dispatchEvent(new Event("visibilitychange"))
     },
     async finish() {
-      await vi.advanceTimersByTimeAsync(46_000)
+      await vi.advanceTimersByTimeAsync(181_000)
       await done
-      expect(new Set(calls).size).toBe(calls.length)
-      expect(calls.length).toBeLessThanOrEqual(18)
+      expect(calls.length).toBeLessThanOrEqual(99)
+      expect(calls).toEqual(Array.from({ length: calls.length }, (_, i) => i + 2))
     },
   }
 }
@@ -135,20 +135,20 @@ it.each([3900, 4100])(
     expect(view.note()).toContain("pausada")
     view.hide(false)
     await view.finish()
-    expect(view.calls).toEqual(expect.arrayContaining([92, 93]))
-    expect(view.read()).toMatchObject({ value: "≈ 92", style: "stockChecked" })
+    expect(view.calls.at(-1)).toBe(100)
+    expect(view.read()).toMatchObject({ value: "92", style: "stockChecked" })
     expect(view.read().hint).toContain("ausente com 93")
     expect(Array.from({ length: 12 }, (_, i) => view.read(i).value)).toEqual([
-      "≈ 5",
-      "≈ 92",
+      "5",
+      "92",
       "≥ 100",
       "≥ 100",
-      "≈ 10",
-      "≈ 10",
-      "≈ 14",
-      "≈ 3",
-      "≈ 2",
-      "≈ 2",
+      "10",
+      "10",
+      "14",
+      "3",
+      "2",
+      "2",
       "≥ 1",
       "≥ 1",
     ])
@@ -162,7 +162,7 @@ it.each(["troca", "fechamento", "prazo"])(
     await vi.advanceTimersByTimeAsync(2000)
     if (which === "troca") view.location.href += "?attributes=VOLTAGE:220V"
     if (which === "fechamento") view.signal.abort()
-    if (which === "prazo") await vi.advanceTimersByTimeAsync(46_000)
+    if (which === "prazo") await vi.advanceTimersByTimeAsync(180_000)
     view.hide(false)
     await view.finish()
     expect(view.calls).toEqual([])
@@ -194,12 +194,18 @@ it("preserva o estoque confirmado da conta mesmo com quantidade diferente no cat
   expect(view.read()).toMatchObject({ value: "61", style: "stockExact" })
 })
 
-it("mantém a etapa intermediária para outra loja que também pode ter estoque alto", async () => {
+it("fecha cada loja assim que a quantidade seguinte é confirmada, sem esperar a última", async () => {
   const view = open({ other: 41 })
+  await vi.advanceTimersByTimeAsync(40 * 1250 + 200)
+  expect(view.read(2).value).toBe("≥ 41")
+  expect(view.read().value).toBe("≥ 50")
+  await vi.advanceTimersByTimeAsync(1250)
+  expect(view.read(2)).toMatchObject({ value: "41", style: "stockChecked" })
+  await vi.advanceTimersByTimeAsync(50 * 1250)
+  expect(view.read().value).toBe("≥ 92")
+  await vi.advanceTimersByTimeAsync(1250)
+  expect(view.read()).toMatchObject({ value: "92", style: "stockChecked" })
   await view.finish()
-  const ceiling = view.calls.indexOf(100)
-  expect(ceiling).toBeGreaterThan(-1)
-  expect(view.calls[ceiling + 1]).toBe(32)
-  expect(Number(view.read(2).value.slice(2))).toBeGreaterThanOrEqual(32)
-  expect(Number(view.read(2).value.slice(2))).toBeLessThanOrEqual(41)
+  expect(view.read(2)).toMatchObject({ value: "41", style: "stockChecked" })
+  expect(view.read(3)).toMatchObject({ value: "≥ 100", style: "stockLower" })
 })
