@@ -36,6 +36,16 @@
         line-height: 1.5;
         color: #53645d;
       }
+      #exportLogistics {
+        background: #eff2ff;
+        color: #30439c;
+        border: 1px solid #c2cdfa;
+        font-weight: 600;
+      }
+      #logisticsStatus {
+        font-size: 12px;
+        margin-bottom: 0;
+      }
     </style>
   </head>
   <body>
@@ -49,6 +59,10 @@
     <a href="https://branchcommercehub.com/dashboard" target="_blank" rel="noreferrer"
       >Abrir BranchCommerce</a
     >
+    <button id="exportLogistics" type="button">Baixar relatório de logística</button>
+    <p id="logisticsStatus" aria-live="polite">
+      Após conferir os concorrentes, salve o relatório desta aba. O arquivo fica no seu computador.
+    </p>
     <script src="popup.js"></script>
   </body>
 </html>

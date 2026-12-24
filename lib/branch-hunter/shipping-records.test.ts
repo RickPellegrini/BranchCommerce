@@ -16,7 +16,12 @@ const offer = {
 }
 const markup = (data: unknown, id = "catalog-offers") =>
   '<script type="application/json" id="' + id + '">' + JSON.stringify(data) + "</script>"
-function page(html: string) {
+const paged = (results: unknown[]) => ({
+  paging: { offset: 0, total: results.length, limit: 20 },
+  results,
+})
+type Trace = (id: string | null, code: string, signal?: Record<string, unknown>) => void
+function page(html: string, trace?: Trace) {
   const $ = load(html)
   return read(
     {
@@ -30,8 +35,96 @@ function page(html: string) {
           })),
     },
     product,
+    trace,
   )
 }
+it("registra apenas decisões locais, incluindo a confirmação tardia do vendedor", () => {
+  const events: unknown[] = []
+  const lookup = page(
+    markup(
+      paged([
+        { ...offer, seller_address: { street: "privado" }, permalink: "https://example.org" },
+        { ...offer, item_id: "MLB222" },
+      ]),
+    ),
+    (...event) => events.push(event),
+  )
+  expect(events).toEqual([[null, "json_paged"]])
+  for (const seller of [null, null, "55", "55"]) {
+    expect(lookup(offer.item_id, offer.price, seller)).toBeNull()
+  }
+  const signal = { logistics: "xd_drop_off", flexActive: true, unclearMode: false }
+  expect(lookup(offer.item_id, offer.price, 42)).toEqual(signal)
+  expect(lookup(offer.item_id, offer.price, "42")).toEqual(signal)
+  expect(lookup(offer.item_id, 5, "42")).toBeNull()
+  expect(lookup("not an item", 5, "42")).toBeNull()
+  expect(lookup("MLB444", 5, "42")).toBeNull()
+  expect(lookup("MLB444", 5, "42")).toBeNull()
+  expect(events).toEqual([
+    [null, "json_paged"],
+    [offer.item_id, "json_wait_seller"],
+    [offer.item_id, "json_seller"],
+    [offer.item_id, "json_ok", signal],
+    [offer.item_id, "json_price"],
+    ["MLB444", "json_missing"],
+  ])
+})
+it("isola erros e alterações do observador do resultado entregue à calculadora", () => {
+  const lookup = page(markup(paged([offer])), (_id, _code, signal) => {
+    if (signal) signal.logistics = "fulfillment"
+    throw new Error("erro do relatório")
+  })
+  expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: true,
+    unclearMode: false,
+  })
+  expect(lookup(offer.item_id, offer.price, "1")).toBeNull()
+  expect(lookup(offer.item_id, offer.price, "42")?.logistics).toBe("xd_drop_off")
+})
+it("diferencia os motivos de recusa sem expor dados dos registros descartados", () => {
+  const failures = [
+    [{ catalog_product_id: "MLB777" }, "json_catalog"],
+    [{ id: "MLB777" }, "json_id"],
+    [{ currency_id: "USD" }, "json_price"],
+    [{ seller_id: "privado" }, "json_seller"],
+    [{ variations: [{ id: 23 }] }, "json_variant"],
+    [{ status: "deleted" }, "json_inactive"],
+    [{ shipping: { tags: ["self_service_available"] } }, "json_no_signal"],
+    [{ shipping: { tags: ["self_service_in", "self_service_out"] } }, "json_conflict"],
+  ] as const
+  for (const [patch, code] of failures) {
+    const events: unknown[] = []
+    const lookup = page(markup({ ...offer, ...patch }), (...event) => events.push(event))
+    expect(lookup(offer.item_id, offer.price, "42")).toBeNull()
+    expect(events).toEqual([[offer.item_id, code]])
+  }
+})
+it("separa documento sem JSON, formato rejeitado e excesso sem aprovação parcial", () => {
+  for (const [html, code] of [
+    [markup(offer, "session"), "json_absent"],
+    [markup({ session: "privada" }), "json_format"],
+    ['<script type="application/json">dados inválidos</script>', "json_format"],
+    [markup(offer).repeat(13), "json_limit"],
+    [markup(Array(101).fill(offer)), "json_limit"],
+  ]) {
+    const events: unknown[] = []
+    const lookup = page(html, (...event) => events.push(event))
+    expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+    expect(events[0]).toEqual([null, code])
+    expect(JSON.stringify(events)).not.toContain("json_ok")
+  }
+})
+it("o diagnóstico fica limitado ao documento e a 100 anúncios consultados", () => {
+  const events: unknown[] = []
+  const lookup = page(markup(offer), (...event) => events.push(event))
+  for (let id = 1; id <= 350; id++) lookup("MLB" + id, offer.price, 42)
+  expect(events).toHaveLength(100)
+  expect(lookup(offer.item_id, offer.price, 42)?.logistics).toBe("xd_drop_off")
+  const fresh = page(markup(offer), (...event) => events.push(event))
+  expect(fresh(offer.item_id, offer.price, 42)?.logistics).toBe("xd_drop_off")
+  expect(events).toHaveLength(101)
+})
 it("mantém os registros da mesma loja com o mesmo preço separados por anúncio", () => {
   const lookup = page(
     markup({
@@ -61,6 +154,65 @@ it("mantém os registros da mesma loja com o mesmo preço separados por anúncio
   expect(lookup("MLB111", 290.5, null)).toBeNull()
   expect(lookup("MLB222", 299, 42)).toBeNull()
   expect(lookup("MLB333", 290.5, 42)).toBeNull()
+})
+it("lê ofertas paginadas apenas com anúncio, catálogo, vendedor e preço confirmados", () => {
+  const lookup = page(
+    markup(paged([offer, { ...offer, item_id: "MLB222", shipping: { mode: "me1" } }])) +
+      markup({
+        paging: { total: 3, offset: 2 },
+        results: [{ ...offer, item_id: "MLB333", seller_id: null, seller: { id: "42" } }],
+      }),
+  )
+  expect(lookup("MLB111", 290.5, 42)).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: true,
+    unclearMode: false,
+  })
+  expect(lookup("MLB222", 290.5, "42")?.logistics).toBe("me1")
+  expect(lookup("MLB333", 290.5, "42")?.flexActive).toBe(true)
+  expect(lookup("MLB111", 290.5, null)).toBeNull()
+  expect(lookup("MLB111", 290.5, "24")).toBeNull()
+  expect(lookup("MLB111", 290.51, 42)).toBeNull()
+  expect(lookup("MLB444", 290.5, 42)).toBeNull()
+})
+it("recusa paginação inconsistente ou misturada a outros blocos", () => {
+  const valid = paged([offer])
+  for (const data of [
+    { results: [offer] },
+    { paging: {}, results: [offer] },
+    { ...valid, paging: { total: 0 } },
+    { ...valid, paging: { total: 1, offset: -1 } },
+    { ...valid, paging: { total: 1, offset: 1 } },
+    { ...valid, paging: { total: 1, limit: 0 } },
+    { ...valid, paging: { total: "1" } },
+    { ...valid, paging: { total: 1, session: {} } },
+    { ...valid, query: "ferro" },
+    { ...valid, items: [offer] },
+    { ...valid, offers: [offer] },
+    { ...valid, recommendations: [] },
+    { ...valid, user: {} },
+    { state: valid },
+  ])
+    expect(page(markup(data))(offer.item_id, offer.price, 42)).toBeNull()
+})
+it("rejeita resultados sem vendedor, de outra variante ou com sinais contraditórios", () => {
+  for (const patch of [
+    { item_id: undefined, id: offer.item_id },
+    { seller_id: null, official_store_id: 42 },
+    { seller: { id: 24 } },
+    { variation_id: 9 },
+    { variations: [{ id: 9 }] },
+    { catalog_product_id: "MLB999" },
+    { catalog_product_id: null },
+    { currency_id: "USD" },
+    { status: "paused" },
+  ]) {
+    const lookup = page(markup(paged([{ ...offer, ...patch }])))
+    expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+  }
+  const conflict = { ...offer, shipping: { logistic_type: "fulfillment" } }
+  const lookup = page(markup(offer) + markup(paged([conflict])) + markup(offer))
+  expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
 })
 it("reconhece Flex explícito sem atribuir outro serviço e não mistura leituras", () => {
   const first = page(
@@ -229,6 +381,7 @@ it("ignora código, recomendações, estado de sessão e campos genéricos da lo
 it("descarta lotes excessivos sem aproveitar uma prefixação parcial", () => {
   for (const html of [
     markup(Array(101).fill(offer)),
+    markup(offer) + markup({ paging: { total: 100 }, results: Array(100).fill(offer) }),
     markup(offer).repeat(13),
     markup({ ...offer, title: "x".repeat(250000) }),
   ]) {

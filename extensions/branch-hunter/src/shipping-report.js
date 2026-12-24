@@ -1,0 +1,317 @@
+// Local to this isolated content script. No DOM snapshots, seller data, price,
+// destination, URLs or untrusted error text are retained or exported.
+;(() => {
+  const modes = {
+    fulfillment: "FULL",
+    self_service: "Flex",
+    cross_docking: "Coleta",
+    xd_drop_off: "Agência",
+    drop_off: "Postagem",
+    custom: "Próprio",
+    turbo: "Turbo",
+    me1: "ME1",
+    me2: "ME2",
+    no_flex: "Sem Flex",
+  }
+  const messages = {
+    page_current: "Oferta validada na página aberta",
+    page_request: "Leitura iniciada",
+    page_read: "Página recebida",
+    page_match: "Oferta conferida",
+    page_signal: "Envio identificado",
+    page_no_signal: "Sem modalidade explícita",
+    page_conflict: "Modalidades conflitantes",
+    page_destination: "Destino diferente",
+    page_box: "Caixa de compra ausente ou ambígua",
+    page_price: "Preço integral não confirmado",
+    page_price_section: "Bloco do preço ausente ou ambíguo",
+    page_price_missing: "Nenhum preço integral legível",
+    page_price_different: "Preço integral diferente do valor na lista",
+    page_primary: "Preço principal conferido",
+    page_alternate: "Preço em outros meios conferido",
+    page_plan: "Valor total antes das parcelas conferido",
+    page_identity: "Identidade do anúncio e da loja conferida",
+    page_profile: "Perfil vinculado pelo cartão do vendedor",
+    page_profile_missing: "Perfil sem vínculo seguro com a oferta",
+    page_buy: "Compra indisponível",
+    page_store_link: "Link da loja ausente ou ambíguo",
+    page_store: "Outra loja",
+    page_variant: "Variação diferente ou ambígua",
+    page_seller: "Vendedor divergente ou inválido",
+    page_item_missing: "Sem identificador de anúncio",
+    page_item: "Anúncio diferente ou ambíguo",
+    page_parse: "Falha na leitura da oferta",
+    page_unavailable: "Página individual indisponível para esta consulta",
+    page_skip: "Oferta fora dos critérios da leitura individual",
+    page_known: "Já conferida ou com sinal",
+    page_cap: "Limite de páginas individuais",
+    page_cooldown: "Intervalo entre consultas",
+    page_hidden: "Aba inativa",
+    page_cancel: "Consulta cancelada",
+    page_limit: "Tempo total atingido",
+    page_size_single: "Página acima do limite individual de 4 MB",
+    page_size_total: "Limite de 24 MB para a consulta atingido",
+    page_denied: "Consulta suspensa pelo marketplace",
+    page_challenge: "Verificação exigida pelo marketplace",
+    page_redirect: "Redirecionamento",
+    page_missing: "Página não encontrada",
+    page_response: "Resposta sem HTML válido",
+    page_timeout: "Tempo da página esgotado",
+    page_network: "Falha de conexão",
+    json_absent: "Sem JSON público de ofertas",
+    json_format: "Formato JSON incompatível",
+    json_limit: "Limite de leitura JSON",
+    json_paged: "Lista JSON paginada",
+    json_missing: "Sem registro JSON correspondente",
+    json_id: "Identificador JSON divergente",
+    json_catalog: "Outro catálogo no JSON",
+    json_price: "Preço ou moeda divergente no JSON",
+    json_seller: "Vendedor JSON inválido ou divergente",
+    json_wait_seller: "JSON aguarda confirmação do vendedor",
+    json_variant: "Variação no JSON",
+    json_inactive: "Registro JSON inativo",
+    json_no_signal: "JSON sem modalidade",
+    json_conflict: "Registros JSON incompatíveis",
+    json_ok: "JSON validado",
+    ld_absent: "Sem JSON-LD",
+    ld_format: "JSON-LD inválido ou grande demais",
+    ld_missing: "Sem oferta JSON-LD correspondente",
+    ld_group: "Grupo de ofertas no JSON-LD",
+    ld_no_details: "Sem detalhes de envio nas ofertas do JSON-LD",
+    ld_unlinked: "Detalhes de envio no JSON-LD sem vínculo seguro com o anúncio",
+    ld_invalid: "JSON-LD indisponível, inválido ou contraditório",
+    ld_seller: "Outro vendedor no JSON-LD",
+    ld_wait: "JSON-LD aguarda confirmação do vendedor",
+    ld_price: "Preço diferente no JSON-LD",
+    ld_empty: "JSON-LD sem serviço explícito",
+    ld_ok: "JSON-LD validado",
+    dom_none: "Sem selo visível de envio",
+    dom_ok: "Selo de envio",
+    listing_seller: "Vendedor identificado",
+    listing_unknown: "Sem ID do vendedor na lista",
+    listing_invalid: "Identificação ou preço da linha inválido",
+    listing_conflict: "Linhas incompatíveis para o mesmo anúncio",
+    listing_skip: "Variação, filtro ou disponibilidade incompatível",
+    listing_none: "Lista sem linhas utilizáveis",
+    no_link: "Sem link compatível para a página individual",
+    no_base: "Lista sem referência segura para a comparação",
+    no_permission: "Leitura individual não habilitada",
+    no_variant: "Consulta com variação",
+    api_restricted: "Lista de concorrentes restrita na API",
+    api_error: "Resposta indisponível ou inconsistente",
+    api_missing: "Sem registro válido na resposta recebida",
+    api_ok: "Registro aceito da API",
+    api_mismatch: "Preço ou vendedor da página diverge da API",
+    api_duplicate: "Registro duplicado ou inválido",
+    flex_on: "Flex confirmado",
+    flex_off: "Flex inativo confirmado",
+    flex_unknown: "Sem confirmação de Flex na resposta",
+    flex_conflict: "Respostas de Flex incompatíveis",
+    flex_skip: "Verificação de Flex não solicitada",
+    page_rechecked: "Vendedor confirmado depois na página individual",
+    source_conflict: "Fontes divergentes",
+    candidate_ok: "Sinal complementar considerado",
+    candidate_skip: "Loja, vendedor, preço ou entrega incompatível",
+    candidate_reset: "Comparação interrompida e dados complementares descartados",
+    candidate_error: "Não foi possível concluir a consulta complementar",
+    no_section: "Bloco de envio não localizado",
+    delivery_only: "Há previsão de entrega sem selo de envio",
+    unrecognized: "Atributo de logística fora dos tipos reconhecidos",
+    flex_blocked: "Flex da página descartado após negativa da API",
+    main_signal: "Serviço da oferta principal",
+    invalid_context: "A consulta mudou ou falhou",
+    pending_ok: "Sinal reavaliado após confirmar o vendedor",
+  }
+  const sources = ["lista", "api", "aberta", "individual", "quantidades", "combinacao"]
+  const validId = (value) => typeof value === "string" && /^MLB[1-9]\d{0,17}$/.test(value)
+  const modeNames = (codes) => [
+    ...new Set(
+      codes
+        .filter((code) => typeof code === "string" && Object.hasOwn(modes, code))
+        .map((code) => modes[code]),
+    ),
+  ]
+  function describe(signal) {
+    if (!signal) return []
+    if (Array.isArray(signal)) return modeNames(signal)
+    return modeNames([
+      signal.logistics,
+      signal.me2 === true ? "me2" : null,
+      signal.flexActive === true ? "self_service" : signal.flexActive === false ? "no_flex" : null,
+    ])
+  }
+
+  const origins = new Set([
+    "API de anúncios",
+    "Página da oferta",
+    "Consulta Flex do Mercado Livre",
+    "Página individual do anúncio",
+    "Página da oferta durante a conferência de estoque",
+  ])
+  const lifetime = 600000
+  let last, timer, expires, purge
+  function clear() {
+    clearTimeout(timer)
+    purge?.()
+    purge = null
+    last = null
+  }
+  function start(product, signal) {
+    clear()
+    const entries = new Map()
+    const general = new Map()
+    const pending = new Set()
+    const started = Date.now()
+    let catalog = validId(product) ? product : null
+    let truncated = false,
+      interrupted = false,
+      failed = false,
+      ended = started
+    function row(id) {
+      if (!validId(id)) return null
+      if (!entries.has(id)) {
+        if (entries.size >= 500) {
+          truncated = true
+          return null
+        }
+        entries.set(id, { events: new Map(), individual: new Set(), labels: null })
+      }
+      return entries.get(id)
+    }
+    function event(source) {
+      if (!sources.includes(source)) return () => {}
+      return (id, code, data) => {
+        if (last !== snapshot || typeof code !== "string" || !Object.hasOwn(messages, code)) return
+        const log = id === null ? general : row(id)?.events
+        if (!log) return
+        if (!log.has(source)) log.set(source, new Set())
+        const details = describe(data)
+        const message = messages[code] + (details.length ? " · " + details.join(", ") : "")
+        const events = log.get(source)
+        if (events.size < 48) {
+          events.add(message)
+          if (id !== null && source === "individual") entries.get(id).individual.add(code)
+        } else if (!events.has(message)) truncated = true
+      }
+    }
+    const events = Object.fromEntries(sources.map((k) => [k, event(k)]))
+    function update(all) {
+      if (last !== snapshot) return
+      for (const entry of entries.values()) entry.labels = null
+      for (const item of all) {
+        const e = row(item.itemId)
+        if (!e) continue
+        e.labels = modeNames(item.modes)
+        e.suggestedAgency = item.suggestedAgency === true && !e.labels.length
+        e.origins = {}
+        for (const label of e.labels) {
+          const source =
+            label === modes.self_service || label === modes.no_flex
+              ? item.flexSource
+              : item.modeSource
+          if (origins.has(source)) e.origins[label] = source
+        }
+      }
+    }
+    function task(name, active) {
+      if (active) pending.add(name)
+      else pending.delete(name)
+      if (!interrupted) ended = Date.now()
+    }
+    const pack = (map) => Object.fromEntries([...map].map(([name, items]) => [name, [...items]]))
+    function snapshot() {
+      const anuncios = [...entries].map(([anuncio, entry]) => ({
+        anuncio,
+        naTabela: entry.labels !== null,
+        etiquetas: entry.labels?.slice() || [],
+        ...(entry.labels && entry.suggestedAgency ? { sugestaoPorPrazo: "Agência" } : {}),
+        origemDasEtiquetas: entry.labels ? { ...entry.origins } : {},
+        fontes: pack(entry.events),
+      }))
+      const shown = anuncios.filter((r) => r.naTabela)
+      const count = (...codes) =>
+        shown.filter(({ anuncio }) =>
+          codes.some((code) => entries.get(anuncio).individual.has(code)),
+        ).length
+      const specific = shown.filter((r) =>
+        r.etiquetas.some((k) => k !== modes.no_flex && k !== modes.me2),
+      ).length
+      return {
+        versao: chrome.runtime.getManifest().version,
+        catalogo: catalog,
+        estado: failed
+          ? "falhou"
+          : interrupted
+            ? "interrompida"
+            : pending.size
+              ? "em andamento"
+              : "finalizada",
+        duracaoMs: Math.max(0, (pending.size ? Date.now() : ended) - started),
+        limitado: truncated,
+        resumo: {
+          naTabela: shown.length,
+          comModalidadeEspecifica: specific,
+          apenasGenericaOuSemFlex: shown.filter((r) => r.etiquetas.length).length - specific,
+          semEtiqueta: shown.filter((r) => !r.etiquetas.length).length,
+        },
+        leituraIndividual: {
+          solicitadas: count("page_request"),
+          recebidas: count("page_read"),
+          identidadeConferida: count("page_identity"),
+          ofertaConferida: count("page_match"),
+          precoAlternativoConferido: count("page_alternate", "page_plan"),
+          precoNaoConfirmado: count("page_price"),
+          semModalidadeExplicita: count("page_no_signal"),
+          paginaGrandeDemais: count("page_size_single"),
+          limiteTotalAtingido: general.get("individual")?.has(messages.page_size_total) ?? false,
+        },
+        geral: pack(general),
+        anuncios,
+      }
+    }
+    last = snapshot
+    expires = started + lifetime
+    purge = () => {
+      entries.clear()
+      general.clear()
+      pending.clear()
+    }
+    timer = setTimeout(clear, lifetime)
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (pending.size) {
+          interrupted = true
+          ended = Date.now()
+          pending.clear()
+        }
+      },
+      { once: true },
+    )
+    return {
+      ...events,
+      update,
+      task,
+      product(value) {
+        if (validId(value)) catalog = value
+      },
+      fail() {
+        failed = true
+      },
+    }
+  }
+  globalThis.BranchShippingReport = { start, clear }
+  globalThis.addEventListener?.("pagehide", clear)
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (
+      msg?.type !== "BRANCH_LOGISTICS_REPORT" ||
+      !chrome.runtime.id ||
+      sender?.id !== chrome.runtime.id ||
+      sender.url !== chrome.runtime.getURL("popup/popup.html")
+    )
+      return false
+    if (last && Date.now() >= expires) clear()
+    respond(last ? { ok: true, report: last() } : { ok: false })
+    return false
+  })
+})()

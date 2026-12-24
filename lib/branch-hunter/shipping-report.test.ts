@@ -1,0 +1,175 @@
+import { readFileSync } from "node:fs"
+import { runInNewContext } from "node:vm"
+import { afterEach, expect, it, vi } from "vitest"
+
+const code = readFileSync("extensions/branch-hunter/src/shipping-report.js", "utf8")
+const getURL = (value: string) => "chrome-extension://test/" + value
+const sender = { id: "test", url: getURL("popup/popup.html") }
+const product = "MLB68773047"
+const sample = {
+  itemId: "MLB12",
+  modes: ["fulfillment", "self_service"],
+  modeSource: "API de anúncios",
+  flexSource: "Consulta Flex do Mercado Livre",
+}
+function setup() {
+  vi.useFakeTimers()
+  const listeners = vi.fn()
+  const onPage = vi.fn()
+  const api = runInNewContext(code + "\n;BranchShippingReport", {
+    chrome: {
+      runtime: {
+        id: sender.id,
+        getURL,
+        getManifest: () => ({ version: "0.9.10" }),
+        onMessage: { addListener: listeners },
+      },
+    },
+    Date,
+    setTimeout,
+    clearTimeout,
+    addEventListener: onPage,
+  })
+  function read(from = sender, type = "BRANCH_LOGISTICS_REPORT") {
+    const send = vi.fn()
+    listeners.mock.calls[0][0]({ type }, from, send)
+    return send.mock.calls[0]?.[0]
+  }
+  const controller = new AbortController()
+  const report = api.start(product, controller.signal)
+  return { read, api, controller, report, leave: () => onPage.mock.calls[0][1]() }
+}
+afterEach(() => vi.useRealTimers())
+
+it("mantém sugestões por prazo fora das confirmações e limpa a sugestão ao receber Coleta", () => {
+  const { read, report } = setup()
+  report.update([{ itemId: "MLB12", modes: [], suggestedAgency: true }])
+  const initial = read().report
+  expect(initial.anuncios[0]).toMatchObject({
+    etiquetas: [],
+    sugestaoPorPrazo: "Agência",
+    origemDasEtiquetas: {},
+  })
+  expect(initial.resumo).toMatchObject({ semEtiqueta: 1, comModalidadeEspecifica: 0 })
+  report.update([{ itemId: "MLB12", modes: ["cross_docking"], modeSource: "API de anúncios" }])
+  const latest = read().report
+  expect(latest.anuncios[0].etiquetas).toEqual(["Coleta"])
+  expect(latest.anuncios[0]).not.toHaveProperty("sugestaoPorPrazo")
+  expect(latest.resumo.comModalidadeEspecifica).toBe(1)
+})
+
+it("separa o corte do relatório dos limites de página e conta apenas anúncios da tabela", () => {
+  const { read, report } = setup()
+  report.update([sample, ...["MLB13", "MLB14", "MLB15"].map((itemId) => ({ itemId, modes: [] }))])
+  for (const id of ["MLB13", "MLB14", "MLB15", "MLB16"]) report.individual(id, "page_request")
+  for (const code of [
+    "page_read",
+    "page_identity",
+    "page_profile",
+    "page_alternate",
+    "page_match",
+    "page_no_signal",
+    "page_no_signal",
+  ]) {
+    report.individual("MLB13", code)
+  }
+  report.individual("MLB14", "page_size_single")
+  report.individual("MLB15", "page_size_total")
+  report.individual(null, "page_size_total")
+  report.individual("MLB16", "page_price")
+  expect(read().report).toMatchObject({
+    limitado: false,
+    estado: "finalizada",
+    leituraIndividual: {
+      solicitadas: 3,
+      recebidas: 1,
+      identidadeConferida: 1,
+      ofertaConferida: 1,
+      precoAlternativoConferido: 1,
+      precoNaoConfirmado: 0,
+      semModalidadeExplicita: 1,
+      paginaGrandeDemais: 1,
+      limiteTotalAtingido: true,
+    },
+  })
+  expect(read().report.anuncios[1].fontes.individual).toContain("Preço em outros meios conferido")
+  expect(read().report.anuncios[2].fontes.individual[1]).toMatch(/4 MB/)
+  expect(read().report.geral.individual[0]).toMatch(/24 MB/)
+})
+
+it("entrega somente ao popup da extensão, com os sinais permitidos e sem conteúdo de página", () => {
+  const { read, report } = setup()
+  const privateData = "SENTINELA https://example.org/path?cep=foo"
+  report.api("MLB12", "api_ok", { logistics: "fulfillment", price: 492, sellerId: privateData })
+  report.lista("MLB12", "dom_ok", ["self_service", privateData])
+  report.lista("MLB12", privateData)
+  report.lista(privateData, "dom_ok")
+  report.individual("MLB12", "page_price")
+  report.update([
+    {
+      ...sample,
+      title: privateData,
+      modeSource: privateData,
+      store: privateData,
+      modes: [...sample.modes, privateData],
+    },
+  ])
+  const result = read()
+  expect(JSON.stringify(result)).not.toMatch(/SENTINELA|https:|492|sellerId|cep=/)
+  expect(result.report.anuncios).toEqual([
+    {
+      anuncio: "MLB12",
+      naTabela: true,
+      etiquetas: ["FULL", "Flex"],
+      origemDasEtiquetas: { Flex: "Consulta Flex do Mercado Livre" },
+      fontes: {
+        api: ["Registro aceito da API · FULL"],
+        lista: ["Selo de envio · Flex"],
+        individual: ["Preço integral não confirmado"],
+      },
+    },
+  ])
+  expect(read({ ...sender, id: "other" })).toBeUndefined()
+  expect(read({ ...sender, url: getURL("other.html") })).toBeUndefined()
+  expect(read(sender, "BRANCH_OPEN_CALCULATOR")).toBeUndefined()
+})
+it("distingue resultados parciais e interrompidos e descarta a consulta anterior", () => {
+  const { read, report, api, controller, leave } = setup()
+  report.task("catalogo", true)
+  expect(read().report.estado).toBe("em andamento")
+  controller.abort()
+  expect(read().report.estado).toBe("interrompida")
+  const next = api.start("MLB13", new AbortController().signal)
+  report.api("MLB12", "api_ok")
+  next.task("catalogo", true)
+  next.task("catalogo", false)
+  expect(read().report).toMatchObject({ catalogo: "MLB13", estado: "finalizada", anuncios: [] })
+  leave()
+  expect(read()).toEqual({ ok: false })
+})
+it("expira em dez minutos mesmo depois de uma aba suspensa", () => {
+  const { read, report } = setup()
+  report.update([sample])
+  vi.setSystemTime(Date.now() + 600001)
+  expect(read()).toEqual({ ok: false })
+})
+it("conta ME2 e negativa de Flex separadamente das modalidades específicas", () => {
+  const { read, report } = setup()
+  report.update([
+    sample,
+    { itemId: "MLB13", modes: ["no_flex"] },
+    { itemId: "MLB14", modes: ["me2"] },
+    { itemId: "MLB15", modes: [] },
+  ])
+  for (let i = 0; i < 100; i++) report.quantidades("MLB13", "dom_none")
+  expect(read().report.resumo).toEqual({
+    naTabela: 4,
+    comModalidadeEspecifica: 1,
+    apenasGenericaOuSemFlex: 2,
+    semEtiqueta: 1,
+  })
+  expect(read().report.anuncios[1].fontes.quantidades).toHaveLength(1)
+  for (let i = 100; i < 700; i++) report.lista("MLB" + i, "dom_none")
+  expect(read().report.limitado).toBe(true)
+  expect(read().report.anuncios).toHaveLength(500)
+})

@@ -78,6 +78,8 @@
  #offers .self_service{color:#164f9b;background:#dfedff}
  #offers .cross_docking{color:#6139a6;background:#f0e8ff}
  #offers .xd_drop_off{color:#933f05;background:#ffebd9}
+ #offers .agencyEstimate{color:#80460b;background:#fff8e7;border:1px dashed #b16b18;padding:2px 6px;cursor:help}
+ #offers #estimateKey:not([hidden]){display:block;font-size:10px;font-weight:500;color:#78501f;line-height:1.25;margin-top:2px}
  #offers .drop_off{color:#086371;background:#d9f5f7}
  #offers .custom{color:#47516c;background:#edf0f7}
  #offers .turbo{color:#9d2258;background:#fde7f1}
@@ -121,6 +123,7 @@
  #offers .number{text-align:left;white-space:normal}
  #offers .mobileName{display:block;color:var(--muted);font-size:11px;font-weight:400}
  #offers td:nth-child(5)::before{content:"Logística";display:block;font-size:11px;font-weight:400}
+ #offers td:nth-child(5):has(.agencyEstimate)::before{content:"Logística estimada"}
  #offers .foot{padding:8px 12px;font-size:11.5px}
  }
  </style>
@@ -134,12 +137,12 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. “Est.” é uma estimativa pelo anúncio ou pelo limite de compra. “Mín.” indica o mínimo verificado. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · A etiqueta mostra a modalidade confirmada na oferta. ME2 indica Mercado Envios quando o tipo específico não foi informado. Um traço indica falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. “Est.” é uma estimativa pelo anúncio ou pelo limite de compra. “Mín.” indica o mínimo verificado. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Agência com borda tracejada é uma sugestão para prazos de 2 a 5 dias corridos. A forma de postagem pode ser outra. Etiquetas sólidas indicam dados confirmados. ME2 indica Mercado Envios quando o tipo específico não foi informado. Um traço indica falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
  <table aria-label="Ofertas do Mercado Livre" id="offerTable" hidden>
- <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística</th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
+ <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque</th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística<small id="estimateKey" hidden>Tracejado = estimativa</small></th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
  <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
@@ -171,6 +174,47 @@
     }
     return null
   }
+  // Display only. Resolve both ends of the delivery window against the same
+  // local calendar day. Never use this hint as a shipping signal or API input.
+  function agencyWindow() {
+    const parts = new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    }).formatToParts(new Date())
+    const get = (type) => Number(parts.find((part) => part.type === type).value)
+    const start = Date.UTC(get("year"), get("month") - 1, get("day"))
+    const days = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
+    const months = "jan fev mar abr mai jun jul ago set out nov dez".split(" ")
+    const calendar = new Map()
+    for (let offset = 2; offset <= 5; offset++) {
+      const date = new Date(start + offset * 86400000)
+      const day = date.getUTCDate(),
+        month = date.getUTCMonth()
+      calendar.set(days[date.getUTCDay()], offset)
+      calendar.set(day + "/" + months[month], offset)
+      calendar.set(day + "/" + (month + 1), offset)
+    }
+    return (delivery) => {
+      const text = delivery
+        .toLowerCase()
+        .replace(/-feira\b/g, "")
+        .replace(/\b0(?=\d\b)/g, "")
+      const match = /^(?:chega(?:rá)?|receba|entrega)(?: grátis)? (.+)$/.exec(text)
+      if (!match) return false
+      const term = match[1]
+      const span =
+        /^(?:em ([2-5])(?: a ([2-5]))?|entre ([2-5]) e ([2-5])) dias(?: corridos)?$/.exec(term)
+      if (span) return Number(span[1] ?? span[3]) <= Number(span[2] ?? span[4] ?? span[1])
+      const range = /^entre (\S+) e (\S+)$/.exec(term)
+      if (!range) return calendar.has(term)
+      let [, first, last] = range
+      if (/^\d{1,2}$/.test(first) && last.includes("/")) first += last.slice(last.indexOf("/"))
+      if (first.includes("/") !== last.includes("/")) return false
+      return calendar.has(first) && calendar.has(last) && calendar.get(first) <= calendar.get(last)
+    }
+  }
   // Only shipping service names and seller-side labels. A faster delivery,
   // free shipping or a pickup point cannot establish the seller's logistics.
   function serviceLabel(value) {
@@ -183,37 +227,29 @@
       return "cross_docking"
     if (/^(?:mercado )?envios? turbo$/iu.test(label)) return "turbo"
     if (/^(?:me1|(?:mercado )?envios? (?:1|me1))$/iu.test(label)) return "me1"
+    if (/^(?:me2|mercado envios? (?:2|me2))$/iu.test(label)) return "me2"
     if (/^(?:postagem|despacho) (?:em|na) agência(?: do mercado livre)?$/iu.test(label))
       return "xd_drop_off"
     return null
   }
-  function readRecords(doc, product) {
+  function readRecords(doc, product, trace) {
     try {
-      return globalThis.BranchShippingRecords?.read(doc, product)
+      return globalThis.BranchShippingRecords?.read(doc, product, trace)
     } catch {
       return null
     }
   }
-  function publicLogistics(card, rendered = false, services = [], record = null) {
+  function shippingLabels(card, rendered, trace, itemId) {
     const found = new Set()
-    let me2 = record?.me2 === true
-    if (
-      record?.logistics &&
-      Object.hasOwn(modes, record.logistics) &&
-      record.logistics !== "no_flex"
-    )
-      found.add(record.logistics)
-    for (const label of services) {
-      const mode = serviceLabel(label)
-      if (mode) found.add(mode)
-    }
     const hidden =
       hiddenShipping +
       ",.ui-pdp-other-sellers-item__buybox,.ui-pdp-other-sellers,.ui-recommendations"
     const sections =
       ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section, .xprod-lib-shipping-promises, .ui-pdp-icon--full, .ui-pdp-icon--flex, [data-logistic-type], [data-shipping-logistic-type], [data-shipping-mode]"
     const seen = new Set()
-    for (const scope of [card, ...card.querySelectorAll(sections)]) {
+    const blocks = card.querySelectorAll(sections)
+    if (!blocks.length) trace?.(itemId, "no_section")
+    for (const scope of [card, ...blocks]) {
       if (scope.closest(hidden)) continue
       const descendants =
         scope === card
@@ -226,12 +262,13 @@
         seen.add(node)
         if (node.closest(hidden) || (rendered && !node.getClientRects?.().length)) continue
         const shippingMode = node.getAttribute("data-shipping-mode")
-        if (shippingMode === "me2") me2 = true
-        else if (shippingMode === "me1" || shippingMode === "custom") found.add(shippingMode)
+        if (shippingMode === "me2" || shippingMode === "me1" || shippingMode === "custom")
+          found.add(shippingMode)
+        else if (shippingMode) trace?.(itemId, "unrecognized")
         for (const key of ["data-logistic-type", "data-shipping-logistic-type"]) {
           const code = node.getAttribute(key)
-          if (code === "me2") me2 = true
-          else if (code !== "no_flex" && Object.hasOwn(modes, code)) found.add(code)
+          if (code !== "no_flex" && Object.hasOwn(modes, code)) found.add(code)
+          else if (code) trace?.(itemId, "unrecognized")
         }
         if (node === card) continue
         const classes = (node.getAttribute("class") || "").split(/\s+/)
@@ -251,6 +288,22 @@
         }
       }
     }
+    return found
+  }
+  function resolveShipping(labels, services, record) {
+    const found = new Set(labels)
+    if (
+      record?.logistics &&
+      Object.hasOwn(modes, record.logistics) &&
+      record.logistics !== "no_flex"
+    )
+      found.add(record.logistics)
+    for (const label of services) {
+      const mode = serviceLabel(label)
+      if (mode) found.add(mode)
+    }
+    // ME2 describes the shipping program, not a particular dispatch service.
+    const me2 = found.delete("me2") || record?.me2 === true
     const explicitFlex = found.delete("self_service")
     const flexActive =
       record?.flexActive === false
@@ -266,6 +319,36 @@
       flexActive,
       unclearMode,
     }
+  }
+  function publicLogistics(card, rendered = false, services = [], record = null) {
+    return resolveShipping(shippingLabels(card, rendered), services, record)
+  }
+
+  // Keep only parsed labels and per-document lookups for as long as this row
+  // is live. Never use a store ID, nickname or another listing as a seller ID.
+  const pendingShipping = new WeakMap()
+  function forSeller(card, sellerId) {
+    const pending = pendingShipping.get(card)
+    if (
+      !pending ||
+      card.ignoreShipping ||
+      card.ignoreMain ||
+      card.sellerId ||
+      !/^[1-9]\d{0,17}$/.test(sellerId)
+    )
+      return card
+    const { labels, shippingServices, records, confirmed } = pending
+    if (confirmed && confirmed !== sellerId) return card
+    const services = shippingServices(card.itemId, card.price, sellerId)
+    const record = records?.(card.itemId, card.price, sellerId)
+    const delivery = resolveShipping(labels, services, record)
+    if (record || services.length)
+      pending.trace?.(
+        card.itemId,
+        delivery.unclearMode ? "source_conflict" : "pending_ok",
+        delivery,
+      )
+    return { ...card, ...delivery }
   }
 
   // Alternate item links are shipping evidence only. The stock parser below
@@ -334,24 +417,48 @@
     }
   }
 
-  // Only consume explicit Offer data already attached to this page. An
-  // AggregateOffer or a Product's stock cannot stand in for any one seller.
-  function structuredAvailability(doc, product) {
+  // Never use aggregate prices, stock, or services. A child must be a
+  // self-contained Offer, linked independently to this listing and seller.
+  function* schemaOffers(node, trace) {
+    const offers = node?.["@type"] === "Product" ? [].concat(node.offers || []) : [node]
+    for (const offer of offers) {
+      if (offer?.["@type"] === "Offer") yield { offer, nested: false }
+      if (offer?.["@type"] !== "AggregateOffer") continue
+      trace?.(null, "ld_group")
+      for (const child of [].concat(offer.offers ?? [])) {
+        if (child?.["@type"] === "Offer") yield { offer: child, nested: true }
+      }
+    }
+  }
+  function structuredAvailability(doc, product, trace) {
     const confirmed = new Map()
     const shipping = new Map()
-    for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
-      if (script.textContent.length > 500000) continue
+    let hasOffers = false,
+      hasDetails = false,
+      unlinked = false
+    const scripts = doc.querySelectorAll('script[type="application/ld+json"]')
+    if (!scripts.length) trace?.(null, "ld_absent")
+    for (const script of scripts) {
+      if (script.textContent.length > 500000) {
+        trace?.(null, "ld_format")
+        continue
+      }
       let root
       try {
         root = JSON.parse(script.textContent)
       } catch {
+        trace?.(null, "ld_format")
         continue
       }
       const nodes = [].concat(root || []).flatMap((n) => n?.["@graph"] || n)
       for (const node of nodes) {
-        const offers = node?.["@type"] === "Product" ? [].concat(node.offers || []) : [node]
-        for (const offer of offers) {
-          if (offer?.["@type"] !== "Offer" || offer.priceCurrency !== "BRL" || !offer.url) continue
+        for (const { offer, nested } of schemaOffers(node, trace)) {
+          hasOffers = true
+          if (offer.shippingDetails) hasDetails = true
+          if (offer.priceCurrency !== "BRL" || !offer.url) {
+            if (offer.shippingDetails && !offer.url) unlinked = true
+            continue
+          }
           let url
           try {
             url = new URL(offer.url, origin)
@@ -366,6 +473,14 @@
           )
             continue
           const identity = typeof offer.url === "string" && shippingIdentity(url, product, offer)
+          if (
+            nested &&
+            (!identity?.sellerId || offer.variation_id != null || offer.variation != null)
+          ) {
+            if (offer.shippingDetails) unlinked = true
+            continue
+          }
+          if (offer.shippingDetails && !identity) unlinked = true
           if (identity) {
             const { itemId, sellerId } = identity
             const prior = shipping.get(itemId)
@@ -391,6 +506,8 @@
               shipping.set(itemId, { price, sellerId: sellerId ?? prior?.sellerId, services })
             }
           }
+          // Grouped entries are only used for explicit shipping services.
+          if (nested) continue
           const ids = url.searchParams.getAll("item_id")
           if (
             ids.length !== 1 ||
@@ -422,32 +539,51 @@
         }
       }
     }
+    if (hasOffers && !hasDetails) trace?.(null, "ld_no_details")
+    if (unlinked) trace?.(null, "ld_unlinked")
     return {
       availability: confirmed,
       shippingServices(itemId, price, sellerId) {
         const entry = shipping.get(itemId)
-        if (!entry || entry.price !== price || (entry.sellerId && entry.sellerId !== sellerId))
+        const reject = (reason) => {
+          trace?.(itemId, reason)
           return []
-        if (confirmed.has(itemId) && confirmed.get(itemId)?.price !== price) return []
+        }
+        if (!entry) return reject(shipping.has(itemId) ? "ld_invalid" : "ld_missing")
+        if (entry.price !== price) return reject("ld_price")
+        if (entry.sellerId && entry.sellerId !== sellerId)
+          return reject(sellerId ? "ld_seller" : "ld_wait")
+        if (confirmed.has(itemId) && confirmed.get(itemId)?.price !== price)
+          return reject("ld_invalid")
+        trace?.(
+          itemId,
+          entry.services.length ? "ld_ok" : "ld_empty",
+          entry.services.map(serviceLabel),
+        )
         return entry.services
       },
     }
   }
-  function readPublic(doc, product, page) {
+  function readPublic(doc, product, page, trace) {
     const selected = stockTools.selection(doc, page)
-    const { availability, shippingServices } = structuredAvailability(doc, product)
-    const records = readRecords(doc, product)
+    const { availability, shippingServices } = structuredAvailability(doc, product, trace)
+    const records = readRecords(doc, product, trace)
     const found = new Map(),
       conflicts = new Set()
     for (const card of doc.querySelectorAll(".ui-pdp-s-table__row")) {
       const links = card.querySelectorAll(".ui-pdp-s-table__seller a.ui-pdp-seller__link")
-      if (links.length !== 1 || card.closest("[hidden],[aria-hidden=true]")) continue
+      if (card.closest("[hidden],[aria-hidden=true]")) continue
+      if (links.length !== 1) {
+        trace?.(null, "page_store_link")
+        continue
+      }
       const a = links[0],
         nickname = a.textContent.trim().replace(/\s+/g, " ")
       let url
       try {
         url = new URL(a.getAttribute("href"), origin)
       } catch {
+        trace?.(null, "listing_invalid")
         continue
       }
       const itemId = url.searchParams.get("item_id")
@@ -459,15 +595,22 @@
         itemId === product ||
         !/^MLB\d{1,18}$/.test(itemId) ||
         url.searchParams.getAll("item_id").length !== 1
-      )
+      ) {
+        trace?.(null, "listing_invalid")
         continue
+      }
       const path = url.pathname.replace(/\/$/, "")
       const account =
         url.origin === "https://lista.mercadolivre.com.br" && path.match(/^\/_CustId_(\d+)$/)
-      if (!account && !(url.origin === origin && /^\/(loja|pagina)\/[\w-]+$/.test(path))) continue
-      const sellerIds = url.searchParams.getAll("seller_id")
-      if (sellerIds.length > 1 || (account && sellerIds.length && sellerIds[0] !== account[1]))
+      if (!account && !(url.origin === origin && /^\/(loja|pagina)\/[\w-]+$/.test(path))) {
+        trace?.(null, "page_store_link")
         continue
+      }
+      const sellerIds = url.searchParams.getAll("seller_id")
+      if (sellerIds.length > 1 || (account && sellerIds.length && sellerIds[0] !== account[1])) {
+        trace?.(itemId, "page_seller")
+        continue
+      }
       const sellerId = account
         ? account[1]
         : /^[1-9]\d{0,17}$/.test(sellerIds[0])
@@ -476,7 +619,10 @@
       const amounts = card.querySelectorAll(
         ".ui-pdp-price__second-line .andes-money-amount:not(.andes-money-amount--previous)",
       )
-      if (amounts.length !== 1) continue
+      if (amounts.length !== 1) {
+        trace?.(itemId, "page_price")
+        continue
+      }
       const amount = amounts[0]
       const reais = amount.querySelector(".andes-money-amount__fraction")?.textContent.trim()
       const cents = amount.querySelector(".andes-money-amount__cents")?.textContent.trim() ?? "00"
@@ -484,10 +630,15 @@
         amount.querySelector(".andes-money-amount__currency-symbol")?.textContent.trim() !== "R$" ||
         !/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(reais) ||
         !/^\d{2}$/.test(cents)
-      )
+      ) {
+        trace?.(itemId, "page_price")
         continue
+      }
       const value = Number(reais.replaceAll(".", "") + cents)
-      if (!Number.isSafeInteger(value) || value <= 0) continue
+      if (!Number.isSafeInteger(value) || value <= 0) {
+        trace?.(itemId, "page_price")
+        continue
+      }
       const label = (selector, pattern) => {
         const node = card.querySelector(selector)
         if (!node || node.closest("[hidden],[aria-hidden=true]")) return null
@@ -506,6 +657,7 @@
         ".ui-pdp-seller__header__subtitle",
         /^\+?[\d.,]+(?: (?:mil|M|milhões))? vendas?$/i,
       )
+      trace?.(itemId, sellerId ? "listing_seller" : "listing_unknown")
       const meta = availability.get(itemId)
       const matched = meta?.price === value / 100 ? meta : null
       const ignoreMain =
@@ -538,48 +690,61 @@
         sellerId,
         official:
           path.startsWith("/loja/") && /^[1-9]\d*$/.test(url.searchParams.get("official_store_id")),
-        ...(ignoreShipping
-          ? {}
-          : publicLogistics(
-              card,
-              doc === document,
-              shippingServices(itemId, value / 100, sellerId),
-              records?.(itemId, value / 100, sellerId),
-            )),
+      }
+      if (ignoreShipping) trace?.(itemId, "listing_skip")
+      else {
+        const labels = shippingLabels(card, doc === document, trace, itemId)
+        if (delivery && !labels.size) trace?.(itemId, "delivery_only")
+        trace?.(itemId, labels.size ? "dom_ok" : "dom_none", [...labels])
+        Object.assign(
+          row,
+          resolveShipping(
+            labels,
+            shippingServices(itemId, row.price, sellerId),
+            records?.(itemId, row.price, sellerId),
+          ),
+        )
+        if (row.unclearMode) trace?.(itemId, "source_conflict")
+        if (!sellerId) pendingShipping.set(row, { labels, shippingServices, records, trace })
       }
       if (found.has(itemId) && JSON.stringify(found.get(itemId)) !== JSON.stringify(row))
         conflicts.add(itemId)
       found.set(itemId, row)
     }
-    for (const id of conflicts) found.delete(id)
+    for (const id of conflicts) {
+      found.delete(id)
+      trace?.(id, "listing_conflict")
+    }
+    if (!found.size) trace?.(null, "listing_none")
     return found
   }
-  async function publicPage(product, signal, observe) {
+  async function publicPage(product, signal, observe, trace) {
     const empty = new Map()
+    const stop = (code) => {
+      trace?.(null, code)
+      return empty
+    }
     if (location.origin !== origin || !/^MLB\d+$/.test(product)) return empty
     const suffix = "/p/" + product + "/s"
     try {
       if (location.pathname.replace(/\/$/, "").endsWith(suffix))
-        return readPublic(document, product, new URL(location.href))
-      if (limits?.blocked()) return empty
+        return readPublic(document, product, new URL(location.href), trace)
+      if (limits?.blocked()) return stop("page_denied")
       const res = await fetch(origin + suffix, {
         mode: "same-origin",
         cache: "no-store",
         signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
       })
-      if (
-        limits?.pauseOnDenial(res) ||
-        !res.ok ||
-        !res.headers.get("content-type")?.includes("text/html")
-      )
-        return empty
+      if (limits?.pauseOnDenial(res)) return stop("page_denied")
+      if (!res.ok || !res.headers.get("content-type")?.includes("text/html"))
+        return stop("page_response")
       const target = new URL(res.url)
       if (target.origin !== origin || !target.pathname.replace(/\/$/, "").endsWith(suffix))
-        return empty
+        return stop("page_redirect")
       const template = document.createElement("template")
       template.innerHTML = await res.text()
-      if (limits?.challenge(template.content)) return empty
-      const cards = readPublic(template.content, product, target)
+      if (limits?.challenge(template.content)) return stop("page_challenge")
+      const cards = readPublic(template.content, product, target, trace)
       if (limits && observe) {
         try {
           const base = limits.snapshot(template.content, target, product, cards)
@@ -600,8 +765,14 @@
         }
       }
       return cards
-    } catch {
-      return empty
+    } catch (error) {
+      return stop(
+        signal.aborted
+          ? "page_cancel"
+          : error?.name === "TimeoutError"
+            ? "page_timeout"
+            : "page_network",
+      )
     }
   }
 
@@ -626,16 +797,26 @@
   const labelFor = (dict, key) => (Object.hasOwn(dict, key) ? dict[key] : null)
   const clock = (at) =>
     new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
-  function readMain(product, selected) {
+  function readMain(product, selected, trace) {
     const result = stockTools.primary(product, selected)
     if (!result?.buybox) return result
     const { buybox, ...main } = result
-    return { ...main, shipping: publicLogistics(buybox, true) }
+    const shipping = publicLogistics(buybox, true)
+    if (shipping.logistics || shipping.flexActive || shipping.me2)
+      trace?.(main.id, "main_signal", shipping)
+    return { ...main, shipping }
   }
-  function combine(rows, visible, winner, main, checkedFlex, observed) {
+  function combine(rows, visible, winner, main, checkedFlex, observed, inAgencyWindow) {
     const merged = new Map(),
       stores = new Map()
-    for (const card of visible.values()) {
+    for (const original of visible.values()) {
+      const verified = rows.get(original.itemId)
+      const confirmed = pendingShipping.get(original)?.confirmed
+      const sellerId = verified ? verified.sellerId : confirmed
+      const card =
+        sellerId && (!verified || verified.price === original.price)
+          ? forSeller(original, sellerId)
+          : original
       const won =
         winner?.itemId === card.itemId &&
         winner.currency === "BRL" &&
@@ -645,7 +826,7 @@
       merged.set(card.itemId, { ...card, winner: won })
     }
     for (const row of rows.values()) {
-      const card = visible.get(row.itemId)
+      const card = merged.get(row.itemId)
       if (!card || (card.sellerId && card.sellerId !== row.sellerId)) {
         merged.set(row.itemId, { ...row, ignoreMain: !!card })
         continue
@@ -664,6 +845,7 @@
         delivery: card.delivery,
         handlingDays: samePrice ? card.handlingDays : null,
         payment: samePrice ? card.payment : null,
+        unclearMode: samePrice && card.unclearMode,
         me2: row.me2 || (samePrice && !card.ignoreShipping && card.me2),
         logistics: row.logistics || (samePrice && !card.ignoreMain ? card.logistics : null),
         flexActive: row.flexActive ?? (samePrice && !card.ignoreMain ? card.flexActive : null),
@@ -675,7 +857,7 @@
     if (primary && primary.store === main.store && !primary.ignoreMain) {
       if (!visible.get(main.id)?.ignoreShipping) {
         primary.me2 ||= main.shipping.me2
-        if (!primary.logistics) primary.logistics = main.shipping.logistics
+        if (!primary.logistics && !primary.unclearMode) primary.logistics = main.shipping.logistics
         if (primary.flexActive == null && main.shipping.flexActive === true)
           primary.flexActive = true
       }
@@ -716,12 +898,13 @@
         r.store === card.store
       ) {
         const extra = observed.get(r.itemId)
-        if (extra && (!extra.sellerId || !r.sellerId || extra.sellerId === r.sellerId)) {
-          if (!r.me2 && !r.logistics && !card.unclearMode && extra.me2 && !extra.conflict) {
+        const confirmedSeller = r.sellerId || pendingShipping.get(card)?.confirmed
+        if (extra && (!extra.sellerId || !confirmedSeller || extra.sellerId === confirmedSeller)) {
+          if (!r.me2 && !r.logistics && !r.unclearMode && extra.me2 && !extra.conflict) {
             r.me2 = true
             r.modeSource = extra.me2Source
           }
-          if (!r.logistics && !card.unclearMode && extra.mode) {
+          if (!r.logistics && !r.unclearMode && extra.mode) {
             r.logistics = extra.mode
             r.modeSource = extra.modeSource
           }
@@ -740,6 +923,20 @@
       if (r.flexActive === true && !r.modes.includes("self_service")) r.modes.push("self_service")
       if (r.me2 && !r.modes.length) r.modes.push("me2")
       if (r.noFlex && !r.modes.length) r.modes.push("no_flex")
+      r.suggestedAgency = !!(
+        !r.modes.length &&
+        !r.logistics &&
+        !r.ignoreMain &&
+        !r.unclearMode &&
+        !observed.get(r.itemId)?.conflict &&
+        card?.delivery &&
+        !card.ignoreShipping &&
+        !card.deliveryBlocked &&
+        !card.handlingDays &&
+        card.price === r.price &&
+        card.store === r.store &&
+        inAgencyWindow(card.delivery)
+      )
     }
     return sorted
   }
@@ -751,7 +948,12 @@
       more = $("moreOffers"),
       link = $("offerLink")
     const filters = [
-      [$("byMode"), "Logística", (r) => r.modes, (_, id) => labelFor(modes, id)],
+      [
+        $("byMode"),
+        "Logística",
+        (r) => (r.suggestedAgency ? ["agency_estimate"] : r.modes),
+        (_, id) => (id === "agency_estimate" ? "Agência (estimada)" : labelFor(modes, id)),
+      ],
       [$("byState"), "Estado", (r) => [r.state], (r) => r.state],
       [$("bySeller"), "Vendedor", (r) => [r.storeKey], (r) => r.nickname],
     ]
@@ -768,6 +970,7 @@
     }
     const reset = (offer = {}) => {
       close()
+      globalThis.BranchShippingReport?.clear()
       trigger.hidden = !(offer.product_id || offer.item_id)
     }
     $("closeOffers").onclick = close
@@ -886,7 +1089,9 @@
         history = new Map()
       controller = new AbortController()
       const signal = controller.signal
+      const report = globalThis.BranchShippingReport?.start(product_id, signal)
       const finishStock = () => {
+        report?.task("estoque", false)
         if (generation === seq) stockBusy(false)
       }
       let org = company(),
@@ -922,6 +1127,29 @@
       const shippingCells = new Map()
       function noteShipping(row, matched) {
         if (!valid()) return
+        const original = visible.get(row.itemId)
+        const pending = pendingShipping.get(original)
+        if (
+          matched &&
+          pending &&
+          !pending.confirmed &&
+          !rows.has(row.itemId) &&
+          row.sellerId &&
+          original.price === row.price &&
+          original.store === row.store
+        ) {
+          pending.confirmed = row.sellerId
+          report?.combinacao(row.itemId, "page_rechecked")
+          const checked = forSeller(original, row.sellerId)
+          if (
+            checked.logistics !== original.logistics ||
+            checked.me2 !== original.me2 ||
+            checked.flexActive !== original.flexActive ||
+            checked.unclearMode !== original.unclearMode ||
+            observed.get(row.itemId)?.sellerId
+          )
+            paint()
+        }
         const note = matched
           ? "Anúncio conferido. O Mercado Livre não detalhou a modalidade de envio."
           : "A página individual não confirmou a mesma oferta, loja, preço e destino."
@@ -930,11 +1158,13 @@
         if (cell) cell.title = note
       }
       function readShipping(doc, box, row) {
-        const { shippingServices } = structuredAvailability(doc, product)
-        const records = readRecords(doc, product)
-        return publicLogistics(
-          box,
-          doc === document,
+        const trace = doc === document ? report?.aberta : report?.individual
+        const { shippingServices } = structuredAvailability(doc, product, trace)
+        const records = readRecords(doc, product, trace)
+        const labels = shippingLabels(box, doc === document, trace, row.itemId)
+        trace?.(row.itemId, labels.size ? "dom_ok" : "dom_none", [...labels])
+        return resolveShipping(
+          labels,
           shippingServices(row.itemId, row.price, row.sellerId),
           records?.(row.itemId, row.price, row.sellerId),
         )
@@ -971,11 +1201,14 @@
         $("offerTime").textContent = "Consulta das " + clock(Date.now()) + " · " + stockNote
         for (const { row, chip } of stockCells.values()) renderStock(chip, quantityFor(row))
       }
-      let mainUnits = !variation_id && product ? readMain(product, item_id) : null
-      const mergedRows = () => combine(rows, visible, winner, mainUnits, checkedFlex, observed)
+      let mainUnits = !variation_id && product ? readMain(product, item_id, report?.aberta) : null
+      const inAgencyWindow = agencyWindow()
+      const mergedRows = () =>
+        combine(rows, visible, winner, mainUnits, checkedFlex, observed, inAgencyWindow)
       function observeShipping(cards) {
         if (!valid()) return
         if (!cards) {
+          report?.combinacao(null, "candidate_reset")
           stopShipping.abort()
           if (observed.size) {
             observed.clear()
@@ -984,32 +1217,46 @@
           return
         }
         let dirty = false
-        for (const card of cards) {
-          if (
-            card.ignoreShipping ||
-            card.deliveryBlocked ||
-            !(card.logistics || card.me2 || card.flexActive != null || card.unclearMode)
-          )
+        for (const candidate of cards) {
+          const trace = candidate.individual ? report?.individual : report?.quantidades
+          if (candidate.ignoreShipping || candidate.deliveryBlocked) {
+            trace?.(candidate.itemId, "candidate_skip")
             continue
-          const initial = visible.get(card.itemId)
-          const official = rows.get(card.itemId)
+          }
+          const initial = visible.get(candidate.itemId)
+          const official = rows.get(candidate.itemId)
+          const knownSeller = pendingShipping.get(initial)?.confirmed
+          const card = forSeller(candidate, official?.sellerId ?? initial?.sellerId ?? knownSeller)
+          if (!(card.logistics || card.me2 || card.flexActive != null || card.unclearMode)) continue
           if (
             !initial ||
             initial.ignoreShipping ||
             initial.store !== card.store ||
             initial.price !== card.price ||
             (official && official.price !== card.price)
-          )
+          ) {
+            trace?.(card.itemId, "candidate_skip")
             continue
+          }
           const last = observed.get(card.itemId)
           const ids = new Set(
-            [initial.sellerId, card.sellerId, official?.sellerId, last?.sellerId].filter(Boolean),
+            [
+              initial.sellerId,
+              card.sellerId,
+              official?.sellerId,
+              last?.sellerId,
+              knownSeller,
+            ].filter(Boolean),
           )
-          if (ids.size > 1) continue
+          if (ids.size > 1) {
+            trace?.(card.itemId, "candidate_skip")
+            continue
+          }
           const conflict =
             last?.conflict ||
             card.unclearMode ||
             (last?.mode && card.logistics && last.mode !== card.logistics)
+          trace?.(card.itemId, conflict ? "source_conflict" : "candidate_ok", card)
           const mode = conflict ? null : card.logistics || last?.mode || null
           const flex = !!(last?.flex || card.flexActive === true)
           const me2 = !!(last?.me2 || card.me2)
@@ -1064,6 +1311,7 @@
       signal.addEventListener("abort", () => stockBusy(false), { once: true })
       function paint(updateFilters = true) {
         const all = mergedRows()
+        report?.update(all)
         if (updateFilters)
           for (const [select, name, keys, label] of filters) {
             const selected = select.value,
@@ -1108,12 +1356,13 @@
                 : "Nenhuma oferta no catálogo."
         const fields = {
           colDelivery: all.some((r) => r.delivery),
-          colMode: all.some((r) => r.modes.length),
+          colMode: all.some((r) => r.modes.length || r.suggestedAgency),
           colStock: true,
           colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
           colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
         for (const [key, shown] of Object.entries(fields)) $(key).hidden = !shown
+        $("estimateKey").hidden = !list.some((row) => row.suggestedAgency)
         stockCells.clear()
         shippingCells.clear()
         body.replaceChildren()
@@ -1142,8 +1391,17 @@
               row.handlingDays + (row.handlingDays === 1 ? " dia" : " dias") + " de preparo",
               "preparation",
             )
-          const target = cell(tr, fields.colMode, row.modes.length ? "" : null)
-          if (!row.modes.length) {
+          const target = cell(
+            tr,
+            fields.colMode,
+            row.modes.length || row.suggestedAgency ? "" : null,
+          )
+          if (row.suggestedAgency) {
+            const suggestion = add(target, "span", "Agência", "pill agencyEstimate")
+            suggestion.title =
+              "Estimativa pelo prazo de 2 a 5 dias corridos. O Mercado Livre não confirmou a forma de postagem."
+            suggestion.ariaLabel = "Agência estimada pelo prazo de entrega, sem confirmação"
+          } else if (!row.modes.length) {
             shippingCells.set(row.itemId, target)
             target.title =
               shippingChecks.get(row.itemId) ??
@@ -1206,6 +1464,7 @@
       const load = async () => {
         if (busy || !valid()) return
         busy = true
+        report?.task("catalogo", true)
         if (offset) paint(false)
         more.disabled = true
         more.textContent = "Carregando…"
@@ -1214,9 +1473,14 @@
         // The page already has a deadline and shares this dialog's abort signal.
         let responseReady = false
         const readVisible = async (id) => {
-          const cards = await publicPage(id, signal, (data) => {
-            base = data
-          })
+          const cards = await publicPage(
+            id,
+            signal,
+            (data) => {
+              base = data
+            },
+            report?.lista,
+          )
           if (signal.aborted || !valid() || !cards.size) return
           if (variation_id)
             for (const card of cards.values()) {
@@ -1279,6 +1543,8 @@
           (!first && result.winnerId !== winnerId) ||
           (product && product !== result.productId)
         ) {
+          report?.api(null, "api_error")
+          report?.fail()
           closePending()
           status.textContent = result?.error || "O catálogo mudou. Abra a consulta novamente."
           return
@@ -1291,10 +1557,12 @@
         responseReady = true
         org = result.organizationId
         product = result.productId
-        if (first && !variation_id) mainUnits = readMain(product, item_id)
+        report?.product(product)
+        if (first && !variation_id) mainUnits = readMain(product, item_id, report?.aberta)
         winnerId = result.winnerId
         winner = result.winnerDetails
         restricted = !!result.restricted
+        if (restricted) report?.api(null, "api_restricted")
         if (checkFlex && Array.isArray(result.flexByItem)) {
           const sent = new Set(candidates.split(","))
           for (const entry of result.flexByItem) {
@@ -1321,9 +1589,13 @@
             !Number.isFinite(row.price) ||
             row.price <= 0 ||
             rows.has(row.itemId)
-          )
+          ) {
+            report?.api(row.itemId, "api_duplicate")
             partial = true
-          else rows.set(row.itemId, row)
+          } else {
+            rows.set(row.itemId, row)
+            report?.api(row.itemId, "api_ok", row)
+          }
         }
         partial ||= !!result.partial || (!first && rows.size === count)
         more.hidden = !(result.nextOffset > offset && (first || rows.size > count))
@@ -1332,6 +1604,43 @@
           if (rows.size) paint()
           await (page ?? readVisible(product))
           if (!valid()) return
+          if (report) {
+            for (const id of candidates?.split(",") ?? []) {
+              if (!rows.has(id)) report.api(id, "api_missing")
+              const active = checkedFlex.get(id)
+              report.api(
+                id,
+                !checkFlex
+                  ? "flex_skip"
+                  : active === true
+                    ? "flex_on"
+                    : active === false
+                      ? "flex_off"
+                      : active === null
+                        ? "flex_conflict"
+                        : "flex_unknown",
+              )
+            }
+            for (const card of visible.values()) {
+              const api = rows.get(card.itemId)
+              if (
+                api &&
+                (api.price !== card.price || (card.sellerId && api.sellerId !== card.sellerId))
+              )
+                report.api(card.itemId, "api_mismatch")
+              else if (
+                card.flexActive === true &&
+                (api?.flexActive === false || checkedFlex.get(card.itemId) === false)
+              )
+                report.combinacao(card.itemId, "flex_blocked")
+            }
+            if (!limits || result.canCheckPurchaseLimits !== true)
+              report.individual(null, "no_permission")
+            else if (variation_id) report.individual(null, "no_variant")
+            else if (limits.blocked()) report.individual(null, "page_denied")
+            else if (!base) report.individual(null, "no_base")
+            else if (!base.link) report.individual(null, "no_link")
+          }
           if (
             base?.link &&
             !variation_id &&
@@ -1339,7 +1648,12 @@
             result.canCheckPurchaseLimits === true
           ) {
             try {
-              const opened = globalThis.BranchOfferPage?.currentOffer(base, item_id)
+              const opened = globalThis.BranchOfferPage?.currentOffer(
+                base,
+                item_id,
+                rows,
+                report?.aberta,
+              )
               if (opened) {
                 const { row, box } = opened
                 const existing = mainUnits
@@ -1353,6 +1667,7 @@
                 }
               }
             } catch {
+              report?.aberta(null, "page_parse")
               // Optional page details must not affect the original stock data.
             }
           }
@@ -1385,18 +1700,25 @@
               rows: mergedRows(),
               observeShipping,
               main: mainUnits,
-              readPublic,
+              readPublic: (doc, id, url) => readPublic(doc, id, url, report?.quantidades),
               valid,
               signal,
               update: updateStock,
             })
-            if (comparison)
+            if (comparison) {
+              report?.task("estoque", true)
               void comparison
                 .run()
-                .catch(() => updateStock("Não foi possível concluir a conferência"))
+                .catch(() => {
+                  report?.quantidades(null, "candidate_error")
+                  updateStock("Não foi possível concluir a conferência")
+                })
                 .finally(finishStock)
+            }
             if (base.link && globalThis.BranchOfferPage) {
+              report?.task("individual", true)
               void globalThis.BranchOfferPage.scan({
+                trace: report?.individual,
                 base,
                 rows: mergedRows(),
                 signal: AbortSignal.any([signal, stopShipping.signal]),
@@ -1418,12 +1740,16 @@
                   if (seq === generation) $("colMode").setAttribute("aria-busy", String(active))
                 },
                 read: readShipping,
-              }).catch(() => {
-                /* Failure to check logistics cannot cancel the stock comparison. */
               })
+                .catch(() => {
+                  report?.individual(null, "candidate_error")
+                  /* Failure to check logistics cannot cancel the stock comparison. */
+                })
+                .finally(() => report?.task("individual", false))
             }
           }
         }
+        report?.task("catalogo", false)
         if (first && !comparison) finishStock()
         if (!result.historyTicket || !(rows.size || visible.size)) return
         ticket = result.historyTicket
@@ -1451,6 +1777,8 @@
       return load().catch(() => {
         // History is independent of an already running stock check.
         if (!valid() || ticket) return
+        report?.fail()
+        report?.combinacao(null, "invalid_context")
         controller.abort()
         clear()
         status.textContent = "Não foi possível carregar as ofertas. Abra a consulta novamente."

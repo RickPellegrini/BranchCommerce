@@ -47,6 +47,8 @@
     "domain_id",
   ])
   const envelope = new Set(["id", "catalog_product_id", "site_id", "offers", "items", "title"])
+  const pageFields = new Set(["paging", "results"])
+  const pagingFields = new Set(["total", "offset", "limit"])
   const productFields = new Set([
     ...envelope,
     "buy_box_winner",
@@ -89,10 +91,11 @@
       return null
     const enabled = type === "self_service" || tags.includes("self_service_in")
     const disabled = tags.includes("self_service_out")
-    if (enabled && disabled) return null
-    if (mode === "me1" && types.has(type)) return null
-    if (mode === "custom" && type != null && type !== "custom") return null
-    if (mode === "me2" && type === "custom") return null
+    // Distinguish conflicting declarations from an absent or unknown service.
+    if (enabled && disabled) return false
+    if (mode === "me1" && types.has(type)) return false
+    if (mode === "custom" && type != null && type !== "custom") return false
+    if (mode === "me2" && type === "custom") return false
     const logistics = types.has(type) ? type : mode === "me1" || mode === "custom" ? mode : null
     const flexActive = enabled ? true : disabled ? false : null
     const signal = { logistics, flexActive, unclearMode: false }
@@ -103,6 +106,23 @@
   function offers(root, product) {
     if (Array.isArray(root)) return root
     if (only(root, fields)) return [root]
+    // Only a standalone catalog page. A search, recommendation or state
+    // object may also have a results array, so never follow that key alone.
+    if (only(root, pageFields)) {
+      const { paging, results } = root
+      if (!only(paging, pagingFields) || !Array.isArray(results)) return null
+      const { total, offset = 0, limit } = paging
+      if (
+        !Number.isSafeInteger(total) ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        results.length > total - offset ||
+        (limit !== undefined &&
+          (!Number.isSafeInteger(limit) || limit < 1 || results.length > limit))
+      )
+        return null
+      return results
+    }
     if (
       (!only(root, envelope) && !only(root, productFields)) ||
       (root.offers && root.items) ||
@@ -111,9 +131,9 @@
       (root.id != null && root.id !== product) ||
       (root.catalog_product_id != null && root.catalog_product_id !== product)
     )
-      return []
+      return null
     const rows = root.offers ?? root.items ?? []
-    if (!Array.isArray(rows)) return []
+    if (!Array.isArray(rows)) return null
     // Only a direct winner of this exact product can inherit a missing
     // catalog ID. Never infer a winner flag or a seller from a store name.
     const winner = root.buy_box_winner
@@ -127,10 +147,40 @@
     return [...rows, { ...winner, catalog_product_id: product }]
   }
 
-  function read(doc, product) {
+  // Only report a listing when the caller asks about it. Unrelated listings,
+  // script contents, seller IDs, prices and parsing errors never leave here.
+  function reporter(trace, product) {
+    if (typeof trace !== "function") return null
+    const documentCodes = new Set()
+    const last = new Map()
+    return (id, code, signal) => {
+      if (id === null) {
+        if (documentCodes.has(code)) return
+        documentCodes.add(code)
+      } else {
+        if (!itemCode(id) || id === product || last.get(id) === code) return
+        if (last.size >= 100 && !last.has(id)) return
+        last.set(id, code)
+      }
+      try {
+        if (signal) trace(id, code, { ...signal })
+        else trace(id, code)
+      } catch {
+        // A local diagnostic must never change an offer decision.
+      }
+    }
+  }
+
+  function read(doc, product, trace) {
     const empty = () => null
     if (!itemCode(product)) return empty
+    const report = reporter(trace, product)
+    const limited = () => {
+      report?.(null, "json_limit")
+      return empty
+    }
     const records = new Map()
+    const otherCatalog = report && new Set()
     let scripts = 0,
       size = 0,
       count = 0
@@ -144,25 +194,48 @@
         )
       )
         continue
-      if (++scripts > 12) return empty
+      if (++scripts > 12) return limited()
       const text = script.textContent
-      if (!text || text.length > 250000) continue
+      if (!text || text.length > 250000) {
+        report?.(null, text ? "json_limit" : "json_format")
+        continue
+      }
       size += text.length
-      if (size > 500000) return empty
+      if (size > 500000) return limited()
       let root
       try {
         root = JSON.parse(text)
       } catch {
+        report?.(null, "json_format")
         continue
       }
-      for (const row of offers(root, product)) {
-        if (++count > 100) return empty
-        if (!only(row, fields) || row.catalog_product_id !== product) continue
-        const id = row.item_id ?? row.id
-        if (!itemCode(id) || id === product) continue
+      const paginated = Array.isArray(root?.results)
+      const rows = offers(root, product)
+      if (!rows) {
+        report?.(null, "json_format")
+        continue
+      }
+      if (paginated) report?.(null, "json_paged")
+      for (const row of rows) {
+        if (++count > 100) return limited()
+        if (!only(row, fields)) {
+          report?.(null, "json_format")
+          continue
+        }
+        // A generic search result can carry a bare id. The paginated
+        // catalog format names the exact listing and identifies its seller.
+        const id = paginated ? row.item_id : (row.item_id ?? row.id)
+        if (!itemCode(id) || id === product) {
+          report?.(null, "json_format")
+          continue
+        }
+        if (row.catalog_product_id !== product) {
+          otherCatalog?.add(id)
+          continue
+        }
         if (row.id != null && row.id !== id) {
-          if (itemCode(row.id)) records.set(row.id, null)
-          records.set(id, null)
+          if (itemCode(row.id)) records.set(row.id, "json_id")
+          records.set(id, "json_id")
           continue
         }
         const nestedSeller = row.seller?.id
@@ -173,35 +246,54 @@
             : row.price
         const signal = service(row.shipping)
         const prior = records.get(id)
-        if (
-          (row.site_id != null && row.site_id !== "MLB") ||
+        // A rejection is sticky within this document, even if a later script
+        // repeats the same listing with seemingly valid shipping information.
+        if (typeof prior === "string") continue
+        if (row.site_id != null && row.site_id !== "MLB") records.set(id, "json_catalog")
+        else if (
           row.currency_id !== "BRL" ||
           !Number.isFinite(price) ||
           price <= 0 ||
-          Math.round(price * 100) / 100 !== price ||
-          ((row.seller_id != null || nestedSeller != null) && seller === null) ||
-          (nestedSeller != null && sellerCode(nestedSeller) !== seller) ||
-          (row.status != null && row.status !== "active") ||
-          row.catalog_listing === false ||
+          Math.round(price * 100) / 100 !== price
+        )
+          records.set(id, "json_price")
+        else if (
+          ((paginated || row.seller_id != null || nestedSeller != null) && seller === null) ||
+          (nestedSeller != null && sellerCode(nestedSeller) !== seller)
+        )
+          records.set(id, "json_seller")
+        else if ((row.status != null && row.status !== "active") || row.catalog_listing === false)
+          records.set(id, "json_inactive")
+        else if (
           row.variation_id != null ||
-          (row.variations != null && (!Array.isArray(row.variations) || row.variations.length)) ||
-          !signal ||
-          (records.has(id) &&
-            (!prior ||
-              prior.price !== price ||
-              prior.seller !== seller ||
-              prior.signal.logistics !== signal.logistics ||
-              prior.signal.flexActive !== signal.flexActive))
-        ) {
-          records.set(id, null)
-        } else records.set(id, { price, seller, signal })
+          (row.variations != null && (!Array.isArray(row.variations) || row.variations.length))
+        )
+          records.set(id, "json_variant")
+        else if (!signal) records.set(id, signal === false ? "json_conflict" : "json_no_signal")
+        else if (
+          prior &&
+          (prior.price !== price ||
+            prior.seller !== seller ||
+            prior.signal.logistics !== signal.logistics ||
+            prior.signal.flexActive !== signal.flexActive)
+        )
+          records.set(id, "json_conflict")
+        else records.set(id, { price, seller, signal })
       }
     }
+    if (!scripts) report?.(null, "json_absent")
     return (itemId, price, sellerId) => {
       const row = records.get(itemId)
-      if (!row || row.price !== price || (row.seller && row.seller !== sellerCode(sellerId)))
-        return null
-      return { ...row.signal }
+      if (!row) report?.(itemId, otherCatalog?.has(itemId) ? "json_catalog" : "json_missing")
+      else if (typeof row === "string") report?.(itemId, row)
+      else if (row.price !== price) report?.(itemId, "json_price")
+      else if (row.seller && row.seller !== sellerCode(sellerId))
+        report?.(itemId, sellerId == null ? "json_wait_seller" : "json_seller")
+      else {
+        report?.(itemId, "json_ok", row.signal)
+        return { ...row.signal }
+      }
+      return null
     }
   }
   globalThis.BranchShippingRecords = { read }

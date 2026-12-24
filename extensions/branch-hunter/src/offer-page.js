@@ -3,8 +3,23 @@
 ;(() => {
   const origin = "https://www.mercadolivre.com.br"
   const excluded =
-    '[hidden], [inert], [aria-hidden="true"], [style*="display:none" i], [style*="display: none" i], .ui-pdp-other-sellers-item__buybox, .ui-pdp-other-sellers, .ui-pdp-s-table__row, .ui-recommendations'
+    '[hidden], [inert], [aria-hidden="true"], [style*="display:none" i], [style*="display: none" i], .ui-pdp-other-sellers-item__buybox, .ui-pdp-other-sellers, .ui-pdp-other-sellers-item, .ui-pdp-s-table__row, .ui-recommendations, .ui-pdp-recommendations-row'
   let nextRun = 0
+
+  // Diagnostics must never change the outcome of a check, leak the original
+  // markup, or pass along an unvalidated identifier from a seller link.
+  function note(trace, itemId, code) {
+    if (
+      !trace ||
+      (itemId !== null && (typeof itemId !== "string" || !/^MLB\d{1,18}$/.test(itemId)))
+    )
+      return
+    try {
+      trace(itemId, code)
+    } catch {
+      // The observer is optional.
+    }
+  }
 
   function listingLink(doc, product, variant) {
     const current = new URL(location.href)
@@ -46,46 +61,128 @@
     }
     return targets.size === 1 ? [...targets.values()][0] : null
   }
-  function matchesPrice(doc, price) {
-    // The Mercado Pago discount may precede the regular price in the same block.
-    const section = doc.querySelector(".ui-pdp-price")
-    if (!section || section.closest(excluded)) return false
-    for (const amount of section.querySelectorAll(".andes-money-amount.ui-pdp-price__part")) {
+  const normalized = (node) => node.textContent.replace(/\s+/g, " ").trim().toLowerCase()
+  function priceEvidence(doc, price) {
+    const sections = [...doc.querySelectorAll(".ui-pdp-price")].filter((n) => !n.closest(excluded))
+    if (sections.length !== 1) return { reason: "page_price_section" }
+    const section = sections[0]
+    const amounts =
+      ".andes-money-amount.ui-pdp-price__part, .ui-pdp-price__second-line .andes-money-amount"
+    const skipped =
+      excluded +
+      ",del,s,.andes-money-amount--previous,.ui-pdp-price__original-value,.ui-pdp-price__installments"
+    const read = (amount) => {
+      // ML uses aria-hidden on the digits inside a labelled, visible amount.
       if (
-        amount.closest(
-          excluded +
-            ",del,s,.andes-money-amount--previous,.ui-pdp-price__subtitles,.ui-pdp-price__installments",
+        amount.closest(skipped) ||
+        amount.querySelector(
+          '[hidden],[inert],[style*="display:none" i],[style*="display: none" i]',
         )
       )
-        continue
-      if (amount.querySelector(".andes-money-amount__currency-symbol")?.textContent.trim() !== "R$")
-        continue
-      const whole = amount.querySelector(".andes-money-amount__fraction")?.textContent.trim()
-      const cents = amount.querySelector(".andes-money-amount__cents")?.textContent.trim() ?? "00"
+        return null
+      const currency = amount.querySelectorAll(".andes-money-amount__currency-symbol")
+      const fraction = amount.querySelectorAll(".andes-money-amount__fraction")
+      const decimals = amount.querySelectorAll(".andes-money-amount__cents")
       if (
-        whole &&
-        /^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(whole) &&
-        /^\d{2}$/.test(cents) &&
-        Number(whole.replaceAll(".", "") + cents) === Math.round(price * 100)
+        currency.length !== 1 ||
+        currency[0].textContent.trim() !== "R$" ||
+        fraction.length !== 1 ||
+        decimals.length > 1
       )
-        return true
+        return null
+      const whole = fraction[0].textContent.trim()
+      const cents = decimals[0]?.textContent.trim() ?? "00"
+      if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(whole) || !/^\d{2}$/.test(cents)) return null
+      const value = Number(whole.replaceAll(".", "") + cents)
+      return Number.isSafeInteger(value) && value > 0 ? value : null
     }
-    return false
+    const target = Math.round(price * 100)
+    let hasTotal = false
+    for (const amount of section.querySelectorAll(amounts)) {
+      if (amount.closest(".ui-pdp-price__subtitles")) continue
+      const value = read(amount)
+      if (value === target) return { source: "page_primary" }
+      if (value !== null) hasTotal = true
+    }
+    // Only an explicitly priced alternative. The second amount of a payment
+    // plan is the installment. Never include it in the totals we compare.
+    for (const block of section.querySelectorAll(".ui-pdp-price__subtitles")) {
+      const prices = block.querySelectorAll(".andes-money-amount")
+      if (!prices.length || prices.length > 2 || block.closest(skipped)) continue
+      const value = read(prices[0])
+      if (value === null) continue
+      const text = normalized(block)
+      const prefix = "ou " + normalized(prices[0]) + " em "
+      if (!text.startsWith(prefix)) continue
+      const tail = text.slice(prefix.length)
+      let source
+      if (prices.length === 1 && /^outros meios(?: de pagamento)?$/.test(tail)) {
+        source = "page_alternate"
+      } else if (prices.length === 2 && read(prices[1]) !== null) {
+        const plan = tail.match(/^[1-9]\d?\s*x\s+(.+)$/)
+        const part = normalized(prices[1])
+        if (plan && [part, part + " sem juros", part + " com juros"].includes(plan[1]))
+          source = "page_plan"
+      }
+      if (!source) continue
+      if (value === target) return { source }
+      hasTotal = true
+    }
+    return { reason: hasTotal ? "page_price_different" : "page_price_missing" }
   }
-  function matchBox(doc, row, base) {
+  // A non-official storefront can link to a profile in the buy box. The
+  // profile name alone is not an identity. Require the public seller card
+  // to bind the expected account, seller ID and item ID to this same profile.
+  function accountLink(doc, row, link, profile) {
+    if (
+      profile.username ||
+      profile.password ||
+      profile.search ||
+      profile.hash ||
+      !/^\/[\w.-]+\/?$/.test(profile.pathname) ||
+      !/^[1-9]\d{0,17}$/.test(row.sellerId) ||
+      row.store !== "https://lista.mercadolivre.com.br/_CustId_" + row.sellerId
+    )
+      return null
+    const headers = [
+      ...doc.querySelectorAll(".ui-seller-data .ui-seller-data-header__main-info a[href]"),
+    ].filter((n) => !n.closest(excluded))
+    if (
+      headers.length !== 1 ||
+      !normalized(link) ||
+      normalized(headers[0]) !== "vendido por " + normalized(link)
+    )
+      return null
+    const url = new URL(headers[0].getAttribute("href"), origin)
+    if (
+      url.origin + url.pathname.replace(/\/$/, "") !== row.store ||
+      url.searchParams.get("item_id") !== row.itemId ||
+      url.searchParams.getAll("item_id").length !== 1 ||
+      url.searchParams.get("seller_id") !== row.sellerId ||
+      url.searchParams.getAll("seller_id").length !== 1 ||
+      new URLSearchParams(url.hash.slice(1)).has("item_id")
+    )
+      return null
+    return url
+  }
+  function matchBox(doc, row, base, trace) {
+    const reject = (code) => {
+      note(trace, row.itemId, code)
+      return null
+    }
     const destination =
       doc
         .querySelector("#nav-global-location-popover-link")
         ?.textContent.replace(/\s+/g, " ")
         .trim() || ""
-    if (destination !== base.destination) return null
+    if (destination !== base.destination) return reject("page_destination")
     const visibleBoxes = (selector) =>
       [...doc.querySelectorAll(selector)].filter((b) => !b.closest(excluded))
     let boxes = visibleBoxes(".ui-pdp-buybox")
     if (!boxes.length) boxes = visibleBoxes('[data-testid="buy-box-container"]')
-    if (boxes.length !== 1 || !matchesPrice(doc, row.price)) return null
+    if (boxes.length !== 1) return reject("page_box")
     const box = boxes[0]
-    if (!globalThis.BranchOfferStock.buyable(box, doc === document, 1)) return null
+    if (!globalThis.BranchOfferStock.buyable(box, doc === document, 1)) return reject("page_buy")
     let sellers = [...box.querySelectorAll("a.ui-pdp-seller-summary__link")].filter(
       (n) => !n.closest(excluded),
     )
@@ -95,19 +192,40 @@
         const u = new URL(n.getAttribute("href"), origin)
         return u.origin + u.pathname.replace(/\/$/, "") === row.store
       })
-    if (sellers.length !== 1 || !sellers[0].getAttribute("href")) return null
-    const seller = new URL(sellers[0].getAttribute("href"), origin)
+    if (sellers.length !== 1 || !sellers[0].getAttribute("href")) return reject("page_store_link")
+    let seller = new URL(sellers[0].getAttribute("href"), origin)
+    const viaProfile = seller.origin === "https://perfil.mercadolivre.com.br"
+    if (viaProfile) {
+      seller = accountLink(doc, row, sellers[0], seller)
+      if (!seller) return reject("page_profile_missing")
+      note(trace, row.itemId, "page_profile")
+    }
     if (
       seller.username ||
       seller.password ||
-      seller.origin + seller.pathname.replace(/\/$/, "") !== row.store ||
-      seller.searchParams.has("variation_id") ||
-      seller.searchParams.has("pdp_filters")
+      seller.origin + seller.pathname.replace(/\/$/, "") !== row.store
     )
-      return null
-    if (row.sellerId && seller.searchParams.getAll("seller_id").some((id) => id !== row.sellerId))
-      return null
-    const ids = new Set(seller.searchParams.getAll("item_id"))
+      return reject("page_store")
+    const fragment = new URLSearchParams(seller.hash.slice(1))
+    if (
+      seller.searchParams.has("variation_id") ||
+      seller.searchParams.has("pdp_filters") ||
+      fragment.has("variation_id") ||
+      fragment.has("pdp_filters")
+    )
+      return reject("page_variant")
+    const sellerIds = [...seller.searchParams.getAll("seller_id"), ...fragment.getAll("seller_id")]
+    if (
+      sellerIds.length > 1 ||
+      (sellerIds.length &&
+        (!/^[1-9]\d{0,17}$/.test(sellerIds[0]) || (row.sellerId && sellerIds[0] !== row.sellerId)))
+    )
+      return reject("page_seller")
+    // When the link comes from outside the buy box, also require an
+    // independent item reference on the selected product or payment link.
+    const ids = new Set(
+      viaProfile ? [] : [...seller.searchParams.getAll("item_id"), ...fragment.getAll("item_id")],
+    )
     for (const input of box.querySelectorAll('input[name="item_id"]')) {
       if (!input.closest(excluded)) ids.add(input.getAttribute("value"))
     }
@@ -128,11 +246,23 @@
       )
         for (const id of url.searchParams.getAll("itemId")) ids.add(id)
     }
-    return ids.size === 1 && ids.has(row.itemId) ? box : null
+    if (ids.size !== 1 || !ids.has(row.itemId))
+      return reject(ids.size ? "page_item" : "page_item_missing")
+    note(trace, row.itemId, "page_identity")
+    const evidence = priceEvidence(doc, row.price)
+    if (!evidence.source) {
+      note(trace, row.itemId, evidence.reason)
+      return reject("page_price")
+    }
+    note(trace, row.itemId, evidence.source)
+    return {
+      box,
+      row: sellerIds.length && !row.sellerId ? { ...row, sellerId: sellerIds[0] } : row,
+    }
   }
   // Reuse the page already open if the selected seller, listing and price
   // can be identified independently of the requested item filter.
-  function currentOffer(base, selected) {
+  function currentOffer(base, selected, apiRows, trace) {
     if (!base?.link || !document.querySelector(".ui-pdp-buybox, [data-testid='buy-box-container']"))
       return null
     for (const row of base.cards.values()) {
@@ -143,8 +273,14 @@
         row.deliveryBlocked
       )
         continue
-      const box = matchBox(document, row, base)
-      if (box) return { row, box }
+      const api = apiRows?.get(row.itemId)
+      if (api && (api.price !== row.price || (row.sellerId && row.sellerId !== api.sellerId)))
+        continue
+      const match = matchBox(document, api ? { ...row, sellerId: api.sellerId } : row, base)
+      if (match) {
+        note(trace, row.itemId, "page_current")
+        return match
+      }
     }
     return null
   }
@@ -159,33 +295,34 @@
       signal.addEventListener("abort", done, { once: true })
     })
   }
-  async function scan({ base, rows, signal, valid, read, apply, busy, needed, checked }) {
+  async function scan({ base, rows, signal, valid, read, apply, busy, needed, checked, trace }) {
     const limits = globalThis.BranchPurchaseLimits
-    if (
-      !limits ||
-      limits.blocked() ||
-      !base?.link ||
-      base.quantity !== 1 ||
-      document.hidden ||
-      !valid() ||
-      nextRun > Date.now()
-    )
-      return
-    const todo = rows
-      .filter((r) => {
-        const original = base.cards.get(r.itemId)
-        return (
-          original?.canBuy &&
-          !original.ignoreShipping &&
-          !r.ignoreMain &&
-          !original.deliveryBlocked &&
-          !r.logistics &&
-          r.flexActive !== true &&
-          r.price === original.price &&
-          r.store === original.store
-        )
-      })
-      .slice(0, 10)
+    if (!limits) return note(trace, null, "page_unavailable")
+    if (limits.blocked()) return note(trace, null, "page_denied")
+    if (!base?.link || base.quantity !== 1) return note(trace, null, "page_unavailable")
+    if (document.hidden) return note(trace, null, "page_hidden")
+    if (!valid()) return note(trace, null, "page_cancel")
+    if (nextRun > Date.now()) return note(trace, null, "page_cooldown")
+    const todo = []
+    for (const row of rows) {
+      const original = base.cards.get(row.itemId)
+      if (
+        !original?.canBuy ||
+        original.ignoreShipping ||
+        row.ignoreMain ||
+        original.deliveryBlocked
+      ) {
+        note(trace, row.itemId, "page_skip")
+      } else if (row.logistics || row.flexActive === true) {
+        note(trace, row.itemId, "page_known")
+      } else if (row.price !== original.price) {
+        note(trace, row.itemId, "page_price")
+      } else if (row.store !== original.store) {
+        note(trace, row.itemId, "page_store")
+      } else if (todo.length >= 10) {
+        note(trace, row.itemId, "page_cap")
+      } else todo.push(row)
+    }
     if (!todo.length) return
     const stop = new AbortController()
     const cancel = () => stop.abort()
@@ -193,82 +330,157 @@
       if (document.hidden) cancel()
     }
     const start = location.href
-    const active = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(30000)])
-    const current = () =>
-      !active.aborted && !document.hidden && !limits.blocked() && location.href === start && valid()
-    let left = 12000000
+    const budget = AbortSignal.timeout(30000)
+    const active = AbortSignal.any([signal, stop.signal, budget])
+    let reason = "page_cancel"
+    const current = () => {
+      if (active.aborted || document.hidden) {
+        if (document.hidden || stop.signal.aborted) reason = "page_hidden"
+        else if (budget.aborted) reason = "page_limit"
+        return false
+      }
+      if (limits.blocked()) {
+        reason = "page_denied"
+        return false
+      }
+      return location.href === start && valid()
+    }
+    const interrupt = (index, code = reason) => {
+      note(trace, null, code)
+      note(trace, todo[index].itemId, code)
+      // Unvisited listings did not individually produce this response.
+      for (let i = index + 1; i < todo.length; i++) note(trace, todo[i].itemId, "page_skip")
+    }
+    // Count decompressed UTF-8 bytes, including chunks from skipped or timed-out pages.
+    const pageLimit = 4_000_000
+    let left = 24_000_000
+    async function readBody(response, requestSignal) {
+      const reader = response.body?.getReader()
+      if (!reader) return { reason: "page_response" }
+      const cancelRead = () => {
+        void reader.cancel().catch(() => {})
+      }
+      let complete = false
+      requestSignal.addEventListener("abort", cancelRead, { once: true })
+      try {
+        // Content-Length may describe compressed data or be absent. Always bound the stream.
+        const declared = Number(response.headers.get("content-length"))
+        if (!response.headers.get("content-encoding")) {
+          if (declared > pageLimit) return { reason: "page_size_single" }
+          if (declared > left) return { reason: "page_size_total" }
+        }
+        const decoder = new TextDecoder()
+        let bytes = 0
+        let html = ""
+        for (;;) {
+          requestSignal.throwIfAborted()
+          const { done, value } = await reader.read()
+          requestSignal.throwIfAborted()
+          if (done) {
+            complete = true
+            return { html: html + decoder.decode() }
+          }
+          bytes += value.byteLength
+          left -= value.byteLength
+          if (left < 0) return { reason: "page_size_total" }
+          if (bytes > pageLimit) return { reason: "page_size_single" }
+          html += decoder.decode(value, { stream: true })
+        }
+      } finally {
+        requestSignal.removeEventListener("abort", cancelRead)
+        if (!complete && !requestSignal.aborted) cancelRead()
+        reader.releaseLock()
+      }
+    }
     document.addEventListener?.("visibilitychange", inactive)
     globalThis.addEventListener?.("pagehide", cancel)
     busy(true)
     try {
       let next = Date.now() + 1350
-      for (const row of todo) {
-        if (!current() || left < 1) break
-        if (!needed(row)) continue
+      for (const [index, row] of todo.entries()) {
+        if (!current()) return interrupt(index)
+        if (left < 1) return interrupt(index, "page_size_total")
+        if (!needed(row)) {
+          note(trace, row.itemId, "page_known")
+          continue
+        }
         await wait(active, Math.max(0, next - Date.now()))
-        if (!current()) break
-        if (!needed(row)) continue
+        if (!current()) return interrupt(index)
+        if (!needed(row)) {
+          note(trace, row.itemId, "page_known")
+          continue
+        }
         const url = new URL(base.link)
-        if (url.origin !== origin || !/^MLB\d{1,18}$/.test(row.itemId)) break
+        if (url.origin !== origin || !/^MLB\d{1,18}$/.test(row.itemId))
+          return interrupt(index, "page_unavailable")
         url.searchParams.set("pdp_filters", "item_id:" + row.itemId)
         nextRun = Date.now() + 30000
         next = Date.now() + 1350
         const deadline = AbortSignal.timeout(5000)
+        const requestSignal = AbortSignal.any([active, deadline])
         let result
         let html
         try {
+          note(trace, row.itemId, "page_request")
           result = await fetch(url.href, {
             method: "GET",
             mode: "same-origin",
             cache: "no-store",
             redirect: "error",
-            signal: AbortSignal.any([active, deadline]),
+            signal: requestSignal,
           })
-          if (
-            limits.pauseOnDenial(result) ||
-            !current() ||
-            result.redirected ||
-            result.url !== url.href
-          )
-            break
-          if (result.status === 404 || result.status === 410) continue
-          if (
-            !result.ok ||
-            !result.headers.get("content-type")?.includes("text/html") ||
-            Number(result.headers.get("content-length")) > left
-          )
-            break
-          html = await result.text()
+          if (limits.pauseOnDenial(result)) return interrupt(index, "page_denied")
+          if (!current()) return interrupt(index)
+          if (result.redirected || result.url !== url.href) return interrupt(index, "page_redirect")
+          if (result.status === 404 || result.status === 410) {
+            note(trace, row.itemId, "page_missing")
+            continue
+          }
+          if (!result.ok || !result.headers.get("content-type")?.includes("text/html"))
+            return interrupt(index, "page_response")
+          const body = await readBody(result, requestSignal)
+          if (!current()) return interrupt(index)
+          if (body.reason === "page_size_single") {
+            note(trace, row.itemId, body.reason)
+            continue
+          }
+          if (body.reason) return interrupt(index, body.reason)
+          html = body.html
         } catch (error) {
-          if (current() && (deadline.aborted || error?.name === "TimeoutError")) continue
-          break
+          if (!current()) return interrupt(index)
+          if (deadline.aborted || error?.name === "TimeoutError") {
+            note(trace, row.itemId, "page_timeout")
+            continue
+          }
+          return interrupt(index, "page_network")
         }
-        left -= html.length
-        if (!current() || left < 0 || html.length > 4000000) break
+        if (!current()) return interrupt(index)
+        note(trace, row.itemId, "page_read")
         const template = document.createElement("template")
         template.innerHTML = html
         const doc = template.content
-        if (limits.challenge(doc)) break
-        let service
+        if (limits.challenge(doc)) return interrupt(index, "page_challenge")
+        let service, match
         try {
-          const box = matchBox(doc, row, base)
-          if (!box) {
+          match = matchBox(doc, row, base, trace)
+          if (!match) {
             checked(row, false)
             continue
           }
-          service = read(doc, box, row)
+          note(trace, row.itemId, "page_match")
+          service = read(doc, match.box, match.row)
         } catch {
+          note(trace, row.itemId, "page_parse")
           continue
         }
-        if (current()) checked(row, true)
-        if (
-          current() &&
-          (service?.logistics ||
-            service?.me2 ||
-            service?.flexActive != null ||
-            service?.unclearMode)
-        )
-          apply([{ ...row, ...service, individual: true }])
+        if (current()) checked(match.row, true)
+        if (!current()) return interrupt(index)
+        const hasSignal = service?.logistics || service?.me2 || service?.flexActive != null
+        if (service?.unclearMode) note(trace, row.itemId, "page_conflict")
+        if (hasSignal) note(trace, row.itemId, "page_signal")
+        if (hasSignal || service?.unclearMode)
+          apply([{ ...match.row, ...service, individual: true }])
+        else note(trace, row.itemId, "page_no_signal")
       }
     } finally {
       document.removeEventListener?.("visibilitychange", inactive)
