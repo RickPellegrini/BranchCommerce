@@ -1,6 +1,6 @@
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
-import { countFailure, failureCounts } from "@/lib/mercadolivre/catalog-flex"
+import { countFailure, failureCounts, itemAccessStatus } from "@/lib/mercadolivre/catalog-flex"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -248,27 +248,23 @@ function hasFlexSignal(shipping: z.infer<typeof shippingSchema>) {
   )
 }
 
-function baseService(shipping: Offer["shipping"]) {
-  if (shipping?.logistic_type && shipping.logistic_type !== "self_service")
-    return shipping.logistic_type
-  return shipping?.mode === "me1" || shipping?.mode === "custom" ? shipping.mode : null
-}
-
-// Flex is an independent attribute. Agreement between the listing and its
-// detail outranks a stale product summary, but a tie cannot confirm a service.
 function offerShipping(
   listed: Offer["shipping"],
   detail: Offer["shipping"],
   summary: Offer["shipping"],
   boosts: unknown[] | undefined,
 ) {
-  const resolved = resolveShipping([listed, detail, summary])
-  const services = [baseService(listed), baseService(detail)].filter(Boolean)
-  if (services.length < 2) services.push(baseService(summary))
-  if (new Set(services.filter(Boolean)).size > 1) {
-    return { logistics: null, flexActive: resolved.flexActive, logisticsConflict: true }
+  const resolved = resolveShipping([listed, detail], summary)
+  // A confirmed Flex option can coexist with a verified base service
+  // reported separately by price_to_win. Never use same_day_shipping here.
+  if (
+    boosts &&
+    !resolved.logisticsConflict &&
+    (!resolved.logistics || resolved.logistics === "self_service")
+  ) {
+    const service = boostLogistics(boosts)
+    if (service) return { ...resolved, logistics: service }
   }
-  if (boosts && !resolved.logistics) resolved.logistics = boostLogistics(boosts)
   return resolved
 }
 
@@ -326,6 +322,7 @@ export async function GET(request: Request) {
       invalidPagination = false,
       stop = false
     let validationStopped = false
+    let itemAccess: ReturnType<typeof itemAccessStatus>
     const bulkCoverage = {
       requested: false,
       received: 0,
@@ -351,7 +348,10 @@ export async function GET(request: Request) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
         checkAccess(code)
-        if (source === "bulk") countFailure(bulkCoverage, code)
+        if (source === "bulk") {
+          countFailure(bulkCoverage, code)
+          if (code === 403) itemAccess = "denied"
+        }
         if (source === "offers" || source === "first-page") {
           denied = code === 403
           invalidPagination = code === 400
@@ -446,6 +446,7 @@ export async function GET(request: Request) {
     if (info && candidates.length && !stop && !end.aborted) {
       bulkCoverage.requested = true
       const bulk = await read("/items/bulk?ids=" + encodeURIComponent(candidates.join(",")), "bulk")
+      if (Array.isArray(bulk)) itemAccess = itemAccessStatus(bulk, candidates)
       if (!Array.isArray(bulk) && bulk != null) bulkCoverage.failures++
       for (const raw of Array.isArray(bulk) ? bulk : []) {
         bulkCoverage.received++
@@ -765,6 +766,7 @@ export async function GET(request: Request) {
       productId: catalog,
       productName: info?.name ?? null,
       restricted: denied && !result,
+      ...(itemAccess ? { itemAccess } : {}),
       validationStopped,
       winnerId: winner?.item_id ?? null,
       winnerDetails: winner

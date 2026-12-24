@@ -9,3 +9,27 @@ export function countFailure(counts: ReturnType<typeof failureCounts>, status: u
     counts.failures++
   }
 }
+
+// A 403 on the product list does not imply a 403 on its individual listings.
+// Report only an aggregate. Never expose the body of a rejected entry, and
+// never interpret it as a negative signal for a shipping service.
+export function itemAccessStatus(
+  entries: unknown,
+  candidates: readonly string[],
+): "denied" | "partial" | undefined {
+  if (!Array.isArray(entries) || !entries.length || !candidates.length) return
+  const seen = new Set<string>()
+  let rejected = 0
+  for (const entry of entries) {
+    const codes = [entry?.code, entry?.status_code].filter((code) => code != null)
+    if (!codes.length || !codes.every((code) => code === 403)) continue
+    // Some envelopes omit the ID. These contribute to the aggregate only.
+    if (entry.id != null) {
+      if (!candidates.includes(entry.id) || seen.has(entry.id)) continue
+      seen.add(entry.id)
+    }
+    rejected++
+  }
+  if (!rejected) return
+  return rejected === candidates.length && rejected === entries.length ? "denied" : "partial"
+}

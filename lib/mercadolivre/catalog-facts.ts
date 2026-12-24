@@ -20,27 +20,44 @@ const shippingSchema = z
   .catch(null)
 export { shippingSchema }
 type Shipping = z.infer<typeof shippingSchema>
-function flexEnabled(shipping: Shipping) {
-  return shipping?.logistic_type === "self_service" || shipping?.tags?.includes("self_service_in")
-}
+const baseMode = (s: Shipping) => (s?.mode === "me1" || s?.mode === "custom" ? s.mode : null)
+const baseType = (s: Shipping) =>
+  s?.logistic_type && s.logistic_type !== "self_service" ? s.logistic_type : null
 
-export function resolveShipping(shipping: Shipping[]) {
-  // Flex can coexist with the base delivery service on the very same listing.
-  const main =
-    shipping.find((s) => s?.logistic_type && s.logistic_type !== "self_service")?.logistic_type ??
-    shipping.find((s) => s?.mode === "me1" || s?.mode === "custom")?.mode
-  const enabled = shipping.some(flexEnabled)
-  const disabled = shipping.some(
-    (s) =>
-      s?.tags?.includes("self_service_out") ||
-      (!flexEnabled(s) && s?.tags?.includes("self_service_available")),
+// Keep the base dispatch channel separate from Flex. An API contradiction
+// must survive serialization so a weaker source cannot silently fill it in.
+// https://developers.mercadolivre.com.br/pt-br/publicacao-de-produtos
+export function resolveShipping(shipping: Shipping[], summary?: Shipping) {
+  const all = [...shipping, summary]
+  // Two direct base declarations outrank a possibly stale product summary.
+  const direct = shipping.filter((s) => baseType(s) || baseMode(s))
+  const base = direct.length >= 2 ? shipping : all
+  const services = new Set(
+    base.flatMap((s) => [baseMode(s), baseType(s)]).filter((value) => value !== null),
   )
-  const flexActive = enabled === disabled ? null : enabled
+  const main = services.values().next().value
+  const me2 = base.some((s) => s?.mode === "me2")
+  const exclusive = services.has("me1") || services.has("custom")
+  const logisticsConflict = services.size > 1 || (me2 && exclusive)
 
+  const enabled = all.some(
+    (s) => s?.logistic_type === "self_service" || s?.tags?.includes("self_service_in"),
+  )
+  const disabled = all.some(
+    (s) => s?.tags?.includes("self_service_out") || s?.tags?.includes("self_service_available"),
+  )
+  const flexConflict = (enabled && (disabled || exclusive)) || (disabled && services.has("turbo"))
+  const flexActive = flexConflict || (!enabled && !disabled) ? null : enabled
+  const logistics =
+    logisticsConflict || (main === "turbo" && flexConflict)
+      ? null
+      : (main ?? (flexActive ? "self_service" : null))
   return {
-    logistics: main ?? (flexActive ? "self_service" : null),
+    logistics,
     flexActive,
-    ...(!main && !flexActive && shipping.some((s) => s?.mode === "me2") ? { me2: true } : {}),
+    ...(logisticsConflict ? { logisticsConflict: true } : {}),
+    ...(flexConflict ? { flexConflict: true } : {}),
+    ...(!logisticsConflict && !logistics && me2 ? { me2: true } : {}),
   }
 }
 export function ownUnits(item: {

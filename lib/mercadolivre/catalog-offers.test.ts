@@ -707,6 +707,46 @@ it("never replaces an explicit mode or derives Flex from same day shipping", asy
     { logistics: "me1", flexActive: null },
   ])
 })
+it("retains the verified dispatch service alongside Flex on the same listing", async () => {
+  const offers = await competitionShipping(competing, [
+    { ...row, shipping: { logistic_type: "self_service" } },
+    { ...rival, shipping: { mode: "me2", tags: ["self_service_in"] } },
+    { ...rival, item_id: "MLB333" },
+  ])
+  expect(offers).toMatchObject([
+    { itemId: row.item_id, logistics: "cross_docking", flexActive: true },
+    { itemId: rival.item_id, logistics: "fulfillment", flexActive: true },
+    { itemId: "MLB333", logistics: null, flexActive: null },
+  ])
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(5)
+})
+it("distinguishes contradictory Flex information from a missing signal", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockResolvedValueOnce(
+      page([
+        { ...row, shipping: { logistic_type: "xd_drop_off", tags: ["self_service_in"] } },
+        { ...rival, shipping: { mode: "me1", tags: ["self_service_in"] } },
+        { ...rival, item_id: "MLB333" },
+        { ...rival, item_id: "MLB444", shipping: { mode: "me2", logistic_type: "custom" } },
+        {
+          ...rival,
+          item_id: "MLB555",
+          shipping: { logistic_type: "turbo", tags: ["self_service_out"] },
+        },
+      ]),
+    )
+    .mockResolvedValueOnce([itemEntry(row.item_id, { shipping: { tags: ["self_service_out"] } })])
+  const { data } = await (await query()).json()
+  expect(data.offers).toMatchObject([
+    { logistics: "xd_drop_off", flexActive: null, flexConflict: true },
+    { logistics: "me1", flexActive: null, flexConflict: true },
+    { logistics: null, flexActive: null },
+    { logistics: null, logisticsConflict: true },
+    { logistics: null, flexActive: null, flexConflict: true },
+  ])
+  expect(data.offers[2]).not.toHaveProperty("flexConflict")
+})
 it.each([
   { boosts: [{ ...fullBoost, status: "opportunity" }] },
   { boosts: [{ ...collectBoost, status: "not_apply" }] },
@@ -1093,6 +1133,64 @@ function restrictedCatalog(bulk: unknown = []) {
     .mockRejectedValueOnce({ status: 403 })
     .mockResolvedValueOnce(bulk)
 }
+
+it.each([12, 20])("distinguishes a restricted list and %i denied item lookups", async (size) => {
+  const ids = Array.from({ length: size }, (_, i) => "MLB" + (111 + i))
+  restrictedCatalog(
+    ids.map((id, index) =>
+      index % 2 ? { id, status_code: 403 } : { code: 403, body: { error: "private-error" } },
+    ),
+  )
+  const { data } = await (await query("product_id=MLB100&candidate_ids=" + ids.join(","))).json()
+  expect(data).toMatchObject({
+    restricted: true,
+    itemAccess: "denied",
+    offers: [],
+    canCheckPurchaseLimits: true,
+  })
+  expect(JSON.stringify(data)).not.toContain("private-error")
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
+})
+it("reports a denied batch separately from a successful product listing", async () => {
+  ml.fetchMlApi
+    .mockResolvedValueOnce(meta)
+    .mockResolvedValueOnce(page([row]))
+    .mockRejectedValueOnce({ status: 403 })
+    .mockResolvedValueOnce([])
+  const { data } = await (await query()).json()
+  expect(data).toMatchObject({
+    restricted: false,
+    itemAccess: "denied",
+    offers: [{ logistics: "fulfillment" }],
+  })
+})
+it.each([
+  [{ code: 403 }, itemEntry("MLB222")],
+  [
+    { code: 403, id: "MLB111" },
+    { code: 403, id: "MLB111" },
+  ],
+  [
+    { code: 403, id: "MLB111" },
+    { code: 403, id: "MLB555" },
+  ],
+  [{ code: 403 }, { status_code: 403, code: 200 }],
+  [{ code: 403 }],
+])(
+  "does not claim a full denial for incomplete, mixed or ambiguous responses (%#)",
+  async (...responses) => {
+    restrictedCatalog(responses)
+    const { data } = await (await query("product_id=MLB100&candidate_ids=MLB111,MLB222")).json()
+    expect(data.itemAccess).toBe("partial")
+  },
+)
+it("does not conflate a list denial, a timeout or missing shipping with an item denial", async () => {
+  restrictedCatalog([{ code: 504 }, itemEntry("MLB222", { shipping: null })])
+  const { data } = await (await query("product_id=MLB100&candidate_ids=MLB111,MLB222")).json()
+  expect(data.restricted).toBe(true)
+  expect(data).not.toHaveProperty("itemAccess")
+  expect(data.offers).toMatchObject([{ itemId: "MLB222", logistics: null, flexActive: null }])
+})
 
 it("keeps legacy clients and stock permission working with a restricted catalog", async () => {
   restrictedCatalog([{ status_code: 403, id: "MLB111" }])

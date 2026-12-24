@@ -586,6 +586,165 @@ describe("Logística complementar no pacote do site", () => {
     await app.widgets.seeOffers.onclick?.()
     return app
   }
+  const identified = (i: number) =>
+    publicCard("MLB" + i, "https://lista.mercadolivre.com.br/_CustId_42", "290")
+  const publicItem = {
+    item_id: "MLB1",
+    seller_id: 42,
+    catalog_product_id: catalog.productId,
+    price: 290,
+    currency_id: "BRL",
+    shipping: { mode: "me2", logistic_type: "cross_docking", tags: ["self_service_in"] },
+  }
+  const stateBlock = (value: unknown) =>
+    '<script type="application/json" id="__PRELOADED_STATE__">' +
+    JSON.stringify(value) +
+    "</script>"
+  it("usa o modelo de oferta do catálogo com 403 sem consultar CEP ou misturar produtos de preço igual", async () => {
+    const { widgets, readPage } = await show(
+      identified(1) +
+        identified(2) +
+        identified(3) +
+        stateBlock({
+          initialState: {
+            product_id: catalog.productId,
+            components: {
+              sellers_table: {
+                rows: [
+                  publicItem,
+                  { ...publicItem, item_id: "MLB2", shipping: { logistic_type: "xd_drop_off" } },
+                  { ...publicItem, item_id: "MLB3", price: 289 },
+                ],
+              },
+            },
+          },
+        }),
+      { itemAccess: "denied" },
+    )
+    expect(cellModes(widgets)).toEqual([["Coleta", "Flex"], ["Agência"], []])
+    expect(widgets.modeCoverage.textContent).toBe("2 de 3")
+    expect(widgets.offerRows.children[2].children[4].title).toContain("recusou")
+    expect(widgets.offerRows.children[2].children[4].textContent).toBe("Não informada")
+    expect(readPage).toHaveBeenCalledTimes(1)
+    widgets.byMode.value = "self_service"
+    widgets.byMode.onchange?.()
+    expect(cellModes(widgets)).toEqual([["Coleta", "Flex"]])
+    expect(widgets.modeCoverage.textContent).toBe("1 de 1")
+  })
+  it.each([
+    stateBlock({ offers: [publicItem] }),
+    stateBlock({ initialState: { components: [{ type: "offers", items: [publicItem] }] } }),
+    "<script>window.__PRELOADED_STATE__ = " +
+      JSON.stringify({ product: { id: catalog.productId, offers: [publicItem] } }) +
+      ";</script>",
+    '<script type="application/json" id="__NEXT_DATA__">' +
+      JSON.stringify({ props: { pageProps: { offers: [publicItem] } } }) +
+      "</script>",
+    '<script type="application/json" id="offers">' +
+      JSON.stringify([{ ...publicItem, user_product_id: "MLBU555", shipping_cost: 25.55 }]) +
+      "</script>",
+    stateBlock({
+      offers: [
+        {
+          itemId: "MLB1",
+          catalogProductId: catalog.productId,
+          sellerId: 42,
+          price: { amount: 290, currencyId: "BRL" },
+          shipping: { logisticType: "cross_docking", tags: ["self_service_in"] },
+        },
+      ],
+    }),
+  ])("reconhece uma oferta vinculada ao catálogo no modelo público %#", async (markup) => {
+    const { widgets } = await show(identified(1) + identified(2) + markup)
+    expect(cellModes(widgets)).toEqual([["Coleta", "Flex"], []])
+  })
+  it.each([
+    { recommendations: [publicItem] },
+    { user: { offers: [publicItem] } },
+    { session: { offers: [publicItem] } },
+    { components: [{ type: "recommendations", id: "offers", rows: [publicItem] }] },
+    { product_id: "MLB999", initialState: { offers: [publicItem] } },
+    { siteId: "MLA", offers: [publicItem] },
+    { catalogListing: false, offers: [publicItem] },
+    { sellers: [{ seller_id: "77", offers: [publicItem] }] },
+    { offers: [{ ...publicItem, catalog_product_id: "MLB22" }] },
+    { offers: [{ ...publicItem, price: 290.01 }] },
+    { offers: [{ ...publicItem, variationId: "44" }] },
+    { offers: [{ ...publicItem, currencyId: "USD" }] },
+    { offers: [{ ...publicItem, seller_id: 88 }] },
+    { offers: [{ ...publicItem, status: "paused" }] },
+    { offers: [{ ...publicItem, itemId: "MLB2" }] },
+    { offers: [{ ...publicItem, shipping_logistic_type: "fulfillment" }] },
+    { offers: [{ ...publicItem, shipping: { tags: ["self_service_available"] } }] },
+    { offers: [{ ...publicItem, shipping: { tags: ["self_service_in", "self_service_out"] } }] },
+    { offers: Array(121).fill(publicItem) },
+  ])("ignora dados sem identidade válida e estados alheios à oferta %#", async (data) => {
+    const { widgets } = await show(identified(1) + stateBlock(data))
+    expect(cellModes(widgets)).toEqual([[]])
+  })
+  it("rejeita código extra em atribuições, JSON malformado e fontes externas", async () => {
+    const text = JSON.stringify({ offers: [publicItem] })
+    const { widgets } = await show(
+      identified(1) +
+        "<script>window.__PRELOADED_STATE__ = " +
+        text +
+        "; doSomething()</script>" +
+        '<script id="__PRELOADED_STATE__" type="application/json">invalid</script>' +
+        '<script id="__PRELOADED_STATE__" type="application/json" src="/external">' +
+        text +
+        "</script>",
+    )
+    expect(cellModes(widgets)).toEqual([[]])
+  })
+  it("aplica conflito oficial de Flex também ao filtro de Turbo", async () => {
+    const { widgets } = await show(
+      identified(1).replace(
+        'class="ui-pdp-shipping">',
+        'class="ui-pdp-shipping"><span>Envios Turbo</span>',
+      ) + identified(2).replace('class="ui-pdp-shipping">', 'class="ui-pdp-shipping"><b>Flex</b>'),
+      {
+        offers: [
+          { itemId: "MLB1", sellerId: "42", price: 290, flexConflict: true },
+          {
+            itemId: "MLB2",
+            sellerId: "42",
+            price: 290,
+            flexConflict: true,
+            logistics: "fulfillment",
+          },
+        ],
+      },
+    )
+    expect(cellModes(widgets)).toEqual([[], ["FULL"]])
+    expect(widgets.byMode.children.map((o) => o.value)).not.toContain("self_service")
+  })
+  it.each([
+    ["Sem <span>Full</span>", []],
+    ["Sem <span>Envios Coleta</span>", []],
+    ["Não fazemos <span>Postagem em agência</span>", []],
+    ["Não disponível: <span>Flex</span>", []],
+    ['Sem <span data-logistic-type="self_service">Flex</span>', []],
+    ['Sem <div data-testid="shipping-method"><span>Flex</span></div>', []],
+    ["Ative o <strong>Full</strong>", []],
+    ['<span style="visibility: hidden">FULL</span>', []],
+    ['<div data-item-id="MLB2"><span>Flex</span></div>', []],
+    ["<span>Envios Flex do Mercado Livre</span><a>Saiba mais</a>", ["Flex"]],
+    ["<span>Envio Turbo do Mercado Livre</span>", ["Turbo"]],
+    ["<span>Coleta do Mercado Livre</span>", ["Coleta"]],
+    [
+      '<span data-shipping-tags="self_service_in" data-logistics-type="xd_drop_off"></span>',
+      ["Agência", "Flex"],
+    ],
+    ['<span data-shipping-tags="self_service_out" data-logistic-type="self_service"></span>', []],
+    ["<span>Envios Flex</span> ou retire na loja", ["Flex"]],
+    ['<span aria-label="Envios Full"></span> sem frete', ["FULL"]],
+    ["<span>Retire na agência</span>", []],
+  ] as const)("confere o escopo da modalidade em %s", async (snippet, labels) => {
+    const { widgets } = await show(
+      identified(1).replace('class="ui-pdp-shipping">', 'class="ui-pdp-shipping">' + snippet),
+    )
+    expect(cellModes(widgets)).toEqual([labels])
+  })
   const withDeadline = (delivery: string, i: number) =>
     publicCard("MLB" + (i + 1), "/loja/a", String(290 + i)).replace(
       "Chegará grátis amanhã",
@@ -1991,6 +2150,49 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       )
       expect(await finish()).toHaveLength(2)
       expect(modes(widgets)).toEqual([[], []])
+    })
+    it("usa os dados da aba aberta sem o piloto e sem chamada individual", async () => {
+      const { widgets, finish } = await openPages(detail, link, false, recordFor("MLB2"), [
+        { itemId: "MLB2", sellerId: "42", price: 290 },
+      ])
+      expect(await finish()).toHaveLength(0)
+      expect(modes(widgets)).toEqual([["Agência"], []])
+      expect(widgets.offerRows.children[0].children[4].children[0].title).toContain(
+        "Dados da página aberta",
+      )
+    })
+    it("preserva o total antes das parcelas quando a página especifica pagamento com cartão", async () => {
+      const { widgets, finish } = await openPages((id) =>
+        detail(
+          id,
+          regular(259) +
+            subtitle(
+              id === "MLB2"
+                ? amount(290) + " em 8x " + amount(36) + " sem juros com cartão"
+                : amount(580) + " em 2x " + amount(290) + " com cartão",
+            ),
+        ),
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([["Flex"], []])
+    })
+    it("retoma as leituras de logística ao voltar à aba sem repetir nenhuma página", async () => {
+      const { widgets, finish, document: doc, readPage } = await openPages()
+      const events = new EventTarget()
+      Object.assign(doc, {
+        addEventListener: events.addEventListener.bind(events),
+        removeEventListener: events.removeEventListener.bind(events),
+      })
+      await vi.advanceTimersByTimeAsync(1500)
+      doc.hidden = true
+      events.dispatchEvent(new Event("visibilitychange"))
+      const before = readPage.mock.calls.length
+      await vi.advanceTimersByTimeAsync(3600)
+      expect(readPage.mock.calls).toHaveLength(before)
+      doc.hidden = false
+      events.dispatchEvent(new Event("visibilitychange"))
+      expect(new Set(await finish()).size).toBe(2)
+      expect(modes(widgets)).toEqual([["Flex"], ["Coleta"]])
     })
     it("confere o total antes de 8x e ignora a parcela quando é ela que coincide", async () => {
       const { widgets, finish } = await openPages((id) =>

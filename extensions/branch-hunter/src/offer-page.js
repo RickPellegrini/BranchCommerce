@@ -121,7 +121,13 @@
       } else if (prices.length === 2 && read(prices[1]) !== null) {
         const plan = tail.match(/^[1-9]\d?\s*x\s+(.+)$/)
         const part = normalized(prices[1])
-        if (plan && [part, part + " sem juros", part + " com juros"].includes(plan[1]))
+        if (
+          plan &&
+          plan[1].startsWith(part) &&
+          /^(?: (?:sem|com) juros)?(?: com cartão(?: de crédito)?)?$/.test(
+            plan[1].slice(part.length),
+          )
+        )
           source = "page_plan"
       }
       if (!source) continue
@@ -296,7 +302,6 @@
     if (!limits) return note(trace, null, "page_unavailable")
     if (limits.blocked()) return note(trace, null, "page_denied")
     if (!base?.link || base.quantity !== 1) return note(trace, null, "page_unavailable")
-    if (document.hidden) return note(trace, null, "page_hidden")
     if (!valid()) return note(trace, null, "page_cancel")
     if (nextRun > Date.now()) return note(trace, null, "page_cooldown")
     const todo = []
@@ -332,14 +337,30 @@
     if (!todo.length) return
     const stop = new AbortController()
     const cancel = () => stop.abort()
-    const inactive = () => {
-      if (document.hidden) cancel()
-    }
     const start = location.href
+    const end = Date.now() + 30000
     const budget = AbortSignal.timeout(30000)
     const active = AbortSignal.any([signal, stop.signal, budget])
     let reason = "page_cancel"
+    function waitVisible() {
+      if (!document.addEventListener || active.aborted || !document.hidden) return
+      return new Promise((resolve) => {
+        function resume() {
+          if (document.hidden && !active.aborted) return
+          document.removeEventListener("visibilitychange", resume)
+          active.removeEventListener("abort", resume)
+          resolve()
+        }
+        document.addEventListener("visibilitychange", resume)
+        active.addEventListener("abort", resume, { once: true })
+        resume()
+      })
+    }
     const current = () => {
+      if (Date.now() >= end) {
+        reason = "page_limit"
+        return false
+      }
       if (active.aborted || document.hidden) {
         if (document.hidden || stop.signal.aborted) reason = "page_hidden"
         else if (budget.aborted) reason = "page_limit"
@@ -398,12 +419,12 @@
         reader.releaseLock()
       }
     }
-    document.addEventListener?.("visibilitychange", inactive)
     globalThis.addEventListener?.("pagehide", cancel)
     busy(true)
     try {
       let next = Date.now() + 1350
       for (const [index, row] of todo.entries()) {
+        if (document.hidden) await waitVisible()
         if (!current()) return interrupt(index)
         if (left < 1) return interrupt(index, "page_size_total")
         if (!needed(row)) {
@@ -411,6 +432,7 @@
           continue
         }
         await wait(active, Math.max(0, next - Date.now()))
+        if (document.hidden) await waitVisible()
         if (!current()) return interrupt(index)
         if (!needed(row)) {
           note(trace, row.itemId, "page_known")
@@ -436,7 +458,7 @@
             signal: requestSignal,
           })
           if (limits.pauseOnDenial(result)) return interrupt(index, "page_denied")
-          if (!current()) return interrupt(index)
+          if (!document.hidden && !current()) return interrupt(index)
           if (result.redirected || result.url !== url.href) return interrupt(index, "page_redirect")
           if (result.status === 404 || result.status === 410) {
             note(trace, row.itemId, "page_missing")
@@ -445,6 +467,7 @@
           if (!result.ok || !result.headers.get("content-type")?.includes("text/html"))
             return interrupt(index, "page_response")
           const body = await readBody(result, requestSignal)
+          if (document.hidden) await waitVisible()
           if (!current()) return interrupt(index)
           if (body.reason === "page_size_single") {
             note(trace, row.itemId, body.reason)
@@ -453,6 +476,7 @@
           if (body.reason) return interrupt(index, body.reason)
           html = body.html
         } catch (error) {
+          if (document.hidden) await waitVisible()
           if (!current()) return interrupt(index)
           if (deadline.aborted || error?.name === "TimeoutError") {
             note(trace, row.itemId, "page_timeout")
@@ -489,7 +513,6 @@
         else note(trace, row.itemId, "page_no_signal")
       }
     } finally {
-      document.removeEventListener?.("visibilitychange", inactive)
       globalThis.removeEventListener?.("pagehide", cancel)
       busy(false)
     }

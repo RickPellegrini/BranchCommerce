@@ -45,6 +45,19 @@
     "pictures",
     "attributes",
     "domain_id",
+    "user_product_id",
+    "family_id",
+    "family_name",
+    "inventory_id",
+    "shipping_cost",
+    "date_created",
+    "last_updated",
+    "sub_status",
+    "health",
+    "secure_thumbnail",
+    "thumbnail_id",
+    "catalog_listing_eligible",
+    "initial_quantity",
   ])
   const envelope = new Set(["id", "catalog_product_id", "site_id", "offers", "items", "title"])
   const pageFields = new Set(["paging", "results"])
@@ -210,6 +223,8 @@
     let scripts = 0,
       size = 0,
       count = 0
+    const blocks = []
+    let ignored = false
     for (const script of doc.querySelectorAll('script[type^="application/json" i]')) {
       const name = script.getAttribute("id")
       if (
@@ -221,8 +236,10 @@
         script.closest?.(
           '[hidden], [aria-hidden=true], [class*="recommend" i], [data-testid*="recommend" i]',
         )
-      )
+      ) {
+        ignored = true
         continue
+      }
       if (++scripts > 12) return limited()
       const text = script.textContent
       if (!text || text.length > 250000) {
@@ -245,6 +262,11 @@
         continue
       }
       if (paginated) report?.(null, "json_paged")
+      blocks.push({ rows, paginated })
+    }
+    const projected = globalThis.BranchShippingComponents?.collect(doc, product, report)
+    if (projected?.length) blocks.push({ rows: projected, paginated: true })
+    for (const { rows, paginated } of blocks) {
       for (const row of rows) {
         if (++count > 100) return limited()
         if (!only(row, fields)) {
@@ -312,7 +334,8 @@
           )
       }
     }
-    if (!scripts) report?.(null, "json_absent")
+    if (!scripts && !projected?.length) report?.(null, "json_absent")
+    if (ignored && globalThis.BranchShippingComponents) report?.(null, "json_other")
     return (itemId, price, sellerId) => {
       const row = records.get(itemId)
       if (!row) report?.(itemId, "json_missing")
