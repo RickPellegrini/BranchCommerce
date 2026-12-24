@@ -28,6 +28,33 @@ beforeEach(() => {
 })
 
 describe("Calculadora independente da análise de concorrentes", () => {
+  it.each([true, false, undefined, "false", null])(
+    "só reconhece o valor booleano de catalog_listing da oferta selecionada (%s)",
+    async (value) => {
+      ml.fetchMlApi
+        .mockResolvedValueOnce({
+          ...offer,
+          catalog_listing: value,
+          catalog_product_id: "MLB888",
+        })
+        .mockResolvedValueOnce(null)
+      const { data } = await (await lookup(request({ item_id: offer.id, title }))).json()
+      expect(data.productId).toBe("MLB888")
+      expect(data.catalogListing).toBe(typeof value === "boolean" ? value : undefined)
+    },
+  )
+  it("não herda o tipo do vencedor usado para cotar o frete", async () => {
+    ml.fetchMlApi
+      .mockResolvedValueOnce({
+        id: "MLB888",
+        category_id: offer.category_id,
+        buy_box_winner: { item_id: offer.id },
+      })
+      .mockResolvedValueOnce({ ...offer, catalog_listing: true })
+    const { data } = await (await lookup(request({ product_id: "MLB888", title }))).json()
+    expect(data.quoteItemId).toBe(offer.id)
+    expect(data).not.toHaveProperty("catalogListing")
+  })
   it("lê somente a oferta selecionada, sem depender de vendedor, posição ou vendas", async () => {
     ml.fetchMlApi.mockResolvedValueOnce(offer)
     const response = await lookup(request({ item_id: offer.id, title }))

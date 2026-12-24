@@ -1,5 +1,15 @@
 ;(() => {
   const hostId = "branch-hunter-v2"
+  const page = globalThis.BranchHunterPageUtils
+  const listing = ".ui-pdp-s-table, .ui-pdp-s-table__row, .ui-search-layout__item, .poly-card"
+  let currentHref, currentType
+  function productType() {
+    if (currentHref !== location.href) {
+      currentHref = location.href
+      currentType = page.productType(new URL(currentHref))
+    }
+    return currentType
+  }
   const money = (n) =>
     Number.isFinite(n) ? n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "—"
   const pct = (n) =>
@@ -14,15 +24,25 @@
   let activeUrl = "",
     dispose = () => {},
     checkOffer = () => {}
-  function mount() {
-    const existing = document.getElementById(hostId)
-    if (activeUrl === location.href && existing) return checkOffer()
+  function unmount() {
+    if (!activeUrl) return
+    activeUrl = ""
     dispose()
-    existing?.remove()
-    const anchor =
-      document.querySelector(".ui-pdp-price") ||
-      document.querySelector("h1.ui-pdp-title, [data-testid='product-title']")
-    if (!anchor || !/MLB(?:U|-)?\d+/i.test(location.pathname)) return
+    document.getElementById(hostId)?.remove()
+    dispose = () => {}
+  }
+  function mount() {
+    const type = productType()
+    if (!type) return unmount()
+    const title = document.querySelector("h1.ui-pdp-title, [data-testid='product-title']")
+    if (!title || title.closest?.(listing)) return unmount()
+    const price = document.querySelector(".ui-pdp-price")
+    if (price?.closest?.(listing)) return unmount()
+    const anchor = price || title
+    const existing = document.getElementById(hostId)
+    if (activeUrl === location.href && existing && !existing.closest?.(listing)) return checkOffer()
+    if (activeUrl) unmount()
+    else existing?.remove()
     const url = (activeUrl = location.href)
     const host = document.createElement("section")
     host.id = hostId
@@ -74,9 +94,11 @@
         display:flex;align-items:center;gap:6px;min-width:0
       }
       header,.line,.plan-title,.fees {justify-content:space-between}
-      header {font-size:16px;font-weight:700;letter-spacing:-.4px;gap:8px}
+      header {font-size:16px;font-weight:700;letter-spacing:-.4px;gap:8px;flex-wrap:wrap}
       header>.ico {color:var(--primary);background:#e1f6e9;width:28px;height:28px;padding:5px;border-radius:8px}
       .ico {width:15px;height:15px;flex:none}
+      ${page.typeBadgeCss}
+      #pageKind {display:flex;letter-spacing:normal}
       .brand {margin-left:auto;gap:4px;font-size:11px;letter-spacing:-.2px;color:#3e574d;font-weight:600;white-space:nowrap}
       .brand b {display:grid;place-items:center;background:#b3ee89;color:#163923;width:17px;height:17px;border-radius:5px;font-size:13px;letter-spacing:-.5px}
       .brand small {font-size:10px;font-weight:500;color:var(--muted)}
@@ -153,6 +175,15 @@
       .loss .stat b {color:var(--result)}
       .summary .hint-text,.stats .hint-text {top:auto;bottom:100%}
       .stat:last-child .hint-text {right:0;left:auto}
+      @container (max-width:410px) {
+        header {font-size:15px;gap:6px}
+        header>.ico {width:24px;height:24px;padding:4px}
+        .brand-name {display:none}
+      }
+      @container (max-width:330px) {
+        header {font-size:14px;gap:5px}
+        #pageKind .bh-kind {padding:3px 6px;font-size:10px;gap:3px}
+      }
       @container (max-width:310px) {
         article{padding:12px;gap:10px}
         .plans button{padding:7px}
@@ -161,14 +192,19 @@
         .brand small{font-size:9px}
         .mode-card{font-size:11.5px}
       }
+      @container (max-width:290px) {
+        .brand b{display:none}
+      }
       @container (max-width:275px) {
-        .brand small{display:none}
         .fees small{width:100%}
         .line{flex-wrap:wrap;gap:1px 5px;padding:4px 0}
         .line>.amount,.line>b{margin-left:auto}
         .mode-card{font-size:11px}
         .mode-card:has(:checked):before{display:none}
         .pair {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+      }
+      @container (max-width:265px) {
+        header>.ico{display:none}
       }
       @container (max-width:230px) {
         .brand{display:none}
@@ -178,7 +214,7 @@
       }
     </style>
     <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
-      <header>${icon("calculator")}Calculadora<span class="brand"><b aria-hidden="true">b.</b>Branch Hunter <small>${chrome.runtime.getManifest().version}</small></span></header>
+      <header>${icon("calculator")}Calculadora<span id="pageKind">${page.typeBadge(type)}</span><span class="brand" aria-label="Branch Hunter ${chrome.runtime.getManifest().version}"><b aria-hidden="true">b.</b><span class="brand-name">Branch Hunter</span><small>${chrome.runtime.getManifest().version}</small></span></header>
       <div class="pair">
         ${field("price", "Preço de venda")}
         ${field("cost", "Custo do produto")}
@@ -292,7 +328,6 @@
         $("price").value = n.toFixed(2).replace(".", ",")
       }
     }
-    const page = globalThis.BranchHunterPageUtils
     const engine = globalThis.BranchShippingReference
     let reading = {},
       lastPagePrice = null
@@ -578,6 +613,7 @@
         $("free").checked = true
       }
       catalog.reset(offer)
+      $("pageKind").innerHTML = page.typeBadge(type)
       reading = offer
       offerKey = JSON.stringify(offer)
       const pagePrice = (lastPagePrice = page.extractPriceFromPage())
@@ -597,6 +633,13 @@
         if (!data?.ok || !data.organizationId)
           throw new Error(data?.error || "Dados do anúncio indisponíveis.")
         item = data
+        if (
+          offer.item_id &&
+          item.itemId === offer.item_id &&
+          typeof item.catalogListing === "boolean"
+        ) {
+          $("pageKind").innerHTML = page.typeBadge(item.catalogListing ? "catalog" : "traditional")
+        }
         shadow.querySelector(".brand").title = item.company || "Branch Hunter"
         if (!Number.isFinite(value("price"))) setPrice(item.price)
         if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
@@ -629,19 +672,24 @@
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || message?.type !== "BRANCH_OPEN_CALCULATOR") return false
     mount()
-    const host = document.getElementById(hostId)
+    const host = activeUrl ? document.getElementById(hostId) : null
     host?.scrollIntoView({ block: "center", behavior: "smooth" })
     respond({ ok: !!host })
     return false
   })
   let queued = false
-  new MutationObserver(() => {
-    if (!queued && (activeUrl || /MLB(?:U|-)?\d+/i.test(location.pathname))) {
-      queued = true
-      setTimeout(() => {
-        queued = false
-        mount()
-      }, 600)
-    }
-  }).observe(document.body, { childList: true, subtree: true })
+  function schedule() {
+    // In-page navigation can reuse the previous product's DOM for a moment.
+    // Close its dialog immediately, then wait for the new page to settle.
+    if (activeUrl && activeUrl !== location.href) unmount()
+    if (queued || !productType()) return
+    queued = true
+    setTimeout(() => {
+      queued = false
+      mount()
+    }, 600)
+  }
+  globalThis.navigation?.addEventListener("currententrychange", schedule)
+  globalThis.addEventListener?.("popstate", schedule)
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true })
 })()

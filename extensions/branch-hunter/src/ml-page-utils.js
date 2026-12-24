@@ -1,4 +1,73 @@
 ;(() => {
+  // Classify only a complete product permalink. A product ID can also occur
+  // in the seller comparison, reviews, search links and tracking parameters.
+  function productType(url) {
+    if (
+      url.protocol !== "https:" ||
+      url.port ||
+      url.username ||
+      url.password ||
+      !/^(?:(?:www|produto|m)\.)?mercadolivre\.com\.br$/.test(url.hostname)
+    )
+      return null
+    const path = url.pathname
+    if (/%(?:2f|5c)/i.test(path)) return null
+    if (/^\/(?:[\w.%-]+\/)?p\/MLB[1-9]\d{0,17}\/?$/i.test(path)) return "catalog"
+    if (/^\/(?:[\w.%-]+\/)?up\/MLBU[1-9]\d{0,17}\/?$/i.test(path)) return "traditional"
+    if (/^\/MLB-?[1-9]\d{0,17}(?:-[\w.%-]+)?\/?$/i.test(path)) return "traditional"
+    return null
+  }
+
+  // Never follow a sponsored link or inspect its opaque tracking token.
+  // For a paid result require a consistent offer ID and variation reference.
+  // "type=product" also appears on /up/ and isn't a catalog signal.
+  function searchType(url) {
+    const kind = productType(url)
+    if (kind) return kind
+    if (
+      url.protocol !== "https:" ||
+      url.port ||
+      url.username ||
+      url.password ||
+      !/^click\d*\.mercadolivre\.com\.br$/.test(url.hostname) ||
+      !/^\/mclics\/clicks\/external\/MLB\/count\/?$/.test(url.pathname)
+    )
+      return null
+    const query = url.searchParams
+    const hash = new URLSearchParams(url.hash.slice(1))
+    const single = (params, key) => (params.getAll(key).length === 1 ? params.get(key) : null)
+    const item = single(query, "pdp_filters")?.match(/^item_id:(MLB[1-9]\d{0,17})$/)?.[1]
+    const ref = single(hash, "searchVariation")
+    if (!item || !ref || single(hash, "type") !== "pad") return null
+    if (query.has("searchVariation") && single(query, "searchVariation") !== ref) return null
+    // A numeric variation on an individual listing is repeated in both
+    // parts of the URL. An unqualified number alone is ambiguous.
+    if (/^[1-9]\d{0,17}$/.test(ref))
+      return !hash.has("wid") && query.has("searchVariation") ? "traditional" : null
+    if (single(hash, "wid") !== item || ref === item) return null
+    if (/^MLBU[1-9]\d{0,17}$/.test(ref)) return "traditional"
+    return /^MLB[1-9]\d{0,17}$/.test(ref) ? "catalog" : null
+  }
+
+  const typeBadgeCss = `
+    .bh-kind {
+      display:inline-grid; grid-auto-flow:column; align-items:center; gap:5px; white-space:nowrap; flex:none;
+      padding:4px 8px; border-radius:7px; border:1px solid #cdd2fa;
+      background:#eef2ff; color:#3730a3; font:600 11px/14px "Segoe UI",Arial,sans-serif;
+      text-transform:none; letter-spacing:normal; box-sizing:border-box;
+    }
+    .bh-kind[data-kind="traditional"] { color:#115e59; background:#e6f8f4; border-color:#b6e4da }
+    .bh-kind svg { width:13px; height:13px; flex:none }
+  `
+  function typeBadge(type) {
+    if (type !== "catalog" && type !== "traditional") return ""
+    const catalog = type === "catalog"
+    const shape = catalog
+      ? '<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>'
+      : '<path d="M3 4v7l10 10 8-8L11 3H4a1 1 0 0 0-1 1Z"/><circle cx="8" cy="8" r="1.25"/>'
+    return `<span class="bh-kind" data-kind="${type}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>${catalog ? "Catálogo" : "Tradicional"}</span>`
+  }
+
   function parseBrazilianCurrency(text) {
     if (!text) return null
     const onlyCurrencyChars = text.replace(/[^\d.,-]/g, "").trim()
@@ -294,5 +363,12 @@
     return null
   }
 
-  globalThis.BranchHunterPageUtils = { readOffer, extractPriceFromPage }
+  globalThis.BranchHunterPageUtils = {
+    productType,
+    searchType,
+    typeBadge,
+    typeBadgeCss,
+    readOffer,
+    extractPriceFromPage,
+  }
 })()

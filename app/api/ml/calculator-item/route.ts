@@ -52,6 +52,7 @@ const itemSchema = z.object({
   id,
   category_id: id,
   catalog_product_id: id.nullish().catch(null),
+  catalog_listing: z.boolean().nullish().catch(null),
   currency_id: z.literal("BRL"),
   price: z.number().positive().nullish().catch(null),
   ...offerMetadata,
@@ -259,6 +260,11 @@ export async function GET(request: Request) {
     return jsonOk({
       organizationId,
       itemId: item_id ?? null,
+      // A linked product (or another seller's winner) cannot establish the
+      // catalog status of the selected listing.
+      ...(typeof selected?.catalog_listing === "boolean"
+        ? { catalogListing: selected.catalog_listing }
+        : {}),
       productId: linkedProduct ?? null,
       ...(reference && !selected
         ? { quoteItemId: reference.item_id, referenceOffer: !item_id }

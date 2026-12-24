@@ -52,6 +52,7 @@ class ElementStub {
 }
 type Field = ElementStub & {
   id: string
+  innerHTML?: string
   value: string
   textContent: string
   checked: boolean
@@ -70,7 +71,8 @@ function calculator(
   price: number,
   quote?: (params: Message["params"]) => unknown,
   weight?: string,
-  search = "",
+  search: string | URL = "",
+  listing?: { itemId: string; catalogListing: boolean },
 ) {
   vi.useFakeTimers()
   const manifest = JSON.parse(file("manifest.json"))
@@ -107,16 +109,30 @@ function calculator(
     querySelectorAll: () => inputs,
   }
   const readPage = vi.fn<typeof fetch>()
-  const anchor = { insertAdjacentElement: vi.fn() }
+  const navigation = new EventTarget()
+  const addListener = vi.fn()
+  let host: HTMLElement | undefined
+  const anchor = {
+    insertAdjacentElement: (_: string, node: HTMLElement) => {
+      host = node
+    },
+  }
   const document = {
     body: {},
     hidden: false,
     visibilityState: "visible",
-    getElementById: () => null,
+    getElementById: (id: string) => (host?.id === id ? host : null),
     createElement: (tag: string) =>
       tag === "template"
         ? new TestTemplate()
-        : Object.assign(new ElementStub(), { isConnected: true, attachShadow: () => shadow }),
+        : Object.assign(new ElementStub(), {
+            isConnected: true,
+            attachShadow: () => shadow,
+            remove() {
+              host = undefined
+            },
+            scrollIntoView: vi.fn(),
+          }),
     querySelector: (q: string) =>
       q === ".ui-pdp-price"
         ? anchor
@@ -140,6 +156,7 @@ function calculator(
             category: "MLB42",
             categorySource: "suggestion",
             productId: params.product_id,
+            ...listing,
           }
         : {
             ok: true,
@@ -159,12 +176,16 @@ function calculator(
     URL,
     URLSearchParams,
     document,
-    location: new URL("https://www.mercadolivre.com.br/produto/p/MLB68773047/" + search),
+    location:
+      search instanceof URL
+        ? search
+        : new URL("https://www.mercadolivre.com.br/produto/p/MLB68773047/" + search),
+    navigation,
     MutationObserver: class {
       observe() {}
     },
     chrome: {
-      runtime: { sendMessage, getManifest: () => manifest, onMessage: { addListener: vi.fn() } },
+      runtime: { sendMessage, getManifest: () => manifest, onMessage: { addListener } },
     },
     setTimeout,
     clearTimeout,
@@ -183,6 +204,13 @@ function calculator(
   }
   return {
     document,
+    navigation,
+    popup: () => {
+      const respond = vi.fn()
+      for (const [listener] of addListener.mock.calls)
+        listener({ type: "BRANCH_OPEN_CALCULATOR" }, {}, respond)
+      return respond.mock.calls[0]?.[0]
+    },
     readPage,
     widgets,
     input,
@@ -192,6 +220,69 @@ function calculator(
   }
 }
 describe("ZIP baixado no site", () => {
+  it.each(["s", "s?quantity=100", "s/?page=2", "reviews"])(
+    "não insere nem abre a calculadora na subpágina %s mesmo com título e preço",
+    (path) => {
+      const app = calculator("Ferro", 269.99, undefined, undefined, path)
+      expect(app.widgets.price).toBeUndefined()
+      expect(app.popup()).toEqual({ ok: false })
+      expect(app.sendMessage).not.toHaveBeenCalled()
+    },
+  )
+  it("desmonta ao ir para os vendedores e remonta uma única vez ao voltar", async () => {
+    const url = new URL("https://www.mercadolivre.com.br/ferro/p/MLB68773047")
+    const app = calculator("Ferro", 269.99, undefined, undefined, url)
+    expect(app.text("pageKind")).toBe("Catálogo")
+    expect(app.popup()).toEqual({ ok: true })
+    url.pathname += "/s"
+    app.navigation.dispatchEvent(new Event("currententrychange"))
+    expect(app.document.getElementById("branch-hunter-v2")).toBeNull()
+    expect(app.popup()).toEqual({ ok: false })
+    await vi.advanceTimersByTimeAsync(700)
+    expect(app.sendMessage).toHaveBeenCalledTimes(1)
+    url.href = "https://www.mercadolivre.com.br/ferro/up/MLBU888"
+    app.navigation.dispatchEvent(new Event("currententrychange"))
+    await vi.advanceTimersByTimeAsync(700)
+    expect(app.text("pageKind")).toBe("Tradicional")
+    expect(app.popup()).toEqual({ ok: true })
+    expect(app.sendMessage).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    ["MLB1234", true, "Catálogo"],
+    ["MLB4567", true, "Tradicional"],
+  ] as const)(
+    "só usa a resposta de catálogo se corresponder ao anúncio, retorno %s",
+    async (itemId, catalogListing, expected) => {
+      const url = new URL("https://produto.mercadolivre.com.br/MLB-1234-ferro-_JM")
+      const app = calculator("Ferro", 269.99, () => ({}), undefined, url, {
+        itemId,
+        catalogListing,
+      })
+      expect(app.text("pageKind")).toBe("Tradicional")
+      await vi.advanceTimersByTimeAsync(10)
+      expect(load(app.widgets.pageKind.innerHTML!).text()).toBe(expected)
+    },
+  )
+  it("aceita catalogListing falso para o item selecionado e mantém o plano independente", async () => {
+    const app = calculator("Ferro", 269.99, () => ({}), undefined, "?wid=MLB1234", {
+      itemId: "MLB1234",
+      catalogListing: false,
+    })
+    expect(app.text("pageKind")).toBe("Catálogo")
+    await vi.advanceTimersByTimeAsync(10)
+    app.widgets.gold_pro.onclick?.()
+    expect(load(app.widgets.pageKind.innerHTML!).text()).toBe("Tradicional")
+  })
+  it("descarta o preço dentro da tabela enquanto o navegador ainda exibe a URL do produto", () => {
+    const app = calculator("Ferro", 269.99)
+    const price = app.document.querySelector(".ui-pdp-price")
+    Object.assign(price!, {
+      closest: (selector: string) => (selector.includes(".ui-pdp-s-table__row") ? {} : null),
+    })
+    expect(app.popup()).toEqual({ ok: false })
+    expect(app.document.getElementById("branch-hunter-v2")).toBeNull()
+    expect(app.sendMessage).toHaveBeenCalledTimes(1)
+  })
   it("mantém o módulo privativo fora dos outros downloads sem alterar os próximos pacotes", async () => {
     vi.stubEnv("VERCEL_ENV", "production")
     try {

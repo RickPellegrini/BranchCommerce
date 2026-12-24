@@ -1,8 +1,16 @@
-# Branch Hunter 0.9.14
+# Branch Hunter 0.9.15
 
-Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.9.14 no cabeçalho da calculadora.
+Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.9.15 no cabeçalho da calculadora.
 
 Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
+
+## Tipo de anúncio
+
+Na busca do Mercado Livre, use **Todos**, **Catálogo** e **Tradicional** para filtrar os cartões carregados na página atual. Os números mudam com os resultados. Um cartão sem informação suficiente continua em **Todos**, sem selo. A extensão lê o destino dos links na página. Nos patrocinados, verifica as referências de produto e oferta do link público. Não abre os anúncios nem envia uma consulta por cartão.
+
+A calculadora só aparece na página principal de um produto. Na tabela de outros vendedores, nas avaliações e nos resultados de busca, ela fica oculta mesmo ao usar o botão da extensão.
+
+O selo da calculadora começa pelo tipo da página. Quando o Mercado Livre devolve `catalog_listing` para o mesmo anúncio, a confirmação da API prevalece. **Clássico** e **Premium** continuam sendo as opções de tarifa da simulação.
 
 ## Relatório de logística
 
