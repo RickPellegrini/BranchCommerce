@@ -103,16 +103,20 @@
     api_ok: "Registro aceito da API",
     api_mismatch: "Preço ou vendedor da página diverge da API",
     api_duplicate: "Registro duplicado ou inválido",
-    flex_on: "Flex confirmado",
-    flex_off: "Flex inativo confirmado",
-    flex_unknown: "Sem confirmação de Flex na resposta",
-    flex_conflict: "Respostas de Flex incompatíveis",
-    flex_skip: "Verificação de Flex não solicitada",
     page_rechecked: "Vendedor confirmado depois na página individual",
     source_conflict: "Fontes divergentes",
     candidate_ok: "Sinal complementar considerado",
     candidate_skip: "Loja, vendedor, preço ou entrega incompatível",
-    candidate_reset: "Comparação interrompida e dados complementares descartados",
+    candidate_reset:
+      "Dados da comparação de quantidades descartados. Consultas individuais independentes.",
+    batch_variant: "Variação divergente na página de quantidade",
+    batch_destination: "Destino divergente na página de quantidade",
+    page_more: "Há link público para outra página de ofertas",
+    page_added: "Outros anúncios validados na página seguinte",
+    page_end: "Sem link público compatível para continuar",
+    page_mismatch: "Outra página não confirmou a mesma variação, quantidade ou destino",
+    page_repeat: "Página sem novos anúncios ou com dados divergentes",
+    page_bound: "Limite da consulta de páginas atingido",
     candidate_error: "Não foi possível concluir a consulta complementar",
     no_section: "Bloco de envio não localizado",
     delivery_only: "Há previsão de entrega sem selo de envio",
@@ -144,7 +148,6 @@
   const origins = new Set([
     "API de anúncios",
     "Página da oferta",
-    "Consulta Flex do Mercado Livre",
     "Página individual do anúncio",
     "Página da oferta durante a conferência de estoque",
   ])
@@ -202,7 +205,6 @@
         const e = row(item.itemId)
         if (!e) continue
         e.labels = modeNames(item.modes)
-        e.suggestedAgency = item.suggestedAgency === true && !e.labels.length
         e.origins = {}
         for (const label of e.labels) {
           const source =
@@ -224,7 +226,6 @@
         anuncio,
         naTabela: entry.labels !== null,
         etiquetas: entry.labels?.slice() || [],
-        ...(entry.labels && entry.suggestedAgency ? { sugestaoPorPrazo: "Agência" } : {}),
         origemDasEtiquetas: entry.labels ? { ...entry.origins } : {},
         fontes: pack(entry.events),
       }))

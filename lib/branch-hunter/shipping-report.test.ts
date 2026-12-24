@@ -10,7 +10,7 @@ const sample = {
   itemId: "MLB12",
   modes: ["fulfillment", "self_service"],
   modeSource: "API de anúncios",
-  flexSource: "Consulta Flex do Mercado Livre",
+  flexSource: "Página individual do anúncio",
 }
 function setup() {
   vi.useFakeTimers()
@@ -21,7 +21,7 @@ function setup() {
       runtime: {
         id: sender.id,
         getURL,
-        getManifest: () => ({ version: "0.9.10" }),
+        getManifest: () => ({ version: "0.9.13" }),
         onMessage: { addListener: listeners },
       },
     },
@@ -41,15 +41,15 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers())
 
-it("mantém sugestões por prazo fora das confirmações e limpa a sugestão ao receber Coleta", () => {
+it("ignora sugestões antigas por prazo e registra a Coleta confirmada", () => {
   const { read, report } = setup()
   report.update([{ itemId: "MLB12", modes: [], suggestedAgency: true }])
   const initial = read().report
   expect(initial.anuncios[0]).toMatchObject({
     etiquetas: [],
-    sugestaoPorPrazo: "Agência",
     origemDasEtiquetas: {},
   })
+  expect(initial.anuncios[0]).not.toHaveProperty("sugestaoPorPrazo")
   expect(initial.resumo).toMatchObject({ semEtiqueta: 1, comModalidadeEspecifica: 0 })
   report.update([{ itemId: "MLB12", modes: ["cross_docking"], modeSource: "API de anúncios" }])
   const latest = read().report
@@ -121,7 +121,7 @@ it("entrega somente ao popup da extensão, com os sinais permitidos e sem conte�
       anuncio: "MLB12",
       naTabela: true,
       etiquetas: ["FULL", "Flex"],
-      origemDasEtiquetas: { Flex: "Consulta Flex do Mercado Livre" },
+      origemDasEtiquetas: { Flex: "Página individual do anúncio" },
       fontes: {
         api: ["Registro aceito da API · FULL"],
         lista: ["Selo de envio · Flex"],

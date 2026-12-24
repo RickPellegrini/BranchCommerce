@@ -92,7 +92,7 @@
     const enabled = type === "self_service" || tags.includes("self_service_in")
     const disabled = tags.includes("self_service_out")
     // Distinguish conflicting declarations from an absent or unknown service.
-    if (enabled && disabled) return false
+    if (enabled && (disabled || (mode != null && mode !== "me2"))) return false
     if (mode === "me1" && types.has(type)) return false
     if (mode === "custom" && type != null && type !== "custom") return false
     if (mode === "me2" && type === "custom") return false
@@ -101,6 +101,33 @@
     const signal = { logistics, flexActive, unclearMode: false }
     if (mode === "me2" && type == null && !enabled) return { ...signal, me2: true }
     return logistics || flexActive !== null ? signal : null
+  }
+
+  // The public catalog and its winner can independently declare the base
+  // service and Flex. Merge only corroborated identities in this document.
+  // https://developers.mercadolivre.com.br/pt_br/usuarios-e-aplicativos/envios-flex
+  function mergeRecord(prior, seller, price, signal, availableOnly) {
+    const first = prior?.signal
+    const logistics = first?.logistics ?? signal.logistics
+    const flexActive = first?.flexActive ?? signal.flexActive
+    const me2 = first?.me2 || signal.me2
+    const eligible = prior?.eligible || availableOnly
+    if (
+      (prior && (prior.seller !== seller || prior.price !== price)) ||
+      (first &&
+        !seller &&
+        (first.logistics !== signal.logistics ||
+          first.flexActive !== signal.flexActive ||
+          first.me2 !== signal.me2)) ||
+      (signal.logistics && logistics !== signal.logistics) ||
+      (signal.flexActive != null && flexActive !== signal.flexActive) ||
+      (flexActive && eligible) ||
+      ((flexActive || me2) && (logistics === "me1" || logistics === "custom"))
+    )
+      return "json_conflict"
+    const combined = { logistics, flexActive, unclearMode: false }
+    if (me2 && !logistics && !flexActive) combined.me2 = true
+    return { price, seller, signal: combined, eligible }
   }
 
   function offers(root, product) {
@@ -180,13 +207,15 @@
       return empty
     }
     const records = new Map()
-    const otherCatalog = report && new Set()
     let scripts = 0,
       size = 0,
       count = 0
-    for (const script of doc.querySelectorAll('script[type="application/json"]')) {
+    for (const script of doc.querySelectorAll('script[type^="application/json" i]')) {
       const name = script.getAttribute("id")
       if (
+        !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(
+          script.getAttribute("type").trim(),
+        ) ||
         (name && !publicName.test(name)) ||
         script.getAttribute("src") != null ||
         script.closest?.(
@@ -230,7 +259,7 @@
           continue
         }
         if (row.catalog_product_id !== product) {
-          otherCatalog?.add(id)
+          records.set(id, "json_catalog")
           continue
         }
         if (row.id != null && row.id !== id) {
@@ -270,21 +299,23 @@
         )
           records.set(id, "json_variant")
         else if (!signal) records.set(id, signal === false ? "json_conflict" : "json_no_signal")
-        else if (
-          prior &&
-          (prior.price !== price ||
-            prior.seller !== seller ||
-            prior.signal.logistics !== signal.logistics ||
-            prior.signal.flexActive !== signal.flexActive)
-        )
-          records.set(id, "json_conflict")
-        else records.set(id, { price, seller, signal })
+        else
+          records.set(
+            id,
+            mergeRecord(
+              prior,
+              seller,
+              price,
+              signal,
+              row.shipping.tags?.includes("self_service_available"),
+            ),
+          )
       }
     }
     if (!scripts) report?.(null, "json_absent")
     return (itemId, price, sellerId) => {
       const row = records.get(itemId)
-      if (!row) report?.(itemId, otherCatalog?.has(itemId) ? "json_catalog" : "json_missing")
+      if (!row) report?.(itemId, "json_missing")
       else if (typeof row === "string") report?.(itemId, row)
       else if (row.price !== price) report?.(itemId, "json_price")
       else if (row.seller && row.seller !== sellerCode(sellerId))

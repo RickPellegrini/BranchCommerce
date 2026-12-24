@@ -1,6 +1,6 @@
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
-import { checkCatalogFlex, countFailure, failureCounts } from "@/lib/mercadolivre/catalog-flex"
+import { countFailure, failureCounts } from "@/lib/mercadolivre/catalog-flex"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -18,6 +18,7 @@ const query = z
   .object({
     organizationId: z.string().min(1).max(128),
     product_id: id.optional(),
+    // Compatibility only. Older extensions send this flag and expect an array.
     check_flex: z.literal("1").optional(),
     candidate_ids: z
       .string()
@@ -247,6 +248,30 @@ function hasFlexSignal(shipping: z.infer<typeof shippingSchema>) {
   )
 }
 
+function baseService(shipping: Offer["shipping"]) {
+  if (shipping?.logistic_type && shipping.logistic_type !== "self_service")
+    return shipping.logistic_type
+  return shipping?.mode === "me1" || shipping?.mode === "custom" ? shipping.mode : null
+}
+
+// Flex is an independent attribute. Agreement between the listing and its
+// detail outranks a stale product summary, but a tie cannot confirm a service.
+function offerShipping(
+  listed: Offer["shipping"],
+  detail: Offer["shipping"],
+  summary: Offer["shipping"],
+  boosts: unknown[] | undefined,
+) {
+  const resolved = resolveShipping([listed, detail, summary])
+  const services = [baseService(listed), baseService(detail)].filter(Boolean)
+  if (services.length < 2) services.push(baseService(summary))
+  if (new Set(services.filter(Boolean)).size > 1) {
+    return { logistics: null, flexActive: resolved.flexActive, logisticsConflict: true }
+  }
+  if (boosts && !resolved.logistics) resolved.logistics = boostLogistics(boosts)
+  return resolved
+}
+
 const changed = "O catálogo mudou. Abra a consulta novamente."
 
 export async function GET(request: Request) {
@@ -414,7 +439,7 @@ export async function GET(request: Request) {
       .slice(0, 20)
     const details = new Map<string, Offer>()
     const disputed = new Set<string>()
-    const skipFlex = new Set<string>()
+    const invalidDetails = new Set<string>()
     const stock = new Map<string, string>()
     const sold = new Map<string, number>()
     let recovered = false
@@ -429,10 +454,10 @@ export async function GET(request: Request) {
         if (!response) {
           const status = [raw?.status_code, raw?.code].find((code) => code !== 200 && code != null)
           countFailure(bulkCoverage, status)
-          // A restricted Items resource tells us nothing about Flex. An
-          // invalid item, conflicting ID or failed validation must stay out.
+          // A denied detail carries no item evidence. Keep independently verified
+          // summaries, unless a contradictory success code or invalid record exists.
           if (status !== 403 || raw?.status_code === 200 || raw?.code === 200)
-            for (const key of keys) if (typeof key === "string") skipFlex.add(key)
+            for (const key of keys) if (typeof key === "string") invalidDetails.add(key)
         }
         if (raw?.status_code === 200 || raw?.code === 200) {
           for (const key of new Set([raw.id, raw.body?.id])) {
@@ -462,10 +487,10 @@ export async function GET(request: Request) {
           details.has(body.id)
         ) {
           bulkCoverage.failures++
-          for (const key of keys) if (typeof key === "string") skipFlex.add(key)
+          for (const key of keys) if (typeof key === "string") invalidDetails.add(key)
           continue
         }
-        if (!singleItem.safeParse(body).success) skipFlex.add(body.id)
+        if (!singleItem.safeParse(body).success) invalidDetails.add(body.id)
         const detail = offer.safeParse({ ...body, item_id: body.id }).data
         if (!detail || (winner?.item_id === body.id && !matchesWinner(winner, detail)))
           ambiguous.add(body.id)
@@ -503,12 +528,26 @@ export async function GET(request: Request) {
     }
     const listedWinner = rows.find((r) => r.item_id === winner?.item_id)
     if (winner && listedWinner && !matchesWinner(winner, listedWinner)) winner = null
+    const safeSummary =
+      winner?.seller_id &&
+      !ambiguous.has(winner.item_id) &&
+      !disputed.has(winner.item_id) &&
+      !invalidDetails.has(winner.item_id) &&
+      singleItem.safeParse(winner).success &&
+      !variation_id &&
+      !(parentListing && winner.item_id === item_id)
+        ? winner
+        : null
     let winnerOnly = false
-    if ((!rows.length || !result) && offset === 0 && !listedWinner) {
+    // A visible, explicitly requested winner can be absent from a partial page.
+    // Keep the raw page size for pagination and never manufacture a missing price.
+    const requestedWinner = safeSummary && input.data.candidate_ids?.includes(safeSummary.item_id)
+    if ((!rows.length || !result || requestedWinner) && offset === 0 && !listedWinner) {
       const first = offer.safeParse(winner).data
       if (first) {
-        rows.push(first)
-        winnerOnly = true
+        winnerOnly = !rows.length
+        rows.push({ ...first, shipping: undefined })
+        recovered = true
       }
     }
     stage = "profiles"
@@ -521,7 +560,12 @@ export async function GET(request: Request) {
     const competition = new Map<string, string>()
     const boostGroups = new Map<string, unknown[]>()
     function saveBoosts(itemId: string, boosts: unknown) {
-      if (boosts == null || ambiguous.has(itemId) || disputed.has(itemId) || skipFlex.has(itemId))
+      if (
+        boosts == null ||
+        ambiguous.has(itemId) ||
+        disputed.has(itemId) ||
+        invalidDetails.has(itemId)
+      )
         return
       boostGroups.set(itemId, [...(boostGroups.get(itemId) ?? []), boosts])
     }
@@ -598,7 +642,7 @@ export async function GET(request: Request) {
           !confirmedCatalog ||
           status.consistent !== true ||
           ambiguous.has(r.item_id) ||
-          skipFlex.has(r.item_id)
+          invalidDetails.has(r.item_id)
         )
           return
         const facts = competitionFacts.safeParse(raw).data
@@ -658,11 +702,16 @@ export async function GET(request: Request) {
         first?.seller_address,
         profile?.address,
       ].find((a) => a?.city || a?.state)
-      const shipping = [r.shipping, detail?.shipping, first?.shipping]
-      const resolved = resolveShipping(shipping)
-      const boosts = boostGroups.get(r.item_id)
-      if (boosts && !resolved.logistics) resolved.logistics = boostLogistics(boosts)
-      if (shipping.some(hasFlexSignal)) skipFlex.add(r.item_id)
+      // The listing already supplies the price. A seller-matched summary can
+      // independently supply shipping even when it omits price or currency.
+      const summary =
+        won && safeSummary ? shippingSchema.safeParse(safeSummary.shipping).data : null
+      const resolved = offerShipping(
+        r.shipping,
+        detail === r ? undefined : detail?.shipping,
+        summary,
+        boostGroups.get(r.item_id),
+      )
       return {
         itemId: r.item_id,
         sellerId: r.seller_id,
@@ -685,29 +734,7 @@ export async function GET(request: Request) {
       }
     })
     const checksAllowed = !stop && (await allowChecks)
-    const checkFlex =
-      input.data.check_flex === "1" &&
-      checksAllowed &&
-      confirmedCatalog &&
-      !!product_id &&
-      offset === 0 &&
-      !variation_id &&
-      !end.aborted
-    if (
-      winnerItemId &&
-      (!winner ||
-        !singleItem.safeParse(winner).success ||
-        hasFlexSignal(shippingSchema.safeParse(winner.shipping).data))
-    )
-      skipFlex.add(winnerItemId)
-    const flexIds = checkFlex
-      ? [...new Set(input.data.candidate_ids)].filter(
-          (key) =>
-            key !== catalog && !ambiguous.has(key) && !disputed.has(key) && !skipFlex.has(key),
-        )
-      : []
-    const flex = await checkCatalogFlex(flexIds, accessToken, end)
-    if (input.data.check_flex || !result || !info || page.results.length !== listedCount) {
+    if (!result || !info || page.results.length !== listedCount) {
       console.warn(
         "[catalog-offers] coverage",
         JSON.stringify({
@@ -719,17 +746,19 @@ export async function GET(request: Request) {
           received: page.results.length,
           valid: seen.size,
           bulk: { candidates: candidates.length, ...bulkCoverage, ok: details.size },
-          flex: flex.coverage,
         }),
       )
     }
-    if (!result && !rows.length && !info?.name && !flexIds.length)
+    // A restricted list on a verified product must not disable the pilot's
+    // public stock checks, even when the product header has no title.
+    const canUsePublicList = denied && checksAllowed && confirmedCatalog && candidates.length > 0
+    if (!result && !rows.length && !info?.name && !canUsePublicList)
       return jsonError("O Mercado Livre não confirmou as ofertas deste catálogo.", 502)
     return jsonOk({
       organizationId,
       company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
-      ...(input.data.check_flex ? { flexByItem: flex.flexByItem } : {}),
+      ...(input.data.check_flex ? { flexByItem: [] } : {}),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))
         .digest("hex"),

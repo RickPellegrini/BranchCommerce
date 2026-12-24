@@ -30,6 +30,7 @@ beforeAll(async () => {
 })
 afterEach(() => vi.useRealTimers())
 class ElementStub {
+  value?: string
   title?: string
   className?: string
   children: ElementStub[] = []
@@ -590,7 +591,7 @@ describe("Logística complementar no pacote do site", () => {
       "Chegará grátis amanhã",
       delivery,
     )
-  it("sugere somente Agência para janelas de dois a cinco dias em São Paulo", async () => {
+  it("não estima modalidades de entrega por datas ou duração da viagem", async () => {
     const { widgets, readPage } = await show(
       [
         "Chegará grátis sábado",
@@ -610,15 +611,14 @@ describe("Logística complementar no pacote do site", () => {
       {},
       "2026-12-25T02:45:00Z",
     )
-    expect(cellModes(widgets)).toEqual([...Array(7).fill(["Agência"]), ...Array(4).fill([])])
-    expect(widgets.colMode.hidden).toBe(false)
-    expect(widgets.estimateKey.hidden).toBe(false)
-    const badge = widgets.offerRows.children[0].children[4].children[0]
-    expect(badge.className).toContain("agencyEstimate")
-    expect(badge.title).toMatch(/Estimativa.+2 a 5 dias/)
+    expect(cellModes(widgets)).toEqual(Array(11).fill([]))
+    expect(widgets.estimateKey).toBeUndefined()
+    expect(widgets.byMode.children.map((el) => el.value)).not.toContain("agency_estimate")
+    expect(widgets.byMode.disabled).toBe(true)
+    expect(widgets.colMode.hidden).toBe(true)
     expect(readPage).toHaveBeenCalledTimes(1)
   })
-  it("confere as duas pontas do prazo na virada de ano", async () => {
+  it("mantém o texto da entrega na virada de ano sem inferir a logística", async () => {
     const { widgets } = await show(
       [
         "Chegará grátis entre 30/dez e 2/jan",
@@ -634,7 +634,13 @@ describe("Logística complementar no pacote do site", () => {
       {},
       "2026-12-28T13:00:00-03:00",
     )
-    expect(cellModes(widgets)).toEqual([["Agência"], ["Agência"], ["Agência"], [], [], [], []])
+    expect(cellModes(widgets)).toEqual(Array(7).fill([]))
+    expect(widgets.byMode.disabled).toBe(true)
+    expect(widgets.offerRows.children.slice(0, 3).map((tr) => tr.children[3].textContent)).toEqual([
+      "Chegará grátis entre 30/dez e 2/jan",
+      "Chegará entre 31/12 e 02/01",
+      "Chegará entre 1 e 2/jan",
+    ])
   })
   it("não sugere para retirada, prazos imprecisos, dias úteis, entrega bloqueada ou preparo", async () => {
     const html =
@@ -660,10 +666,10 @@ describe("Logística complementar no pacote do site", () => {
       )
     const { widgets } = await show(html)
     expect(cellModes(widgets)).toHaveLength(10)
+    expect(widgets.byMode.children.map((el) => el.value)).not.toContain("agency_estimate")
     expect(cellModes(widgets).flat()).toEqual([])
-    expect(widgets.estimateKey.hidden).toBe(true)
   })
-  it("mantém Coleta, Agência e Flex confirmados e filtra a sugestão separadamente", async () => {
+  it("filtra somente a Coleta, Agência e Flex confirmados para cada oferta", async () => {
     const { widgets } = await show(Array(5).fill("Chega em 4 dias").map(withDeadline).join(""), {
       offers: [
         { itemId: "MLB1", sellerId: "111", price: 290, logistics: "cross_docking" },
@@ -672,45 +678,149 @@ describe("Logística complementar no pacote do site", () => {
         { itemId: "MLB4", sellerId: "114", price: 293, me2: true },
       ],
     })
-    expect(cellModes(widgets)).toEqual([["Coleta"], ["Agência"], ["Flex"], ["ME2"], ["Agência"]])
-    expect(widgets.byMode.children.map((x) => x.textContent)).toContain("Agência (estimada)")
+    expect(cellModes(widgets)).toEqual([["Coleta"], ["Agência"], ["Flex"], ["ME2"], []])
+    expect(widgets.byMode.children.map((x) => x.textContent)).not.toContain("Agência (estimada)")
     widgets.byMode.value = "xd_drop_off"
     widgets.byMode.onchange?.()
     expect(cellModes(widgets)).toEqual([["Agência"]])
-    expect(widgets.estimateKey.hidden).toBe(true)
     expect(widgets.offerRows.children[0].children[4].children[0].className).toContain("xd_drop_off")
-    widgets.byMode.value = "agency_estimate"
-    widgets.byMode.onchange?.()
-    expect(cellModes(widgets)).toEqual([["Agência"]])
-    expect(widgets.estimateKey.hidden).toBe(false)
-    expect(widgets.offerRows.children[0].children[4].children[0].className).toContain(
-      "agencyEstimate",
-    )
   })
-  it("vincula cada confirmação do Flex à sua oferta mesmo sem a lista da API", async () => {
+  it("exige resposta negativa da oferta para marcar Sem Flex, sem confundir ausência de resposta ou dados da página", async () => {
+    const html = Array(5)
+      .fill("Chegará amanhã")
+      .map(withDeadline)
+      .join("")
+      .replace('class="ui-pdp-shipping"', 'class="ui-pdp-shipping" data-logistic-type="no_flex"')
+    const { widgets } = await show(html, {
+      offers: [
+        { itemId: "MLB2", sellerId: "22", price: 291, flexActive: false },
+        { itemId: "MLB3", sellerId: "33", price: 292, flexActive: null },
+        {
+          itemId: "MLB4",
+          sellerId: "44",
+          price: 293,
+          flexActive: false,
+          logistics: "cross_docking",
+        },
+        { itemId: "MLB5", sellerId: "55", price: 294, flexActive: false, me2: true },
+      ],
+    })
+    expect(cellModes(widgets)).toEqual([[], ["Sem Flex"], [], ["Coleta"], ["ME2"]])
+    widgets.byMode.value = "no_flex"
+    widgets.byMode.onchange?.()
+    expect(cellModes(widgets)).toEqual([["Sem Flex"]])
+    expect(widgets.offerRows.children[0].children[4].children[0].title).toContain("API de anúncios")
+  })
+  it("só oferece Flex quando Turbo aparece como serviço explícito, sem conflito ou negação", async () => {
+    const rows = [
+      "<span>Envios Turbo</span>",
+      "Sem <span>Envios Turbo</span>",
+      "<span>Envios Turbo</span> desativado",
+      "<span>Turbo</span>",
+      "<span>Chegará em 3 horas</span>",
+      "<span>Envios Turbo</span>",
+      "Disponível para ativar <span>Envios Flex</span>",
+      "Sem <span>Flex</span>",
+      "<span>Flex</span> indisponível",
+      "<span>Envios Flex</span> desativado",
+      "<span>Envios Flex</span>",
+    ]
+      .map((label, i) =>
+        withDeadline("Chegará hoje", i).replace(
+          '<div class="ui-pdp-shipping">',
+          '<div class="ui-pdp-shipping">' + label,
+        ),
+      )
+      .join("")
+    const { widgets } = await show(rows, {
+      offers: [{ itemId: "MLB6", price: 295, sellerId: "42", flexActive: false }],
+    })
+    expect(cellModes(widgets)).toEqual([
+      ["Turbo"],
+      ...Array(4).fill([]),
+      ["Sem Flex"],
+      ...Array(4).fill([]),
+      ["Flex"],
+    ])
+    expect(widgets.offerRows.children[0].children[4].children[0].title).toContain(
+      "Turbo exige Flex ativo",
+    )
+    widgets.byMode.value = "self_service"
+    widgets.byMode.onchange?.()
+    expect(cellModes(widgets)).toEqual([["Turbo"], ["Flex"]])
+  })
+  it.each([
+    ["me1", "ME1"],
+    ["custom", "Próprio"],
+  ])("não combina %s com Flex contraditório", async (mode, label) => {
+    const cards = [0, 1, 2]
+      .map((i) =>
+        withDeadline("Chegará hoje", i).replace(
+          '<div class="ui-pdp-shipping">',
+          '<div class="ui-pdp-shipping"' +
+            (i === 0 ? ' data-shipping-mode="' + mode + '"' : "") +
+            ">" +
+            (i === 2 ? "" : "<span>Envios Flex</span>"),
+        ),
+      )
+      .join("")
+    const { widgets } = await show(cards, {
+      offers: [
+        { itemId: "MLB2", price: 291, sellerId: "42", logistics: mode },
+        { itemId: "MLB3", price: 292, sellerId: "42", logistics: mode, flexActive: true },
+      ],
+    })
+    expect(cellModes(widgets)).toEqual([[label], [label], [label]])
+    expect(widgets.byMode.children.map((x) => x.value)).not.toContain("self_service")
+  })
+  it("omite bases em conflito, sem apagar a confirmação independente de Flex", async () => {
+    const html = [0, 1, 2]
+      .map((i) =>
+        withDeadline("Entrega em 4 dias", i).replace(
+          'class="ui-pdp-shipping"',
+          'class="ui-pdp-shipping" data-logistic-type="xd_drop_off"',
+        ),
+      )
+      .join("")
+    const { widgets } = await show(html, {
+      offers: [
+        { itemId: "MLB1", sellerId: "1", price: 290, logisticsConflict: true },
+        { itemId: "MLB2", sellerId: "2", price: 291, logisticsConflict: true, flexActive: true },
+      ],
+    })
+    expect(cellModes(widgets)).toEqual([[], ["Flex"], ["Agência"]])
+    expect(widgets.byMode.children.map((el) => el.value)).not.toContain("agency_estimate")
+  })
+  it("ignora um lote antigo de Flex e conserva os sinais de cada anúncio", async () => {
     const { widgets, sendMessage } = await show(
       publicCard("MLB1", "/loja/arno", "269", "99", true) +
         publicCard("MLB2", "/loja/casas-bahia", "290", "50") +
-        publicCard("MLB3", "/loja/casas-bahia", "290", "50") +
+        publicCard("MLB3", "/loja/casas-bahia", "290", "50").replace(
+          '<div class="ui-pdp-shipping">',
+          '<div class="ui-pdp-shipping"><span>Envios Flex</span>',
+        ) +
         publicCard("MLB4", "/loja/casas-bahia", "290", "50"),
       {
         flexByItem: [
-          { itemId: "MLB3", active: true },
-          { itemId: "MLB1", active: false },
+          { itemId: "MLB3", active: false },
+          { itemId: "MLB1", active: true },
           { itemId: "MLB2", active: false },
           { itemId: "MLB9999", active: true },
         ],
       },
     )
     const params = sendMessage.mock.calls.find(([m]) => m.type === "BRANCH_CATALOG")?.[0].params
-    expect(params).toMatchObject({ check_flex: "1", candidate_ids: "MLB2,MLB3,MLB4,MLB1" })
-    expect(cellModes(widgets)).toEqual([["FULL"], ["Sem Flex"], ["Flex"], []])
+    expect(params).not.toHaveProperty("check_flex")
+    expect(params).toMatchObject({ candidate_ids: "MLB2,MLB4,MLB1,MLB3" })
+    expect(cellModes(widgets)).toEqual([["FULL"], [], ["Flex"], []])
     widgets.byMode.value = "self_service"
     widgets.byMode.onchange?.()
     expect(cellModes(widgets)).toEqual([["Flex"]])
-    expect(widgets.offerRows.children[0].children[4].children[0].title).toContain("Consulta Flex")
+    expect(widgets.offerRows.children[0].children[4].children[0].title).toContain(
+      "Página da oferta",
+    )
   })
-  it("consulta o Flex da oferta selecionada quando ela mesma está na tabela", async () => {
+  it("mantém os candidatos da oferta selecionada sem chamar a verificação de Flex", async () => {
     const a = calculator("Ferro", 290, () => ({}), undefined, "?pdp_filters=item_id%3AMLB2")
     await vi.advanceTimersByTimeAsync(40)
     a.readPage.mockResolvedValueOnce(publicResponse(publicCard("MLB2", "/loja/a", "290")))
@@ -720,8 +830,9 @@ describe("Logística complementar no pacote do site", () => {
     })
     await a.widgets.seeOffers.onclick?.()
     const params = a.sendMessage.mock.calls.find(([m]) => m.type === "BRANCH_CATALOG")?.[0].params
-    expect(params).toMatchObject({ item_id: "MLB2", candidate_ids: "MLB2", check_flex: "1" })
-    expect(cellModes(a.widgets)).toEqual([["Flex"]])
+    expect(params).toMatchObject({ item_id: "MLB2", candidate_ids: "MLB2" })
+    expect(params).not.toHaveProperty("check_flex")
+    expect(cellModes(a.widgets)).toEqual([[]])
   })
   it("dá prioridade à modalidade específica e mantém ME2 genérico só quando declarado", async () => {
     const html = [
@@ -1490,6 +1601,121 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     })
     return trigger + (q % 2 ? items : items.reverse()).join("")
   }
+  describe("Páginas públicas de um mesmo catálogo", () => {
+    const root = "/p/MLB68773047/s"
+    const nav = (n: number, extra = "") =>
+      '<nav class="andes-pagination"><span class="andes-pagination__button--current">' +
+      n +
+      '</span><span class="andes-pagination__button--next ' +
+      extra +
+      '"><a href="' +
+      root +
+      "?quantity=1&amp;page=" +
+      (n + 1) +
+      '">Próximo</a></span></nav>'
+    const page = (n: number) => {
+      const city = '<span class="nav-menu-link-cp">Destino A</span>'
+      const header =
+        '<header><a class="nav-header-cp-anchor">' +
+        city +
+        '</a><a class="nav-menu-cp nav-menu-cp-logged">' +
+        city +
+        '</a></header><a href="/produto/p/MLB68773047/?attributes=VOLTAGE:127V"><h1 class="ui-pdp-title">127V</h1></a>'
+      const cards = list(1, Array(n === 5 ? 3 : 10).fill(2), (card, id) => {
+        const index = 10 * (n - 1) + Number(id.substring(3))
+        const row = card
+          .replace("item_id=" + id + "&", "item_id=MLB" + index + "&")
+          .replace("/loja/iguais", "/loja/filial-" + index)
+          .replace(
+            "Chegará grátis amanhã",
+            [19, 23, 24, 25].includes(index)
+              ? "Chegará grátis segunda-feira"
+              : "Chegará entre 13 e 15/jan",
+          )
+        if (index === 9) return withSeal(row, "Envios Full")
+        if (index === 25) return withSeal(row, "Envios Flex")
+        return row
+      })
+      return header + cards + nav(n, n === 5 ? "andes-pagination__button--disabled" : "")
+    }
+    async function walk(change: (s: string, n: number) => string = (s) => s) {
+      const api = calculator("Teste de páginas", 310, () => ({}))
+      await vi.advanceTimersByTimeAsync(50)
+      const visited: string[] = []
+      api.readPage.mockImplementation(async (input) => {
+        const u = new URL(input instanceof Request ? input.url : String(input), origin)
+        visited.push(u.search)
+        const n = Number(u.searchParams.get("page") ?? 1)
+        const body = change(page(n), n)
+        return Object.defineProperty(
+          new Response(body, { headers: { "content-type": "text/html" } }),
+          "url",
+          { value: u.href },
+        )
+      })
+      api.sendMessage.mockResolvedValueOnce({
+        ...catalog,
+        canCheckPurchaseLimits: false,
+        flexByItem: [{ itemId: "MLB19", active: true }],
+      })
+      const request = api.widgets.seeOffers.onclick?.()
+      await vi.advanceTimersByTimeAsync(12000)
+      await request
+      const calls = api.sendMessage.mock.calls.filter(([msg]) => msg.type === "BRANCH_CATALOG")
+      expect(calls).toHaveLength(1)
+      expect(calls[0][0].params).not.toHaveProperty("check_flex")
+      return {
+        visited,
+        widgets: api.widgets,
+        candidates: calls[0][0].params.candidate_ids?.split(","),
+      }
+    }
+    it("lê as cinco páginas do modelo de 43 anúncios e leva candidatos distantes ao mesmo lote, sem chutar Flex", async () => {
+      const { visited, widgets, candidates } = await walk()
+      expect(visited).toEqual([
+        "",
+        "?quantity=1&page=2",
+        "?quantity=1&page=3",
+        "?quantity=1&page=4",
+        "?quantity=1&page=5",
+      ])
+      expect(modes(widgets)).toHaveLength(43)
+      expect(modes(widgets).flat().sort()).toEqual(["FULL", "Flex"])
+      expect(candidates?.length).toBe(20)
+      expect(candidates?.slice(0, 3)).toEqual(["MLB19", "MLB23", "MLB24"])
+      widgets.byMode.value = "self_service"
+      widgets.byMode.onchange?.()
+      expect(modes(widgets)).toEqual([["Flex"]])
+    })
+    it.each([
+      "https://example.org/p/MLB68773047/s?quantity=1&page=2",
+      root + "?quantity=2&page=2",
+      root + "?page=3",
+      root + "?page=2&variation_id=123",
+      root + "?page=2&page=2",
+      "/p/MLB999/s?page=2",
+    ])("recusa continuação inválida %s", async (link) => {
+      const { visited, widgets } = await walk((s) =>
+        s.replace(root + "?quantity=1&amp;page=2", link),
+      )
+      expect(visited).toEqual([""])
+      expect(modes(widgets)).toHaveLength(10)
+    })
+    it.each(["destination", "variant", "repeat", "page"] as const)(
+      "interrompe sem misturar o lote quando muda %s",
+      async (reason) => {
+        const { visited, widgets } = await walk((s, n) => {
+          if (n !== 2) return s
+          if (reason === "destination") return s.replaceAll("Destino A", "Destino B")
+          if (reason === "variant") return s.replace("127V", "220V")
+          if (reason === "repeat") return page(1).replace(nav(1), nav(2))
+          return s.replace(nav(2), nav(3))
+        })
+        expect(visited).toEqual(["", "?quantity=1&page=2"])
+        expect(modes(widgets)).toHaveLength(10)
+      },
+    )
+  })
   describe("Páginas individuais de logística no ZIP", () => {
     const destination = '<span id="nav-global-location-popover-link">SP</span>'
     const link = '<a href="/produto/p/MLB68773047/?source=other">Ver produto</a>'
@@ -1526,6 +1752,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       offers: { itemId: string; sellerId: string; price: number }[] = [],
       listData = "",
       adaptCard?: AdaptCard,
+      changeDestinationAt?: number,
     ) {
       const api = calculator("Ferro", 259.99, () => ({
         shippingEstimate: { source: "item", cost: 27.05 },
@@ -1558,7 +1785,9 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
           const q = Number(url.searchParams.get("quantity") ?? "1")
           quantities.push(q)
           result =
-            destination +
+            (changeDestinationAt && q >= changeDestinationAt
+              ? destination.replace(">SP<", ">RJ<")
+              : destination) +
             productLink +
             list(q, [0, 2, 3], adaptCard) +
             (q === 1 ? listData : "") +
@@ -1602,7 +1831,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       "</script>"
     const neutral = (id: string) =>
       detail(id).replace(/Envios Flex|Mercado Envios Coleta/, "Chegará amanhã")
-    it("substitui a sugestão quando a página do anúncio confirma Coleta, sem interromper o estoque", async () => {
+    it("aguarda a página confirmar Coleta sem sugerir Agência nem interromper o estoque", async () => {
       const { widgets, finish } = await openPages(
         (id) => (id === "MLB2" ? neutral(id) : detail(id)),
         link,
@@ -1613,9 +1842,10 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         (card) => card.replace("Chegará grátis amanhã", "Chegará grátis em 4 dias"),
       )
       await vi.advanceTimersByTimeAsync(800)
-      expect(modes(widgets)).toEqual([["Agência"], ["Agência"]])
+      expect(modes(widgets)).toEqual([[], []])
+      expect(widgets.byMode.children.map((el) => el.value)).not.toContain("agency_estimate")
       expect(await finish()).toHaveLength(2)
-      expect(modes(widgets)).toEqual([["Agência"], ["Coleta"]])
+      expect(modes(widgets)).toEqual([[], ["Coleta"]])
       expect(values(widgets)).toEqual(["Est. 2", "Est. 3"])
     })
     it("confere o vendedor no link individual quando a lista só informa a loja oficial", async () => {
@@ -1832,6 +2062,32 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       )
       expect(await finish()).toHaveLength(2)
       expect(modes(widgets)).toEqual([[], []])
+    })
+    it.each([2, 3])(
+      "valida Flex individual mesmo se o destino da quantidade %i mudar antes ou depois",
+      async (q) => {
+        const { widgets, finish, quantities } = await openPages(
+          detail,
+          link,
+          true,
+          "",
+          [],
+          "",
+          undefined,
+          q,
+        )
+        expect(await finish()).toEqual(["item_id:MLB2", "item_id:MLB3"])
+        expect(quantities.at(-1)).toBeGreaterThanOrEqual(q)
+        expect(modes(widgets)).toEqual([["Flex"], ["Coleta"]])
+        expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+      },
+    )
+    it("a página individual pode confirmar Flex além da Coleta presente na lista", async () => {
+      const { widgets, finish } = await openPages(detail, link, true, "", [], "", (card, id) =>
+        id === "MLB2" ? withSeal(card, "Mercado Envios Coleta") : card,
+      )
+      expect(await finish()).toEqual(["item_id:MLB3", "item_id:MLB2"])
+      expect(modes(widgets)).toEqual([["Coleta", "Flex"], ["Coleta"]])
     })
     it("continua na próxima oferta após 404", async () => {
       const { widgets, finish } = await openPages((id) => (id === "MLB2" ? 404 : detail(id)))

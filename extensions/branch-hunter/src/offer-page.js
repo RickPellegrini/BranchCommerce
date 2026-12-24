@@ -170,11 +170,7 @@
       note(trace, row.itemId, code)
       return null
     }
-    const destination =
-      doc
-        .querySelector("#nav-global-location-popover-link")
-        ?.textContent.replace(/\s+/g, " ")
-        .trim() || ""
+    const destination = globalThis.BranchPurchaseLimits.destinationOf(doc)
     if (destination !== base.destination) return reject("page_destination")
     const visibleBoxes = (selector) =>
       [...doc.querySelectorAll(selector)].filter((b) => !b.closest(excluded))
@@ -304,7 +300,10 @@
     if (!valid()) return note(trace, null, "page_cancel")
     if (nextRun > Date.now()) return note(trace, null, "page_cooldown")
     const todo = []
-    for (const row of rows) {
+    // A carrier badge alone doesn't answer whether Flex is also active.
+    // Unknown services still take priority within the existing request budget.
+    const priority = (row) => (row.logistics ? 1 : 0)
+    for (const row of [...rows].sort((a, b) => priority(a) - priority(b))) {
       const original = base.cards.get(row.itemId)
       if (
         !original?.canBuy ||
@@ -313,7 +312,14 @@
         original.deliveryBlocked
       ) {
         note(trace, row.itemId, "page_skip")
-      } else if (row.logistics || row.flexActive === true) {
+      } else if (
+        row.flexActive === true ||
+        (row.logistics &&
+          (row.flexActive === false ||
+            row.logistics === "me1" ||
+            row.logistics === "custom" ||
+            row.logistics === "self_service"))
+      ) {
         note(trace, row.itemId, "page_known")
       } else if (row.price !== original.price) {
         note(trace, row.itemId, "page_price")

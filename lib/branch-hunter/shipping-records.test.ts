@@ -268,6 +268,76 @@ it("lê envio do vencedor declarado no próprio produto e limita o resultado à 
   expect(lookup(offer.item_id, 310, 42)).toBeNull()
   expect(lookup("MLB222", offer.price, 42)).toBeNull()
 })
+it.each(["fulfillment", "cross_docking", "xd_drop_off", "drop_off"])(
+  "mantém %s e Flex quando o catálogo e o vencedor informam sinais complementares",
+  (type) => {
+    const base = markup(paged([{ ...offer, shipping: { mode: "me2", logistic_type: type } }]))
+    const more = markup({
+      ...productRecord,
+      buy_box_winner: { ...winner, shipping: { mode: "me2", tags: ["self_service_in"] } },
+    })
+    const generic = markup({ ...offer, shipping: { mode: "me2" } })
+    for (const html of [base + more + generic, more + generic + base, generic + base + more]) {
+      const lookup = page(html)
+      expect(lookup(offer.item_id, offer.price, "42")).toEqual({
+        logistics: type,
+        flexActive: true,
+        unclearMode: false,
+      })
+      expect(lookup(offer.item_id, offer.price, null)).toBeNull()
+      expect(lookup(offer.item_id, offer.price, "43")).toBeNull()
+      expect(lookup(offer.item_id, 290.51, "42")).toBeNull()
+    }
+  },
+)
+it("lê o tipo JSON declarativo com charset sem aceitar código ou outros subtipos", () => {
+  for (const type of ["APPLICATION/JSON", "application/json; charset=utf-8"]) {
+    const lookup = page(markup(offer).replace("application/json", type))
+    expect(lookup(offer.item_id, offer.price, 42)?.flexActive).toBe(true)
+  }
+  for (const type of ["application/jsonp", "application/json; source=user", "text/javascript"]) {
+    const lookup = page(markup(offer).replace("application/json", type))
+    expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+  }
+})
+it("nunca soma sinais complementares sem o mesmo vendedor confirmado", () => {
+  const base = { ...offer, seller_id: null, shipping: { logistic_type: "fulfillment" } }
+  const flex = { ...base, shipping: { logistic_type: "self_service" } }
+  expect(page(markup([base, flex]))(offer.item_id, offer.price, null)).toBeNull()
+  const actual = { ...base, seller_id: 42 }
+  for (const patch of [
+    { seller_id: 41 },
+    { seller_id: 42, price: 295 },
+    { seller_id: 42, catalog_product_id: "MLB999" },
+    { seller_id: 42, variation_id: "12" },
+  ]) {
+    const other = { ...flex, ...patch }
+    for (const rows of [
+      [actual, other],
+      [other, actual],
+    ]) {
+      expect(page(markup(rows))(offer.item_id, offer.price, 42)).toBeNull()
+    }
+  }
+})
+it("rejeita Flex em conflito com ME1, personalizado ou com evidência de inatividade", () => {
+  const flex = { ...offer, shipping: { logistic_type: "self_service" } }
+  for (const shipping of [
+    { mode: "me1" },
+    { mode: "custom" },
+    { mode: "me2", tags: ["self_service_out"] },
+    { mode: "me2", tags: ["self_service_available"] },
+  ]) {
+    const other = { ...offer, shipping }
+    for (const rows of [
+      [flex, other, flex],
+      [other, flex],
+      [{ ...offer, shipping: { ...shipping, logistic_type: "self_service" } }],
+    ]) {
+      expect(page(markup(rows))(offer.item_id, offer.price, 42)).toBeNull()
+    }
+  }
+})
 it.each([
   { id: undefined },
   { id: "MLB777" },

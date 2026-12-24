@@ -39,6 +39,22 @@
       .join(",")
   }
 
+  // Desktop ML renders both the compact and wide navigation. Compare
+  // the destination label locally. Never copy this value into a report.
+  function destinationOf(doc) {
+    const label = (node) => node?.textContent?.replace(/\s+/g, " ").trim() || ""
+    const addresses = new Set(
+      [
+        ...doc.querySelectorAll(
+          "header a.nav-menu-cp .nav-menu-link-cp, header a.nav-header-cp-anchor .nav-menu-link-cp",
+        ),
+      ]
+        .map(label)
+        .filter(Boolean),
+    )
+    if (addresses.size > 1) return null
+    return [...addresses][0] || label(doc.querySelector("#nav-global-location-popover-link"))
+  }
   function snapshot(doc, page, product, cards) {
     const quantity = stock.selection(doc, page)
     if (
@@ -59,11 +75,8 @@
       variant = attributes(url)
       if (variant === null) return null
     }
-    const destination =
-      doc
-        .querySelector("#nav-global-location-popover-link")
-        ?.textContent?.replace(/\s+/g, " ")
-        .trim() || ""
+    const destination = destinationOf(doc)
+    if (destination === null) return null
     const count = doc.querySelectorAll(".ui-pdp-s-table__row").length
     // An empty shell, login, truncated response or different UI isn't a negative.
     const empty =
@@ -427,7 +440,10 @@
           if (batch.variant !== base.variant || batch.destination !== base.destination) {
             states.clear()
             note = "Variação ou destino mudou"
-            observeShipping?.(null)
+            observeShipping?.(
+              null,
+              batch.variant !== base.variant ? "batch_variant" : "batch_destination",
+            )
             break
           }
           if (apply(batch)) changedOffers = true
@@ -462,5 +478,12 @@
     }
     return { run, describe }
   }
-  globalThis.BranchPurchaseLimits = { snapshot, create, blocked, pauseOnDenial, challenge }
+  globalThis.BranchPurchaseLimits = {
+    snapshot,
+    create,
+    blocked,
+    pauseOnDenial,
+    challenge,
+    destinationOf,
+  }
 })()

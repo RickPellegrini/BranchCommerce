@@ -116,9 +116,8 @@ describe("Conexão da calculadora com a aba da empresa", () => {
       expect(fetchApp).toHaveBeenCalledTimes(1)
     },
   )
-  it("encaminha o opt-in do Flex por anúncio sem repassar campos do vendedor", async () => {
-    const flexByItem = [{ itemId: "MLB12", active: true }]
-    fetchApp.mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123", flexByItem }))
+  it("filtra o parâmetro legado de Flex e os campos do vendedor antes de consultar a empresa", async () => {
+    fetchApp.mockResolvedValueOnce(ok({ ...company, offers: [], productId: "MLB123" }))
     await expect(
       request({
         type: "BRANCH_CATALOG",
@@ -130,10 +129,10 @@ describe("Conexão da calculadora com a aba da empresa", () => {
           seller_id: "42",
         },
       }),
-    ).resolves.toMatchObject({ flexByItem })
+    ).resolves.toMatchObject({ offers: [] })
     expect(fetchApp).toHaveBeenCalledTimes(1)
     expect(fetchApp.mock.calls[0][0]).toBe(
-      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&candidate_ids=MLB12&check_flex=1",
+      "/api/ml/catalog-offers?organizationId=org-A&product_id=MLB123&candidate_ids=MLB12",
     )
   })
   it("consulta o anúncio sem depender de um receptor instalado na aba já aberta", async () => {

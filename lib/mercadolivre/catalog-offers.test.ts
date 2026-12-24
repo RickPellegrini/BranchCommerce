@@ -981,6 +981,111 @@ it("forbids enabling the stock pilot via URL or from another organization", asyn
 
 const flexQuery = "product_id=MLB100&check_flex=1&candidate_ids=MLB111,MLB222,MLB333"
 const flexCalls = () => ml.fetchMlApi.mock.calls.filter(([url]) => url.startsWith("/flex/"))
+const winnerQuery = "product_id=MLB100&check_flex=1&candidate_ids=MLB111"
+const winnerShipping = { logistic_type: "xd_drop_off", tags: ["self_service_in"] }
+const summary = { ...meta.buy_box_winner, shipping: winnerShipping }
+it.each([{ currency_id: "BRL" }, { price: row.price }, {}])(
+  "accepts independent winner shipping with matching seller and partial summary %o",
+  async (extra) => {
+    checkAccess.mockResolvedValueOnce(true)
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ ...meta, buy_box_winner: { ...summary, ...extra } })
+      .mockResolvedValueOnce(
+        page([
+          { ...row, shipping: null },
+          { ...catalogSibling, shipping: null },
+        ]),
+      )
+      .mockResolvedValueOnce([{ id: row.item_id, status_code: 403 }])
+      .mockResolvedValueOnce([])
+    const { data } = await (await query(winnerQuery)).json()
+    expect(data.offers).toMatchObject([
+      {
+        itemId: row.item_id,
+        price: row.price,
+        winner: true,
+        logistics: "xd_drop_off",
+        flexActive: true,
+      },
+      { itemId: catalogSibling.item_id, winner: false, logistics: null, flexActive: null },
+    ])
+    expect(data.offers[0]).not.toHaveProperty("reportedQuantity")
+    expect(flexCalls()).toHaveLength(0)
+  },
+)
+it.each([
+  { seller_id: 13 },
+  { seller_id: undefined },
+  { currency_id: "USD" },
+  { price: 290 },
+  { variation_id: 42 },
+  { variations: [{ id: 7 }] },
+  { catalog_product_id: "MLB999" },
+])(
+  "never uses a winner service with insufficient identity or conflicting data %o",
+  async (patch) => {
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ ...meta, buy_box_winner: { ...summary, ...patch } })
+      .mockResolvedValueOnce(page([{ ...row, shipping: null }]))
+    const { data } = await (await query()).json()
+    expect(data.offers).toMatchObject([{ logistics: null, flexActive: null }])
+  },
+)
+it("returns a complete requested winner from a partial page without advancing its offset", async () => {
+  checkAccess.mockResolvedValueOnce(true)
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: { ...row, shipping: winnerShipping } })
+    .mockResolvedValueOnce({ ...page([rival]), paging: { total: 5, offset: 0 } })
+    .mockResolvedValueOnce([{ code: 403, id: row.item_id }])
+    .mockResolvedValueOnce([])
+  const { data } = await (await query(winnerQuery)).json()
+  expect(data).toMatchObject({
+    partial: true,
+    nextOffset: 1,
+    offers: [
+      { itemId: rival.item_id, winner: false, logistics: null },
+      { itemId: row.item_id, winner: true, logistics: "xd_drop_off", flexActive: true },
+    ],
+  })
+  expect(flexCalls()).toHaveLength(0)
+})
+it("never attaches a winner signal to another row or starts a direct Flex request", async () => {
+  checkAccess.mockResolvedValueOnce(true)
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ ...meta, buy_box_winner: summary })
+    .mockResolvedValueOnce(page([rival]))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+  const { data } = await (await query(winnerQuery)).json()
+  expect(data.offers).toMatchObject([{ itemId: rival.item_id, logistics: null, flexActive: null }])
+  expect(data.flexByItem).toEqual([])
+  expect(flexCalls()).toHaveLength(0)
+})
+it.each(["catalog", "bulk", "recovered"])(
+  "withholds conflicting base logistics while keeping independent Flex signals (%s)",
+  async (source) => {
+    const other = { logistic_type: "cross_docking" }
+    const winner = source === "bulk" ? meta.buy_box_winner : summary
+    const listing = { ...row, shipping: source === "bulk" ? winnerShipping : other }
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ ...meta, buy_box_winner: winner })
+      .mockResolvedValueOnce(page(source === "recovered" ? [] : [listing]))
+      .mockResolvedValueOnce(
+        source === "catalog" ? [] : [itemEntry(row.item_id, { shipping: other })],
+      )
+    const { data } = await (await query(winnerQuery)).json()
+    expect(data.offers).toMatchObject([
+      {
+        itemId: row.item_id,
+        winner: true,
+        logistics: null,
+        logisticsConflict: true,
+        flexActive: true,
+      },
+    ])
+  },
+)
+
 function restrictedCatalog(bulk: unknown = []) {
   checkAccess.mockResolvedValueOnce(true)
   ml.fetchMlApi
@@ -989,9 +1094,8 @@ function restrictedCatalog(bulk: unknown = []) {
     .mockResolvedValueOnce(bulk)
 }
 
-it("reads only explicit per-item Flex statuses even when the catalog list is restricted", async () => {
+it("keeps legacy clients and stock permission working with a restricted catalog", async () => {
   restrictedCatalog([{ status_code: 403, id: "MLB111" }])
-  ml.fetchMlApi.mockResolvedValueOnce({ has_flex: false }).mockResolvedValueOnce({ has_flex: true })
   const log = vi.spyOn(console, "warn").mockImplementation(() => {})
   try {
     const { data } = await (
@@ -999,9 +1103,10 @@ it("reads only explicit per-item Flex statuses even when the catalog list is res
         "product_id=MLB100&check_flex=1&item_id=MLB333&candidate_ids=MLB100,MLB111,MLB111,MLB222",
       )
     ).json()
-    expect(flexCalls().map(([path]) => path)).toEqual([
-      "/flex/sites/MLB/items/MLB111/v2",
-      "/flex/sites/MLB/items/MLB222/v2",
+    expect(ml.fetchMlApi.mock.calls.map(([path]) => path)).toEqual([
+      "/products/MLB100",
+      "/products/MLB100/items?offset=0&limit=20",
+      "/items/bulk?ids=MLB111%2CMLB222%2CMLB333",
     ])
     expect(data).toMatchObject({
       restricted: true,
@@ -1009,22 +1114,19 @@ it("reads only explicit per-item Flex statuses even when the catalog list is res
       offers: [],
       winnerId: null,
       canCheckPurchaseLimits: true,
-      flexByItem: [
-        { itemId: "MLB111", active: false },
-        { itemId: "MLB222", active: true },
-      ],
+      flexByItem: [],
     })
     const coverage = log.mock.calls.find(([key]) => key === "[catalog-offers] coverage")?.[1]
     expect(coverage).not.toMatch(/MLB|Ferro|token|user|session/)
     expect(JSON.parse(coverage)).toMatchObject({
       bulk: { candidates: 3, received: 1, denied403: 1, ok: 0 },
-      flex: { eligible: 2, attempted: 2, confirmed: 2, active: 1 },
     })
+    expect(JSON.parse(coverage)).not.toHaveProperty("flex")
   } finally {
     log.mockRestore()
   }
 })
-it("requires opt-in, first page, a confirmed catalog, a pilot session and explicit IDs", async () => {
+it("validates the legacy flag without expanding access or launching item lookups", async () => {
   expect((await query(flexQuery.replace("check_flex=1", "check_flex=true"))).status).toBe(400)
   expect((await query(flexQuery.replace("MLB222", "MLA222"))).status).toBe(400)
   expect((await query(flexQuery, "other")).status).toBe(403)
@@ -1045,11 +1147,18 @@ it("requires opt-in, first page, a confirmed catalog, a pilot session and explic
       if (url.startsWith("/products/MLB100/items")) return { results: [] }
       return []
     })
-    expect((await query(params)).status).toBe(200)
+    const response = await query(params)
+    expect(response.status).toBe(200)
+    const { data } = await response.json()
+    expect(data.canCheckPurchaseLimits).toBe(
+      pilot && !params.includes("offset=") && !params.includes("variation_id="),
+    )
+    if (params.includes("check_flex=")) expect(data.flexByItem).toEqual([])
+    else expect(data).not.toHaveProperty("flexByItem")
   }
   expect(flexCalls()).toHaveLength(0)
 })
-it("skips known, contradictory, mismatched and multi-variation rows", async () => {
+it("uses confirmed shipping fields only, even with a legacy flag and 12 candidates", async () => {
   const ids = Array.from({ length: 12 }, (_, i) => "MLB" + (111 + i))
   checkAccess.mockResolvedValueOnce(true)
   ml.fetchMlApi
@@ -1077,142 +1186,144 @@ it("skips known, contradictory, mismatched and multi-variation rows", async () =
       { ...itemEntry(ids[9]), id: ids[10] },
     ])
     .mockResolvedValueOnce([])
-    .mockResolvedValueOnce({ has_flex: true })
   const { data } = await (
     await query("product_id=MLB100&check_flex=1&candidate_ids=" + ids.join(","))
   ).json()
-  expect(flexCalls().map(([url]) => url)).toEqual(["/flex/sites/MLB/items/MLB122/v2"])
-  expect(data.flexByItem).toEqual([{ itemId: "MLB122", active: true }])
-})
-it.each([400, 404, 410, 422])(
-  "continues after an individual HTTP %d without assigning its status to other items",
-  async (status) => {
-    restrictedCatalog()
-    ml.fetchMlApi
-      .mockRejectedValueOnce({ status })
-      .mockResolvedValueOnce({
-        has_flex: true,
-        item_id: "MLB222",
-        site_id: "MLB",
-        extra: "metadata",
-      })
-      .mockResolvedValueOnce({ has_flex: false })
-    const { data } = await (await query(flexQuery)).json()
-    expect(data.flexByItem).toEqual([
-      { itemId: "MLB222", active: true },
-      { itemId: "MLB333", active: false },
-    ])
-    expect(flexCalls()).toHaveLength(3)
-  },
-)
-it("stops after access denial even when an earlier item was not eligible", async () => {
-  restrictedCatalog()
-  ml.fetchMlApi.mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 403 })
-  const { data } = await (await query(flexQuery)).json()
+  expect(flexCalls()).toHaveLength(0)
   expect(data.flexByItem).toEqual([])
-  expect(flexCalls()).toHaveLength(2)
+  expect(
+    data.offers.map((offer: { itemId: string; flexActive: boolean | null }) => [
+      offer.itemId,
+      offer.flexActive,
+    ]),
+  ).toEqual([
+    [ids[0], true],
+    [ids[1], false],
+    [ids[2], false],
+    [ids[3], null],
+    [ids[4], null],
+    [ids[5], null],
+    [ids[8], null],
+  ])
 })
-it.each([401, 403, 429, 500])(
-  "stops the optional source on first HTTP %d without revoking the stock pilot",
+it.each([401, 403, 404, 429, 500])(
+  "does not use a bulk HTTP %d to infer a Flex status or launch more lookups",
   async (status) => {
-    restrictedCatalog()
-    ml.fetchMlApi.mockRejectedValueOnce({ status, body: "private-token" })
+    restrictedCatalog([
+      { status_code: status, id: row.item_id, error: "private-token", has_flex: true },
+    ])
     const { data } = await (await query(flexQuery)).json()
-    expect(data).toMatchObject({ canCheckPurchaseLimits: true, flexByItem: [], offers: [] })
-    expect(flexCalls()).toHaveLength(1)
+    expect(data).toMatchObject({
+      canCheckPurchaseLimits: ![401, 429].includes(status),
+      validationStopped: true,
+      flexByItem: [],
+      offers: [],
+    })
+    expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
+    expect(flexCalls()).toHaveLength(0)
     expect(JSON.stringify(data)).not.toContain("private-token")
   },
 )
+it.each(["", "&check_flex=1"])(
+  "keeps a restricted pilot stock check without a catalog title %s",
+  async (flag) => {
+    checkAccess.mockResolvedValueOnce(true)
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ id: meta.id })
+      .mockRejectedValueOnce({ status: 403 })
+      .mockResolvedValueOnce([{ id: row.item_id, code: 403 }])
+    const response = await query("product_id=MLB100&candidate_ids=MLB111" + flag)
+    expect(response.status).toBe(200)
+    const { data } = await response.json()
+    expect(data).toMatchObject({
+      partial: true,
+      restricted: true,
+      canCheckPurchaseLimits: true,
+      offers: [],
+    })
+    expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
+    expect(flexCalls()).toHaveLength(0)
+  },
+)
 it.each([
-  { has_flex: "true" },
-  { has_flex: 1 },
-  { has_flex: null },
-  { has_flex: true, error: "denied" },
-  { has_flex: true, status_code: 403 },
-  { has_flex: true, item_id: "MLB222" },
-  { has_flex: true, site_id: "MLA" },
-  null,
-])("never accepts an invalid Flex response %o", async (raw) => {
-  restrictedCatalog()
-  ml.fetchMlApi.mockResolvedValueOnce(raw)
-  const { data } = await (await query(flexQuery)).json()
-  expect(data.flexByItem).toEqual([])
-  expect(flexCalls()).toHaveLength(1)
-})
-it.each([401, 429])("respects a global stop on HTTP %d before Flex", async (status) => {
-  restrictedCatalog([{ status_code: status }])
-  const { data } = await (await query(flexQuery)).json()
-  expect(data).toMatchObject({ canCheckPurchaseLimits: false, flexByItem: [] })
+  [false, 403],
+  [true, 401],
+  [true, 429],
+  [true, 500],
+] as const)("preserves failures when no facts exist (pilot %s, HTTP %d)", async (pilot, status) => {
+  checkAccess.mockResolvedValueOnce(pilot)
+  ml.fetchMlApi
+    .mockResolvedValueOnce({ id: meta.id })
+    .mockRejectedValueOnce({ status, body: "private-token" })
+  const response = await query(flexQuery)
+  expect(response.status).toBe(502)
+  expect(await response.text()).not.toContain("private-token")
   expect(flexCalls()).toHaveLength(0)
 })
-it("limits the pass to ten candidates and two workers after a successful first check", async () => {
-  restrictedCatalog()
-  let running = 0,
-    max = 0,
-    firstDone = false
-  ml.fetchMlApi.mockImplementation(async () => {
-    if (!firstDone && running > 0) throw new Error("first check must complete alone")
-    running++
-    max = Math.max(max, running)
-    await Promise.resolve()
-    running--
-    firstDone = true
-    return { has_flex: false }
-  })
-  const ids = Array.from({ length: 15 }, (_, i) => "MLB" + (111 + i))
-  const { data } = await (
-    await query("product_id=MLB100&check_flex=1&candidate_ids=" + ids.join(","))
-  ).json()
-  expect(max).toBe(2)
-  expect(data.flexByItem).toEqual(ids.slice(0, 10).map((itemId) => ({ itemId, active: false })))
-  expect(flexCalls()).toHaveLength(10)
-  expect(new Set(flexCalls().map(([, , signal]) => signal)).size).toBe(1)
-})
-it("retains previous answers and cancels the other worker on a later refusal", async () => {
-  restrictedCatalog()
-  ml.fetchMlApi
-    .mockResolvedValueOnce({ has_flex: true })
-    .mockRejectedValueOnce({ status: 403 })
-    .mockImplementationOnce(
-      (_url, _token, signal) =>
-        new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-        ),
-    )
-  const { data } = await (await query(flexQuery + ",MLB444,MLB555")).json()
-  expect(data.flexByItem).toEqual([{ itemId: row.item_id, active: true }])
-  expect(flexCalls()).toHaveLength(3)
-  expect(flexCalls()[2][2].aborted).toBe(true)
-})
-it("enforces one shared deadline even when the optional ML endpoint hangs", async () => {
-  const deadline = new AbortController()
-  const timeout = AbortSignal.timeout.bind(AbortSignal)
-  const timer = vi
-    .spyOn(AbortSignal, "timeout")
-    .mockImplementation((ms) => (ms === 1950 ? deadline.signal : timeout(ms)))
-  try {
-    restrictedCatalog()
-    ml.fetchMlApi.mockImplementationOnce(
-      (_url, _token, signal) =>
-        new Promise((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
-          deadline.abort()
+it.each([false, true])(
+  "returns the same confirmed Flex and stock data with either client (legacy %s)",
+  async (legacy) => {
+    const suffix =
+      "product_id=MLB100&candidate_ids=MLB111,MLB222,MLB333" + (legacy ? "&check_flex=1" : "")
+    checkAccess.mockResolvedValueOnce(true)
+    ml.fetchMlApi
+      .mockResolvedValueOnce({ id: meta.id })
+      .mockResolvedValueOnce(
+        page([
+          {
+            ...row,
+            available_quantity: 18,
+            shipping: { logistic_type: "fulfillment", tags: ["self_service_in"] },
+          },
+          { ...row, item_id: "MLB222", shipping: null },
+          { ...row, item_id: "MLB333", shipping: null },
+        ]),
+      )
+      .mockResolvedValueOnce([
+        itemEntry(row.item_id, { available_quantity: 1, shipping: null }),
+        itemEntry("MLB222", {
+          shipping: { logistic_type: "cross_docking", tags: ["self_service_in"] },
         }),
-    )
-    const { data } = await (await query(flexQuery)).json()
-    expect(data).toMatchObject({ canCheckPurchaseLimits: true, flexByItem: [] })
-    expect(flexCalls()).toHaveLength(1)
-    expect(timer.mock.calls.filter(([ms]) => ms === 1950)).toHaveLength(1)
-  } finally {
-    timer.mockRestore()
-  }
-})
-it("drops late answers and stops on request cancellation", async () => {
+        itemEntry("MLB333", { has_flex: true, shipping: null }),
+      ])
+      .mockResolvedValueOnce([])
+    const { data } = await (await query(suffix)).json()
+    expect(data.offers).toMatchObject([
+      {
+        itemId: row.item_id,
+        logistics: "fulfillment",
+        flexActive: true,
+        catalogQuantity: 18,
+        stock: "1–50",
+      },
+      { itemId: "MLB222", logistics: "cross_docking", flexActive: true },
+      { itemId: "MLB333", logistics: null, flexActive: null },
+    ])
+    expect(data.canCheckPurchaseLimits).toBe(true)
+    expect(ml.fetchMlApi).toHaveBeenCalledTimes(4)
+    expect(flexCalls()).toHaveLength(0)
+  },
+)
+it("uses a single bulk request for 20 candidates and rejects 21 before any request", async () => {
+  const ids = Array.from({ length: 20 }, (_, i) => "MLB" + (111 + i))
+  const params = "product_id=MLB100&check_flex=1&candidate_ids=" + ids.join(",")
+  expect((await query(params + ",MLB888")).status).toBe(400)
+  expect(ml.fetchMlApi).not.toHaveBeenCalled()
   restrictedCatalog()
+  const { data } = await (await query(params)).json()
+  expect(data.flexByItem).toEqual([])
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
+  expect(ml.fetchMlApi.mock.calls[2][0]).toBe(
+    "/items/bulk?ids=" + encodeURIComponent(ids.join(",")),
+  )
+  expect(flexCalls()).toHaveLength(0)
+})
+it("does not start optional item requests after cancellation", async () => {
   const controller = new AbortController()
-  ml.fetchMlApi.mockImplementationOnce(async () => {
+  checkAccess.mockResolvedValueOnce(true)
+  ml.fetchMlApi.mockResolvedValueOnce({ id: meta.id }).mockImplementationOnce(async () => {
     controller.abort()
-    return { has_flex: true }
+    return page([row])
   })
   const { data } = await (
     await GET(
@@ -1222,5 +1333,6 @@ it("drops late answers and stops on request cancellation", async () => {
     )
   ).json()
   expect(data.flexByItem).toEqual([])
-  expect(flexCalls()).toHaveLength(1)
+  expect(ml.fetchMlApi).toHaveBeenCalledTimes(2)
+  expect(flexCalls()).toHaveLength(0)
 })
