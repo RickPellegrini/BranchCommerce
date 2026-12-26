@@ -759,6 +759,7 @@ export async function GET(request: Request) {
       organizationId,
       company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
+      canCheckCatalogFlex: checksAllowed && confirmedCatalog,
       ...(input.data.check_flex ? { flexByItem: [] } : {}),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))

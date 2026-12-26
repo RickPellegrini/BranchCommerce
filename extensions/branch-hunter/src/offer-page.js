@@ -377,12 +377,10 @@
       ) {
         note(trace, row.itemId, "page_skip")
       } else if (
-        row.flexActive === true ||
-        (row.logistics &&
-          (row.flexActive === false ||
-            row.logistics === "me1" ||
-            row.logistics === "custom" ||
-            row.logistics === "self_service"))
+        row.logistics &&
+        row.logistics !== "self_service" &&
+        row.logistics !== "me2" &&
+        (row.flexActive != null || row.logistics === "me1" || row.logistics === "custom")
       ) {
         note(trace, row.itemId, "page_known")
       } else if (row.price !== original.price) {

@@ -110,7 +110,7 @@
     const dual =
       declared.size === 2 &&
       declared.has("self_service") &&
-      (declared.has("xd_drop_off") || declared.has("cross_docking"))
+      (declared.has("xd_drop_off") || declared.has("cross_docking") || declared.has("fulfillment"))
     if (declared.size > 1 && !dual) return null
     if (dual) {
       if (
@@ -122,25 +122,7 @@
           source.logistic_type !== source.logisticType) ||
         (record.shipping_logistic_type != null &&
           record.shippingLogisticType != null &&
-          record.shipping_logistic_type !== record.shippingLogisticType) ||
-        [record.quantity, record.item_quantity, source.quantity, source.item_quantity].some(
-          (v) => v != null && v !== 1 && v !== "1",
-        ) ||
-        [source.item_id, source.itemId].some((v) => v != null && v !== item) ||
-        [source.catalog_product_id, source.catalogProductId].some(
-          (v) => v != null && v !== product,
-        ) ||
-        [source.seller_id, source.sellerId, source.seller?.id].some(
-          (v) =>
-            v != null &&
-            ((typeof v !== "string" && !Number.isSafeInteger(v)) || String(v) !== String(seller)),
-        ) ||
-        source.variation_id != null ||
-        source.variationId != null ||
-        (source.site_id != null && source.site_id !== "MLB") ||
-        (source.enabled != null && source.enabled !== true) ||
-        (source.available != null && source.available !== true) ||
-        (source.status != null && !["active", "available"].includes(source.status))
+          record.shipping_logistic_type !== record.shippingLogisticType)
       )
         return null
       declared.delete("self_service")
@@ -155,6 +137,44 @@
       for (const tag of list) tags.add(tag)
     }
     if (tags.size > 64 || (!types.length && !modes.length && !tags.size)) return null
+    // A single tag has to pass the same ownership checks as a dual declaration.
+    // An inactive service in a nested option is never a listing-wide badge.
+    if (dual || declared.has("self_service") || tags.has("self_service_in")) {
+      if (
+        [record, source].some(
+          (data) =>
+            data &&
+            ([data.quantity, data.item_quantity, data.itemQuantity].some(
+              (v) => v != null && v !== 1 && v !== "1",
+            ) ||
+              [
+                data.enabled,
+                data.available,
+                data.active,
+                data.isActive,
+                data.is_available,
+                data.has_flex,
+                data.hasFlex,
+              ].some((v) => v != null && v !== true) ||
+              (data.status != null && !["active", "available"].includes(data.status)) ||
+              [data.item_id, data.itemId].some((v) => v != null && v !== item) ||
+              [data.catalog_product_id, data.catalogProductId].some(
+                (v) => v != null && v !== product,
+              ) ||
+              [data.seller_id, data.sellerId, data.seller?.id].some(
+                (v) =>
+                  v != null &&
+                  ((typeof v !== "string" && !Number.isSafeInteger(v)) ||
+                    String(v) !== String(seller)),
+              ) ||
+              [data.site_id, data.siteId].some((v) => v != null && v !== "MLB") ||
+              [data.shipping_mode, data.shippingMode].some((v) => v != null && v !== "me2") ||
+              data.variation_id != null ||
+              data.variationId != null),
+        )
+      )
+        return null
+    }
     return {
       item_id: item,
       seller_id: seller,

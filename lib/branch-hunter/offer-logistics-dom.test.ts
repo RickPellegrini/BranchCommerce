@@ -6,7 +6,7 @@ import { expect, it } from "vitest"
 const source = readFileSync("extensions/branch-hunter/src/offer-logistics.js", "utf8")
 const { labels, resolve } = runInNewContext(source + "\n;BranchOfferLogistics", {})
 
-function signals(attrs: string, contents = "", rendered = false) {
+function signals(attrs: string, contents = "", rendered = false, sellerId?: string | number) {
   const $ = load('<div id="row" ' + attrs + ">" + contents + "</div>")
   function element(node: ReturnType<typeof $>) {
     return {
@@ -22,8 +22,61 @@ function signals(attrs: string, contents = "", rendered = false) {
           .map((el) => element($(el))),
     }
   }
-  return [...labels(element($("#row")), rendered, undefined, "MLB123")]
+  return [...labels(element($("#row")), rendered, undefined, "MLB123", sellerId)]
 }
+
+it.each([
+  "disabled",
+  'aria-disabled="true"',
+  'aria-disabled="TRUE"',
+  'data-disabled="true"',
+  'data-enabled="false"',
+  'data-available="false"',
+  'data-status="inactive"',
+  'data-status="disabled"',
+  'data-item-id="MLB999"',
+  'data-seller-id="43"',
+  'data-seller-id=""',
+])("descarta Flex incompatível em %s mesmo no texto agregado de uma seção", (attr) => {
+  const section = (details: string) => '<div class="ui-pdp-shipping">' + details + "</div>"
+  const seal = '<span class="ui-pdp-icon--flex" data-shipping-tags="self_service_in">Flex</span>'
+  for (const rendered of [false, true]) {
+    for (const html of [
+      section("<span " + attr + ">Flex</span>"),
+      section("<strong><span " + attr + ">" + seal + "</span></strong>"),
+      "<div " + attr + ">" + section(seal) + "</div>",
+      "<div " + attr + ' data-logistic-type="self_service"></div>',
+      "<div " + attr + ' data-shipping-service="Flex"></div>',
+    ])
+      expect(signals('data-logistic-type="xd_drop_off"', html, rendered, "42")).toEqual([
+        "xd_drop_off",
+      ])
+    expect(
+      signals(attr + ' data-shipping-tags="self_service_in"', section(seal), rendered, 42),
+    ).toEqual([])
+  }
+})
+
+it("ignora apenas o selo da loja alheia e mantém os sinais explícitos do próprio anúncio", () => {
+  const html =
+    '<div class="ui-pdp-shipping"><span data-seller-id="43" data-shipping-tags="self_service_out">FULL</span>' +
+    '<span aria-disabled="false" data-seller-id="42" data-item-id="MLB123">Envios Flex</span>' +
+    '<small disabled data-logistic-type="xd_drop_off"></small></div>'
+  for (const owner of [42, "42", undefined]) {
+    expect(
+      signals('data-seller-id="42" data-logistic-type="cross_docking"', html, false, owner),
+    ).toEqual(["cross_docking", "self_service"])
+  }
+})
+
+it("não assume o vendedor de um sub-bloco quando a linha não o informa", () => {
+  const html = '<div class="ui-pdp-shipping"><span data-seller-id="42">Flex</span></div>'
+  expect(signals("", html)).toEqual([])
+  expect(signals("", html, false, "42")).toEqual(["self_service"])
+  expect(
+    signals("", '<div class="ui-pdp-shipping"><span class="ui-pdp-icon--flex"></span></div>'),
+  ).toEqual(["self_service"])
+})
 
 it.each([
   ["Envios Flex", "self_service"],

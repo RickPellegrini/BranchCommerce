@@ -13,7 +13,45 @@
   ])
   const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
   const present = (v) => v != null
-  const single = (v) => v == null || v === 1 || v === "1"
+  // Alternate spellings describe the same field, never a second service.
+  // Validate every supplied identifier before accepting either spelling.
+  const mismatch = (expected, ...values) => values.some((v) => present(v) && v !== expected)
+  const disagree = (a, b) => present(a) && present(b) && a !== b
+  const ownerIds = (v) => [v.seller_id, v.sellerId, v.seller?.id].filter(present)
+  const validOwner = (id) =>
+    (typeof id === "string" || Number.isSafeInteger(id)) && /^[1-9]\d{0,17}$/.test(id)
+  const variant = (v) =>
+    present(v.variation_id) ||
+    present(v.variationId) ||
+    (present(v.variations) && (!Array.isArray(v.variations) || v.variations.length > 0))
+  const single = (v) =>
+    [v.quantity, v.item_quantity, v.itemQuantity].every(
+      (value) => !present(value) || value === 1 || value === "1",
+    )
+  const available = (v) =>
+    !mismatch(
+      true,
+      v.available,
+      v.enabled,
+      v.active,
+      v.isAvailable,
+      v.is_available,
+      v.isEnabled,
+      v.is_enabled,
+      v.isActive,
+      v.is_active,
+    ) &&
+    (!present(v.status) || ["available", "active"].includes(v.status))
+  // Boolean flags are vetoes only. A positive badge still needs an explicit
+  // service declaration, active shipping tag or validated address option.
+  const flexDenied = (v) => mismatch(true, v.has_flex, v.hasFlex, v.flex_active, v.flexActive)
+  const matchesScope = (v, row, product) =>
+    !mismatch(row.itemId, v.item_id, v.itemId) &&
+    !mismatch(product, v.catalog_product_id, v.catalogProductId) &&
+    !mismatch("MLB", v.site_id, v.siteId) &&
+    !mismatch("BRL", v.currency_id, v.currencyId) &&
+    !variant(v)
+
   // Accumulate only fixed reasons, never option data or destination values.
   // The enclosing page already matched the exact product, store, total and destination.
   function addressSignal(data, row, product, owners, conflict, trace) {
@@ -23,38 +61,42 @@
         issues.add("promise_format")
         return
       }
-      if (present(entry.item_id) && entry.item_id !== row.itemId) issues.add("promise_item")
-      if (present(entry.catalog_product_id) && entry.catalog_product_id !== product)
+      if (mismatch(row.itemId, entry.item_id, entry.itemId)) issues.add("promise_item")
+      if (mismatch(product, entry.catalog_product_id, entry.catalogProductId))
         issues.add("promise_catalog")
-      const id = entry.seller_id
-      if (
-        present(id) &&
-        (!(typeof id === "string" || Number.isSafeInteger(id)) || !owners.has(String(id)))
-      )
+      if (ownerIds(entry).some((id) => !validOwner(id) || !owners.has(String(id))))
         issues.add("promise_seller")
-      if (present(entry.variation_id) || present(entry.variationId)) issues.add("promise_variant")
-      if (present(entry.site_id) && entry.site_id !== "MLB") issues.add("promise_site")
-      if ([entry.currency_id, entry.price?.currency_id].some((c) => present(c) && c !== "BRL"))
-        issues.add("promise_currency")
-      if (present(entry.shipping_mode) && entry.shipping_mode !== "me2") issues.add("promise_mode")
-      if (!single(entry.quantity) || !single(entry.item_quantity)) issues.add("promise_quantity")
+      if (variant(entry)) issues.add("promise_variant")
+      if (mismatch("MLB", entry.site_id, entry.siteId)) issues.add("promise_site")
       if (
-        (present(entry.available) && entry.available !== true) ||
-        (present(entry.enabled) && entry.enabled !== true) ||
-        (present(entry.status) && !["available", "active"].includes(entry.status))
+        mismatch(
+          "BRL",
+          entry.currency_id,
+          entry.currencyId,
+          entry.price?.currency_id,
+          entry.price?.currencyId,
+        )
       )
-        issues.add("promise_unavailable")
+        issues.add("promise_currency")
+      if (mismatch("me2", entry.shipping_mode, entry.shippingMode)) issues.add("promise_mode")
+      if (!single(entry)) issues.add("promise_quantity")
+      if (!available(entry) || flexDenied(entry)) issues.add("promise_unavailable")
+      if (mismatch(false, entry.showing_cart_promise, entry.showingCartPromise))
+        issues.add("promise_cart")
+      if (mismatch(false, entry.showing_upselling, entry.showingUpselling))
+        issues.add("promise_upsell")
+      if (mismatch("BR", entry.destination_data?.country?.id, entry.destinationData?.country?.id))
+        issues.add("promise_country")
     }
-    const promise = data.shipping_promise
-    if (!single(data.quantity) || !single(data.item_quantity)) reasons.add("promise_quantity")
+    const promise = data.shipping_promise ?? data.shippingPromise
+    if (!single(data) || (data.shipping && !single(data.shipping))) reasons.add("promise_quantity")
     check(promise, reasons)
-    if (present(promise.showing_cart_promise) && promise.showing_cart_promise !== false)
-      reasons.add("promise_cart")
-    if (present(promise.showing_upselling) && promise.showing_upselling !== false)
-      reasons.add("promise_upsell")
-    const country = promise.destination_data?.country?.id
-    if (present(country) && country !== "BR") reasons.add("promise_country")
-    const options = promise.address_options
+    // Never merge two distinct payloads into a new positive signal.
+    if (present(data.shipping_promise) && present(data.shippingPromise))
+      reasons.add("promise_format")
+    if (present(promise.address_options) && present(promise.addressOptions))
+      reasons.add("promise_options_format")
+    const options = promise.address_options ?? promise.addressOptions
     let seen = false,
       valid = false
     if (!present(options)) reasons.add("promise_options_absent")
@@ -67,10 +109,12 @@
       // Inspect only the bounded address list. Never use pickup, recommendations
       // or an advertised delivery speed as evidence of Flex.
       for (const option of options.slice(0, 64)) {
-        if (typeof option?.logistic_type === "string" && option.logistic_type) hasType = true
-        if (option?.logistic_type !== "self_service") continue
+        const types = [option?.logistic_type, option?.logisticType].filter(present)
+        if (types.some((v) => typeof v === "string" && v.length)) hasType = true
+        if (!types.includes("self_service")) continue
         seen = true
         const issues = new Set()
+        if (mismatch("self_service", ...types)) issues.add("promise_conflict")
         check(option, issues)
         if (present(option.origins)) {
           if (!Array.isArray(option.origins)) issues.add("promise_origin_format")
@@ -190,44 +234,45 @@
       const types = new Set(),
         modes = new Set(),
         tags = new Set()
+      if (
+        !/^MLB[1-9]\d{0,17}$/.test(row.itemId) ||
+        row.itemId === product ||
+        !matchesScope(state, row, product)
+      )
+        return finish("selected_mismatch")
+      let flexBlocked = false
       for (const data of events) {
         if (
           !object(data) ||
-          !/^MLB[1-9]\d{0,17}$/.test(row.itemId) ||
-          data.item_id !== row.itemId ||
-          data.item_id === product ||
-          (state.catalog_product_id != null && state.catalog_product_id !== product) ||
-          (state.item_id != null && state.item_id !== row.itemId) ||
-          (state.site_id != null && state.site_id !== "MLB") ||
-          state.variation_id != null ||
-          state.variationId != null ||
-          (data.catalog_product_id != null && data.catalog_product_id !== product) ||
-          (data.site_id != null && data.site_id !== "MLB") ||
-          (data.shipping?.item_id != null && data.shipping.item_id !== row.itemId) ||
-          (data.shipping?.catalog_product_id != null &&
-            data.shipping.catalog_product_id !== product) ||
-          (data.shipping?.site_id != null && data.shipping.site_id !== "MLB") ||
-          data.shipping?.variation_id != null ||
-          data.shipping?.variationId != null ||
-          data.shipping?.enabled === false ||
-          data.shipping?.available === false ||
-          data.catalog_listing === false ||
-          data.has_stock === false ||
+          (data.item_id ?? data.itemId) !== row.itemId ||
+          !matchesScope(data, row, product) ||
+          mismatch(
+            true,
+            data.catalog_listing,
+            data.catalogListing,
+            data.has_stock,
+            data.hasStock,
+          ) ||
+          !available(data) ||
           (data.status != null && data.status !== "active") ||
-          data.variation_id != null ||
-          data.variationId != null ||
-          (data.currency_id != null && data.currency_id !== "BRL")
+          (present(data.shipping) &&
+            (!object(data.shipping) ||
+              !matchesScope(data.shipping, row, product) ||
+              !available(data.shipping)))
         )
           return finish("selected_mismatch")
+        flexBlocked ||= flexDenied(data) || (!!data.shipping && flexDenied(data.shipping))
         for (const id of [
           sellerId,
           row.sellerId,
-          data.seller_id,
-          data.shipping?.seller_id,
+          state.seller_id,
+          state.sellerId,
+          ...ownerIds(data),
+          ...(data.shipping ? ownerIds(data.shipping) : []),
           components?.seller_summary?.seller?.id,
+          components?.sellerSummary?.seller?.id,
         ].filter(present)) {
-          if (!(typeof id === "string" || Number.isSafeInteger(id)) || !/^[1-9]\d{0,17}$/.test(id))
-            return finish("selected_mismatch")
+          if (!validOwner(id)) return finish("selected_mismatch")
           owners.add(String(id))
         }
         if (owners.size > 1) return finish("selected_seller")
@@ -246,13 +291,25 @@
           )
             return finish("selected_price")
         }
+        if (
+          disagree(data.logistic_type, data.logisticType) ||
+          disagree(data.shipping_logistic_type, data.shippingLogisticType) ||
+          disagree(data.shipping?.logistic_type, data.shipping?.logisticType)
+        )
+          return finish("selected_conflict")
         for (const type of [
-          data.logistic_type,
-          data.shipping_logistic_type,
-          data.shipping?.logistic_type,
+          data.logistic_type ?? data.logisticType,
+          data.shipping_logistic_type ?? data.shippingLogisticType,
+          data.shipping?.logistic_type ?? data.shipping?.logisticType,
         ].filter(present))
           types.add(type)
-        for (const mode of [data.shipping_mode, data.shipping?.mode].filter(present))
+        for (const mode of [
+          data.shipping_mode,
+          data.shippingMode,
+          data.shipping?.mode,
+          data.shipping?.shipping_mode,
+          data.shipping?.shippingMode,
+        ].filter(present))
           modes.add(mode)
         for (const values of [data.shipping_tags, data.shippingTags, data.shipping?.tags].filter(
           present,
@@ -272,20 +329,8 @@
       const combined =
         types.size === 2 &&
         types.has("self_service") &&
-        (types.has("xd_drop_off") || types.has("cross_docking"))
-      if (combined) {
-        if (
-          events.some(
-            (data) =>
-              !single(data.quantity) ||
-              !single(data.item_quantity) ||
-              !single(data.shipping?.quantity) ||
-              !single(data.shipping?.item_quantity),
-          )
-        )
-          return finish("selected_conflict")
-        types.delete("self_service")
-      }
+        (types.has("xd_drop_off") || types.has("cross_docking") || types.has("fulfillment"))
+      if (combined) types.delete("self_service")
       const [type] = types,
         [mode] = modes
       const yes = combined || type === "self_service" || tags.has("self_service_in")
@@ -294,7 +339,10 @@
         types.size > 1 ||
         modes.size > 1 ||
         (mode != null && !["me1", "me2", "custom"].includes(mode)) ||
-        (yes && no) ||
+        (yes &&
+          (no ||
+            flexBlocked ||
+            events.some((data) => !single(data) || (data.shipping && !single(data.shipping))))) ||
         (mode != null && mode !== "me2" && yes) ||
         (mode === "me2" && (type === "me1" || type === "custom")) ||
         ((mode === "me1" || mode === "custom") && baseTypes.has(type) && type !== mode) ||
@@ -310,9 +358,12 @@
       else if (no) finish("tags_inactive")
       else if (!hasShippingTags) finish("tags_absent")
       else finish(tags.size ? "tags_other" : "tags_empty")
-      const promises = events.filter((data) => present(data.shipping_promise))
+      const promises = events.filter(
+        (data) => present(data.shipping_promise) || present(data.shippingPromise),
+      )
       if (!promises.length) finish("promise_absent")
-      const conflict = no || (mode && mode !== "me2") || type === "me1" || type === "custom"
+      const conflict =
+        flexBlocked || no || (mode && mode !== "me2") || type === "me1" || type === "custom"
       for (const data of promises) {
         if (addressSignal(data, row, product, owners, conflict, finish)) codes.add("self_service")
       }

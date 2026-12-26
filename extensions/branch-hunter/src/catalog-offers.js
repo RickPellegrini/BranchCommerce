@@ -648,7 +648,7 @@
       }
       if (ignoreShipping) trace?.(itemId, "listing_skip")
       else {
-        const labels = shippingLabels(card, doc === document, trace, itemId)
+        const labels = shippingLabels(card, doc === document, trace, itemId, sellerId || rowOwner)
         if (delivery && !labels.size) trace?.(itemId, "delivery_only")
         trace?.(itemId, labels.size ? "dom_ok" : "dom_none", [...labels])
         Object.assign(
@@ -910,7 +910,7 @@
       ? card.store + "#" + card.nickname.trim().replace(/\s+/g, " ").toLowerCase()
       : card?.store
   }
-  function combine(rows, visible, winner, main, observed, openLookup) {
+  function combine(rows, visible, winner, main, observed, openLookup, flexChecks) {
     const merged = new Map(),
       stores = new Map()
     for (const original of visible.values()) {
@@ -991,6 +991,7 @@
         (winner.currency == null || winner.currency === "BRL")
           ? winner.shipping
           : null
+      const check = compatible && flexChecks.get(r.itemId)
       const decision = decide(
         api ?? header,
         compatible ? forSeller(card, seller) : null,
@@ -999,6 +1000,7 @@
           ? extra
           : null,
         compatible && seller && openLookup ? openLookup(r.itemId, r.price, seller) : null,
+        check && globalThis.BranchOfferFlex.matches(r, check) ? check.active : null,
       )
       if (r.ignoreMain || card?.ignoreShipping) {
         decision.modes = decision.modes.filter((m) => m !== "no_flex")
@@ -1029,6 +1031,7 @@
       filters.every(([select, , keys]) => !select.value || keys(row).includes(select.value))
     const stockBusy = (active) => $("colStock").setAttribute("aria-busy", String(active))
     const reuse = globalThis.BranchOfferReuse?.create()
+    const flexClient = globalThis.BranchOfferFlex?.create()
     let generation = 0,
       controller
     const close = () => {
@@ -1040,6 +1043,7 @@
     const reset = (offer = {}) => {
       close()
       reuse?.clear()
+      flexClient?.clear()
       globalThis.BranchShippingReport?.clear()
       trigger.hidden = !(offer.product_id || offer.item_id)
     }
@@ -1154,6 +1158,7 @@
       const seq = ++generation,
         rows = new Map(),
         observed = new Map(),
+        flexChecks = new Map(),
         individualEvidence = new Map(),
         history = new Map()
       controller = new AbortController()
@@ -1252,7 +1257,7 @@
           return { unclearMode: true }
         }
         const sellerId = known ?? pair
-        const labels = shippingLabels(box, doc === document, trace, row.itemId)
+        const labels = shippingLabels(box, doc === document, trace, row.itemId, sellerId)
         trace?.(row.itemId, labels.size ? "dom_ok" : "dom_none", [...labels])
         // Both callers have independently verified this page's buy box, store,
         // exact item, total and destination. Never apply it to the offer list.
@@ -1310,7 +1315,8 @@
       }
       let mainUnits = !variation_id && product ? readMain(product, item_id, report?.aberta) : null
       let openLookup = null
-      const mergedRows = () => combine(rows, visible, winner, mainUnits, observed, openLookup)
+      const mergedRows = () =>
+        combine(rows, visible, winner, mainUnits, observed, openLookup, flexChecks)
       function observeShipping(cards, reason) {
         if (!valid()) return
         const resetQuantities = !cards
@@ -1499,7 +1505,9 @@
               ? row.modeSource +
                 " · Envios Turbo exige Flex ativo. A modalidade da entrega depende do destino."
               : mode === "no_flex"
-                ? "A API de anúncios informou que o Flex está inativo neste anúncio. A modalidade principal não foi identificada."
+                ? row.flexSource === "Flex por anúncio"
+                  ? "Flex inativo segundo a consulta do anúncio. Modalidade principal ainda não identificada."
+                  : "A API de anúncios informou que o Flex está inativo neste anúncio. A modalidade principal não foi identificada."
                 : mode === "me2"
                   ? row.modeSource + " · Mercado Envios. O anúncio não especifica a modalidade."
                   : mode === "self_service"
@@ -1978,6 +1986,39 @@
               }
             }
           }
+          // Independent of quantity and individual page reads. Only check the
+          // same verified public offers shown in this open dialog.
+          if (allowShipping && result.canCheckCatalogFlex === true && flexClient && visible.size) {
+            report?.task("flex", true)
+            const candidates = mergedRows().filter((row) => {
+              const card = visible.get(row.itemId)
+              return (
+                card?.canBuy &&
+                !card.ignoreShipping &&
+                !card.deliveryBlocked &&
+                !row.ignoreMain &&
+                row.price === card.price &&
+                row.store === card.store
+              )
+            })
+            void flexClient
+              .scan({
+                organizationId: org,
+                product,
+                rows: candidates,
+                request,
+                signal,
+                valid,
+                trace: report?.flex,
+                apply(entries) {
+                  if (!valid()) return
+                  for (const entry of entries) flexChecks.set(entry.itemId, entry)
+                  paint(true, true)
+                },
+              })
+              .catch(() => report?.flex(null, "flex_failed"))
+              .finally(() => report?.task("flex", false))
+          }
           if (allowShipping && base?.link && globalThis.BranchOfferPage) {
             report?.task("individual", true)
             void Promise.resolve()
@@ -1997,14 +2038,16 @@
                   needed(row) {
                     const extra = observed.get(row.itemId)
                     const official = rows.get(row.itemId)
-                    if (
-                      shippingChecks.has(row.itemId) ||
+                    if (shippingChecks.has(row.itemId)) return false
+                    // A Flex-only answer must not consume the lookup for its base service.
+                    const baseMode = extra?.mode || official?.logistics || row.logistics
+                    const hasBase = baseMode && !["me2", "self_service"].includes(baseMode)
+                    const check = flexChecks.get(row.itemId)
+                    const flexKnown =
+                      extra?.flexDenied ||
                       (extra?.directFlex && extra.flex) ||
-                      official?.flexActive === true
-                    )
-                      return false
-                    const hasBase = extra?.mode || official?.logistics || row.logistics
-                    const flexKnown = extra?.flexDenied || official?.flexActive === false
+                      official?.flexActive != null ||
+                      (check && globalThis.BranchOfferFlex.matches(row, check))
                     return !hasBase || !flexKnown
                   },
                   busy(active) {

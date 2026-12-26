@@ -303,3 +303,32 @@ it("distingue a presença de Flex nas opções do resultado validado por anúnci
   expect(result.anuncios[2].fontes.individual[0]).toContain("sem lista")
   expect(JSON.stringify(result)).not.toContain("privado")
 })
+
+it("separa a resposta do Flex da modalidade principal sem tratar o 404 como inatividade", () => {
+  const { read, report } = setup()
+  report.flex("MLB12", "flex_active")
+  report.flex("MLB13", "flex_not_found")
+  report.flex("MLB14", "flex_inactive")
+  report.flex("MLB15", "flex_denied")
+  report.flex("MLB15", "token ou CEP de teste")
+  report.update([
+    { ...sample, flexSource: "Flex por anúncio" },
+    { itemId: "MLB13", modes: ["cross_docking"] },
+    { itemId: "MLB14", modes: ["xd_drop_off"], flexActive: false },
+    { itemId: "MLB15", modes: [] },
+  ])
+  const result = read().report
+  expect(result.consultaFlex).toEqual({
+    ativos: 1,
+    inativos: 1,
+    divergentes: 0,
+    semConfirmacao: 2,
+    respostasAtivas: 1,
+    respostasInativas: 1,
+    naoEncontradas: 1,
+    acessoNegado: 1,
+  })
+  expect(result.anuncios[0].origemDasEtiquetas.Flex).toBe("Flex por anúncio")
+  expect(result.anuncios[1].fontes.flex[0]).toContain("404")
+  expect(JSON.stringify(result)).not.toContain("token ou CEP")
+})

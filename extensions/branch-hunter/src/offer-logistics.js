@@ -64,29 +64,35 @@
   const conditional =
     /\b(?:sem(?! juros| custo| frete)|nao|indisponivel|inativ[oa]|desativad[oa]|desabilitad[oa]|ativar|ative|habilitar|habilite|elegivel|possivel|simule|experimente|se disponivel|sujeit[oa] a|ou (?:mercado )?(?:envios? )?(?:full|flex|turbo|coleta|agencia))\b|\?/
   const nestedScope = ":is(" + scopes + ") :is(" + scopes + ")"
-  function labels(card, rendered, trace, id) {
+  const disabled =
+    '[disabled], [aria-disabled="true" i], [data-disabled="true" i], [data-enabled="false" i], [data-available="false" i], [data-status="inactive" i], [data-status="disabled" i]'
+  function labels(card, rendered, trace, id, sellerId) {
     const found = new Set()
-    const foreign =
-      id && /^MLB[1-9]\d*$/.test(id)
+    const foreignItem =
+      typeof id === "string" && /^MLB[1-9]\d{0,17}$/.test(id)
         ? '[data-item-id]:not([data-item-id="' + id + '"])'
         : "[data-item-id]"
+    const owner = sellerId ?? card.getAttribute("data-seller-id")
+    const foreignSeller =
+      (typeof owner === "string" || Number.isSafeInteger(owner)) && /^[1-9]\d{0,17}$/.test(owner)
+        ? '[data-seller-id]:not([data-seller-id="' + owner + '"])'
+        : "[data-seller-id]"
+    // The parent textContent also contains disabled or unrelated descendants.
+    // Apply the same exclusions to ancestors and to text collected from a subtree.
+    const excluded = [hidden, disabled, sellerInfo, foreignItem, foreignSeller].join(", ")
     const blocks = card.querySelectorAll(scopes)
     if (!blocks.length) trace?.(id, "no_section")
     const skipped = (node) =>
-      node.closest(hidden + ", " + sellerInfo) || (rendered && !node.getClientRects?.().length)
+      node.closest(excluded) || (rendered && !node.getClientRects?.().length)
     function inspect(node, text, inScope = false) {
       if (skipped(node)) return
-      if (node.closest(foreign)) return
-      const own = node.getAttribute("data-item-id")
-      if (own && own !== id) return
       const attribute = node.getAttribute("data-shipping-service")
       const values = [
         node.getAttribute("aria-label"),
         node.getAttribute("title"),
         node.getAttribute("alt"),
       ]
-      if (text && !node.querySelector(hidden + ", " + foreign + ", " + sellerInfo))
-        values.push(node.textContent)
+      if (text && !node.querySelector(excluded)) values.push(node.textContent)
       if (text && [...values, attribute].some((v) => v && conditional.test(normalize(v)))) return
       if (attribute) {
         const label = declaredService(attribute)
@@ -142,9 +148,7 @@
     }
     inspect(card, false)
     for (const block of blocks) {
-      if (skipped(block) || block.closest(nestedScope) || block.closest(foreign)) continue
-      const item = block.getAttribute("data-item-id")
-      if (item && item !== id) continue
+      if (skipped(block) || block.closest(nestedScope)) continue
       // Check the enclosing sentence, including text outside the service span.
       if (
         [block.textContent, block.getAttribute("aria-label"), block.getAttribute("title")].some(
@@ -189,7 +193,7 @@
 
   // Fold observations into two independent channels: base service and Flex.
   // A conflicting channel stays unresolved until the next independent lookup.
-  function decide(api, card, main, extra, model) {
+  function decide(api, card, main, extra, model, directFlex) {
     const official = "API de anúncios",
       publicSource = "Página da oferta"
     const names = new Map()
@@ -241,14 +245,19 @@
       codes.has(api?.logistics) && !["self_service", "me2"].includes(api.logistics)
         ? api.logistics
         : null
-    const officialFlex = api?.flexActive ?? (api?.logistics === "self_service" ? true : null)
+    const listingFlex = api?.flexActive ?? (api?.logistics === "self_service" ? true : null)
+    const checked = typeof directFlex === "boolean"
+    const officialFlex = checked ? directFlex : listingFlex
     const me2 = !!(api?.me2 || api?.logistics === "me2" || me2Source)
     const unclearMode =
       !!api?.logisticsConflict ||
       (!officialBase &&
         (conflict || names.size > 1 || (me2 && (names.has("me1") || names.has("custom")))))
     const flexConflict =
-      !!api?.flexConflict || (officialFlex == null && (contradictoryFlex || !!(yesSource && no)))
+      !!api?.flexConflict ||
+      (checked && listingFlex != null && directFlex !== listingFlex) ||
+      (checked && directFlex && (no || contradictoryFlex)) ||
+      (officialFlex == null && (contradictoryFlex || !!(yesSource && no)))
     let logistics = unclearMode ? null : (officialBase ?? [...names.keys()][0] ?? null)
     let flexActive = flexConflict ? null : (officialFlex ?? (no ? false : yesSource ? true : null))
     if (logistics === "me1" || logistics === "custom") flexActive = null
@@ -257,7 +266,7 @@
     if (logistics) modes.push(logistics)
     if (flexActive === true) modes.push("self_service")
     if (!modes.length && me2 && !unclearMode) modes.push("me2")
-    if (!modes.length && api?.flexActive === false && !flexConflict) modes.push("no_flex")
+    if (!modes.length && officialFlex === false && !flexConflict) modes.push("no_flex")
     return {
       modes,
       logistics,
@@ -270,7 +279,11 @@
         officialBase || (api?.me2 && !logistics)
           ? official
           : (names.get(logistics) ?? me2Source ?? publicSource),
-      flexSource: officialFlex != null ? official : (yesSource ?? publicSource),
+      flexSource: checked
+        ? "Flex por anúncio"
+        : officialFlex != null
+          ? official
+          : (yesSource ?? publicSource),
     }
   }
   globalThis.BranchOfferLogistics = Object.freeze({ modes, serviceLabel, labels, resolve, decide })

@@ -589,7 +589,7 @@ it("descarta lotes excessivos sem aproveitar uma prefixação parcial", () => {
 const model = (state: unknown) => page(markup(state, "__PRELOADED_STATE__"), undefined, readModels)
 const grouped = { ...offer, seller_id: undefined }
 const withAgency = { ...offer, shipping: undefined, shipping_logistic_type: "xd_drop_off" }
-it.each(["xd_drop_off", "cross_docking"])(
+it.each(["xd_drop_off", "cross_docking", "fulfillment"])(
   "lê %s e Flex nos dois campos de envio da mesma linha",
   (base) => {
     for (const [outer, inner] of [
@@ -793,3 +793,21 @@ it.each([
     expect(lookup("MLB111", 290.5, 43)).toBeNull()
   },
 )
+
+it.each([
+  { itemId: "MLB222" },
+  { siteId: "MLA" },
+  { sellerId: 123 },
+  { enabled: false },
+  { active: false },
+  { variationId: 1 },
+  { itemQuantity: 2 },
+  { status: "paused" },
+  { has_flex: false },
+  { shippingMode: "me1" },
+])("recusa Flex isolado atribuído à ficha errada ou inativa %#", (invalid) => {
+  for (const signal of [{ logisticType: "self_service" }, { tags: ["self_service_in"] }]) {
+    const lookup = model({ offers: [{ ...offer, shipping: { ...signal, ...invalid } }] })
+    expect(lookup("MLB111", 290.5, 42)?.flexActive).not.toBe(true)
+  }
+})

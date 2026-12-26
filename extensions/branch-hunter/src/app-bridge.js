@@ -5,7 +5,9 @@ export async function queryBranch(origin, type, fields) {
     return { ok: false, error: "Abra a BranchCommerce na empresa correta e tente novamente." }
   }
   const item = type === "BRANCH_ITEM"
-  const catalog = type === "BRANCH_CATALOG"
+  const flex = type === "BRANCH_CATALOG_FLEX"
+  const catalog = type === "BRANCH_CATALOG" || flex
+  if (flex && !fields?.organizationId) return { ok: false, error: "Empresa não informada." }
   if (!item && !catalog && type !== "BRANCH_V2_QUOTE")
     return { ok: false, error: "Consulta inválida." }
   const login = "Entre na BranchCommerce, selecione a empresa e tente novamente."
@@ -34,55 +36,74 @@ export async function queryBranch(origin, type, fields) {
       return { ok: false, error: context?.error || login }
     if (!item && !catalog && fields.organizationId !== organizationId)
       return { ok: false, error: changed }
-    const allowed = catalog
-      ? ["item_id", "product_id", "variation_id", "offset", "candidate_ids"]
-      : item
-        ? [
-            "item_id",
-            "variation_id",
-            "category_id",
-            "title",
-            "product_id",
-            "page_dimensions",
-            "page_dimensions_source",
-            "page_weight",
-            "page_weight_source",
-            "page_volume",
-            "page_volume_source",
-          ]
-        : [
-            "item_id",
-            "variation_id",
-            "product_id",
-            "price",
-            "category_id",
-            "listing_type_id",
-            "logistic_type",
-            "shipping_mode",
-            "billable_weight",
-            "physical_weight",
-            "volume_weight",
-            "dimensions_source",
-            "special_category",
-            "dimensions",
-            "condition",
-            "free_shipping",
-            "auto_shipping",
-            "reference_green",
-            "reference_grams",
-            "reference_fast",
-          ]
+    const allowed = flex
+      ? ["product_id", "candidate_ids"]
+      : catalog
+        ? ["item_id", "product_id", "variation_id", "offset", "candidate_ids"]
+        : item
+          ? [
+              "item_id",
+              "variation_id",
+              "category_id",
+              "title",
+              "product_id",
+              "page_dimensions",
+              "page_dimensions_source",
+              "page_weight",
+              "page_weight_source",
+              "page_volume",
+              "page_volume_source",
+            ]
+          : [
+              "item_id",
+              "variation_id",
+              "product_id",
+              "price",
+              "category_id",
+              "listing_type_id",
+              "logistic_type",
+              "shipping_mode",
+              "billable_weight",
+              "physical_weight",
+              "volume_weight",
+              "dimensions_source",
+              "special_category",
+              "dimensions",
+              "condition",
+              "free_shipping",
+              "auto_shipping",
+              "reference_green",
+              "reference_grams",
+              "reference_fast",
+            ]
     const params = new URLSearchParams({ organizationId })
     for (const key of allowed) {
       const value = fields[key]
       if (value != null && value !== "") params.set(key, String(value))
     }
     const result = await get(
-      (catalog ? "/api/ml/catalog-offers?" : item ? "/api/ml/calculator-item?" : "/api/ml/quote?") +
-        params,
+      (flex
+        ? "/api/ml/catalog-flex?"
+        : catalog
+          ? "/api/ml/catalog-offers?"
+          : item
+            ? "/api/ml/calculator-item?"
+            : "/api/ml/quote?") + params,
     )
     if (!result.ok) return result
     if (result.data?.organizationId !== organizationId) return { ok: false, error: changed }
+    if (flex) {
+      const { productId, flexChecks, stopped } = result.data
+      if (fields.product_id !== productId || !Array.isArray(flexChecks) || flexChecks.length > 6)
+        return { ok: false, error: "Resposta de Flex inválida." }
+      return {
+        ok: true,
+        organizationId,
+        productId,
+        stopped,
+        flexChecks: flexChecks.map(({ itemId, state }) => ({ itemId, state })),
+      }
+    }
     return {
       ok: true,
       ...result.data,

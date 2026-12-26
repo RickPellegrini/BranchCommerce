@@ -1251,6 +1251,7 @@ it("validates the legacy flag without expanding access or launching item lookups
     expect(data.canCheckPurchaseLimits).toBe(
       pilot && !params.includes("offset=") && !params.includes("variation_id="),
     )
+    expect(data.canCheckCatalogFlex).toBe(data.canCheckPurchaseLimits && confirmed)
     if (params.includes("check_flex=")) expect(data.flexByItem).toEqual([])
     else expect(data).not.toHaveProperty("flexByItem")
   }

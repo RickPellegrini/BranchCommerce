@@ -22,6 +22,20 @@
     no_flex: "Sem Flex",
   }
   const messages = {
+    flex_request: "Solicitada a situação do Flex para este anúncio",
+    flex_active: "Flex ativo na consulta do anúncio",
+    flex_inactive: "Flex inativo na consulta do anúncio",
+    flex_not_found: "O ML não localizou a informação de Flex (404)",
+    flex_denied: "O ML negou a consulta de Flex (403)",
+    flex_auth: "O ML não autorizou a consulta de Flex (401)",
+    flex_rate_limited: "Limite de consultas de Flex atingido (429)",
+    flex_invalid: "Resposta de Flex sem confirmação válida",
+    flex_timeout: "Tempo esgotado na consulta de Flex",
+    flex_unavailable: "Consulta de Flex indisponível",
+    flex_skipped: "Consulta de Flex interrompida antes deste anúncio",
+    flex_failed: "Não foi possível validar o lote de respostas de Flex",
+    flex_pause: "Consultas de Flex pausadas após falhas. A leitura das fichas continua.",
+    flex_reused: "Situação do Flex reaproveitada nesta aba por até 60 segundos",
     page_current: "Oferta validada na página aberta",
     page_request: "Leitura iniciada",
     page_read: "Página recebida",
@@ -188,7 +202,7 @@
     pending_ok: "Sinal reavaliado após confirmar o vendedor",
     paired_seller: "Mesma oferta e vendedor confirmados em JSON e JSON-LD",
   }
-  const sources = ["lista", "api", "aberta", "individual", "quantidades", "combinacao"]
+  const sources = ["lista", "api", "aberta", "individual", "quantidades", "combinacao", "flex"]
   const validId = (value) => typeof value === "string" && /^MLB[1-9]\d{0,17}$/.test(value)
   const modeNames = (codes) => [
     ...new Set(
@@ -218,6 +232,7 @@
   const origins = new Set([
     "Ficha recente nesta aba (até 60 s)",
     "API de anúncios",
+    "Flex por anúncio",
     "Página da oferta",
     "Dados da página aberta",
     "Página individual do anúncio",
@@ -354,6 +369,19 @@
           comModalidadeEspecifica: specific,
           apenasGenericaOuSemFlex: shown.filter((r) => r.etiquetas.length).length - specific,
           semEtiqueta: shown.filter((r) => !r.etiquetas.length).length,
+        },
+        consultaFlex: {
+          ativos: shown.filter((r) => r.situacaoFlex === "ativo").length,
+          inativos: shown.filter((r) => r.situacaoFlex === "inativo").length,
+          divergentes: shown.filter((r) => r.situacaoFlex === "divergente").length,
+          semConfirmacao: shown.filter((r) => r.situacaoFlex === "não confirmado").length,
+          respostasAtivas: shown.filter((r) => r.fontes.flex?.includes(messages.flex_active))
+            .length,
+          respostasInativas: shown.filter((r) => r.fontes.flex?.includes(messages.flex_inactive))
+            .length,
+          naoEncontradas: shown.filter((r) => r.fontes.flex?.includes(messages.flex_not_found))
+            .length,
+          acessoNegado: shown.filter((r) => r.fontes.flex?.includes(messages.flex_denied)).length,
         },
         leituraIndividual: {
           solicitadas: count("page_request"),

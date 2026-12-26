@@ -2347,6 +2347,83 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       ";_n.ctx.r.assets={};</script>"
     const selectedBlock = (id: string, fields: Record<string, unknown> = {}) =>
       nordic({ components: { track: tracked(selectedData(id, fields)) } })
+    const openFlex = (response: (id: string) => string, allowed = true) =>
+      openPages(response, link, true, "", [], "", undefined, undefined, {
+        canCheckCatalogFlex: allowed,
+      })
+    const direct = (first: string, second: string) => ({
+      ...catalog,
+      stopped: false,
+      flexChecks: [
+        { itemId: "MLB3", state: second },
+        { itemId: "MLB2", state: first },
+      ],
+    })
+    const baseOnly = (id: string) =>
+      neutral(id) +
+      selectedBlock(id, {
+        logistic_type: id === "MLB2" ? "xd_drop_off" : "cross_docking",
+      })
+    it.each([
+      ["active", "inactive"],
+      ["inactive", "active"],
+      ["active", "active"],
+    ])(
+      "mantém as duas modalidades base após consulta de Flex por ID em ordem inversa %s / %s",
+      async (a, b) => {
+        const { widgets, sendMessage, finish } = await openFlex(baseOnly)
+        sendMessage.mockResolvedValueOnce(direct(a, b))
+        const pages = await finish()
+        expect(sendMessage.mock.calls.filter(([m]) => m.type === "BRANCH_CATALOG_FLEX")).toEqual([
+          [
+            {
+              type: "BRANCH_CATALOG_FLEX",
+              params: {
+                organizationId: "org",
+                product_id: catalog.productId,
+                candidate_ids: "MLB2,MLB3",
+              },
+            },
+          ],
+        ])
+        expect(pages).toHaveLength(2)
+        const expected = [
+          ["Agência", ...(a === "active" ? ["Flex"] : [])],
+          ["Coleta", ...(b === "active" ? ["Flex"] : [])],
+        ]
+        expect(modes(widgets)).toEqual(expected)
+        expect(values(widgets)).toEqual(["2", "3"])
+        widgets.byMode.value = "self_service"
+        widgets.byMode.onchange?.()
+        expect(modes(widgets)).toEqual(expected.filter((row) => row.includes("Flex")))
+        expect(widgets.offerRows.children[0].children[4].children[1].title).toContain(
+          "Flex por anúncio",
+        )
+      },
+    )
+    it("mantém as fichas públicas e o estoque em caso de 404, sem inferir inatividade", async () => {
+      const { widgets, sendMessage, finish } = await openFlex((id) =>
+        baseOnly(id).replace("Chegará amanhã", id === "MLB2" ? "Envios Flex" : "Chegará amanhã"),
+      )
+      sendMessage.mockResolvedValueOnce(direct("not_found", "not_found"))
+      await finish()
+      expect(modes(widgets)).toEqual([["Agência", "Flex"], ["Coleta"]])
+      expect(widgets.offerRows.children[1].children[4].children[0].title).toContain(
+        "Flex não confirmado",
+      )
+      expect(values(widgets)).toEqual(["2", "3"])
+    })
+    it("não substitui a oferta por respostas de Flex com outra empresa", async () => {
+      const { widgets, sendMessage, finish } = await openFlex(baseOnly)
+      sendMessage.mockResolvedValueOnce({ ...direct("active", "active"), organizationId: "other" })
+      await finish()
+      expect(modes(widgets)).toEqual([["Agência"], ["Coleta"]])
+    })
+    it("consulta de Flex só começa com autorização expressa do servidor", async () => {
+      const { sendMessage, finish } = await openFlex(baseOnly, false)
+      await finish()
+      expect(sendMessage.mock.calls.some(([m]) => m.type === "BRANCH_CATALOG_FLEX")).toBe(false)
+    })
     it.each([
       ["xd_drop_off", "Agência"],
       ["cross_docking", "Coleta"],
