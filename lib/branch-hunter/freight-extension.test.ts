@@ -2282,6 +2282,54 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       "</script>"
     const neutral = (id: string) =>
       detail(id).replace(/Envios Flex|Mercado Envios Coleta/, "Chegará amanhã")
+    it.each([true, false])(
+      "reaproveita somente fichas com modalidade validada na mesma aba (sinais em todas: %s)",
+      async (allPositive) => {
+        const permissions = { canCheckPurchaseLimits: false, canCheckOfferShipping: true }
+        const { widgets, readPage, sendMessage } = await openPages(
+          (id) => (allPositive || id === "MLB3" ? detail(id) : neutral(id)),
+          link,
+          false,
+          "",
+          [],
+          "",
+          undefined,
+          undefined,
+          permissions,
+        )
+        const requests = () =>
+          readPage.mock.calls.filter(([input]) => String(input).includes("pdp_filters")).length
+        const reopen = async () => {
+          widgets.closeOffers.onclick?.()
+          sendMessage.mockResolvedValueOnce({ ...catalog, ...permissions })
+          const pending = widgets.seeOffers.onclick?.()
+          await vi.advanceTimersByTimeAsync(100)
+          await pending
+        }
+        await vi.advanceTimersByTimeAsync(4500)
+        const expected = [allPositive ? ["Flex"] : [], ["Coleta"]]
+        expect(modes(widgets)).toEqual(expected)
+        expect(requests()).toBe(2)
+        await reopen()
+        expect(modes(widgets)).toEqual(expected)
+        expect(widgets.modeProgress.textContent).toContain(
+          allPositive ? "2 fichas recentes" : "1 ficha recente",
+        )
+        expect(requests()).toBe(2)
+        if (!allPositive) {
+          expect(widgets.modeProgress.textContent).toContain("Aguardando nova consulta")
+          await vi.advanceTimersByTimeAsync(34000)
+          expect(requests()).toBe(3)
+          expect(modes(widgets)).toEqual(expected)
+        }
+        await vi.advanceTimersByTimeAsync(61000)
+        await reopen()
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(requests()).toBe(allPositive ? 4 : 5)
+        expect(modes(widgets)).toEqual(expected)
+        expect(widgets.modeProgress.textContent).toBe("")
+      },
+    )
     const selectedData = (id: string, fields: Record<string, unknown> = {}) => ({
       item_id: id,
       catalog_product_id: catalog.productId,
@@ -2299,6 +2347,110 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       ";_n.ctx.r.assets={};</script>"
     const selectedBlock = (id: string, fields: Record<string, unknown> = {}) =>
       nordic({ components: { track: tracked(selectedData(id, fields)) } })
+    it.each([
+      ["xd_drop_off", "Agência"],
+      ["cross_docking", "Coleta"],
+    ])(
+      "mostra %s e Flex sem misturar lojas e preserva o filtro durante a leitura",
+      async (base, label) => {
+        const { widgets, finish } = await openPages(
+          (id) =>
+            neutral(id) +
+            selectedBlock(id, {
+              logistic_type: base,
+              shipping: { logistic_type: "self_service", item_id: id, seller_id: 42 },
+            }),
+        )
+        await vi.advanceTimersByTimeAsync(1800)
+        expect(modes(widgets)).toEqual([[label, "Flex"], []])
+        widgets.byMode.value = "self_service"
+        widgets.byMode.onchange?.()
+        expect(modes(widgets)).toEqual([[label, "Flex"]])
+        await finish()
+        expect(modes(widgets)).toEqual([
+          [label, "Flex"],
+          [label, "Flex"],
+        ])
+        expect(values(widgets)).toEqual(["2", "3"])
+      },
+    )
+    it("confere cinco páginas e incorpora Flex da última ficha após 30 s sem deduzir dados ausentes", async () => {
+      const api = calculator("Câmera", 310, () => ({}))
+      await vi.advanceTimersByTimeAsync(50)
+      const checks: string[] = []
+      const listings: number[] = []
+      const { widgets } = api
+      const initial = ["profit", "margin", "roi", "freight"].map(api.text)
+      api.readPage.mockImplementation(async (input) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), origin)
+        const item = url.searchParams.get("pdp_filters")?.replace(/^item_id:/, "")
+        let html: string
+        if (item) {
+          checks.push(item)
+          const index = Number(item.slice(3)) - 1
+          const price = index === 1 || index === 2 ? 290 : 270 + index * 15
+          const store = index === 1 || index === 2 ? "iguais" : "loja-" + index
+          const data =
+            index === 48
+              ? ""
+              : selectedBlock(item, {
+                  price,
+                  logistic_type: "xd_drop_off",
+                  shipping_tags: index === 49 ? ["self_service_in"] : [],
+                })
+          html =
+            detail(item, amount(price))
+              .replace("/loja/iguais", "/loja/" + store)
+              .replace(/Envios Flex|Mercado Envios Coleta/, "Chegará amanhã") + data
+        } else {
+          const page = Number(url.searchParams.get("page") ?? "1")
+          listings.push(page)
+          const limits = Array.from({ length: 50 }, (_, i) =>
+            Math.floor(i / 10) + 1 === page ? 1 : 0,
+          )
+          const next =
+            page === 5
+              ? ""
+              : '<nav class="andes-pagination"><span class="andes-pagination__button--current">' +
+                page +
+                "</span>" +
+                '<span class="andes-pagination__button--next"><a href="/p/MLB68773047/s?quantity=1&amp;page=' +
+                (page + 1) +
+                '">Próximo</a></span></nav>'
+          html = destination + link + list(1, limits) + next
+        }
+        return Object.defineProperty(
+          new Response(html, { headers: { "content-type": "text/html" } }),
+          "url",
+          { value: url.href },
+        )
+      })
+      api.sendMessage.mockResolvedValueOnce({
+        ...catalog,
+        canCheckOfferShipping: true,
+        canCheckPurchaseLimits: false,
+        itemAccess: "denied",
+      })
+      const pending = widgets.seeOffers.onclick?.()
+      await vi.advanceTimersByTimeAsync(35000)
+      expect(listings).toEqual([1, 2, 3, 4, 5])
+      expect(checks.length).toBeGreaterThan(10)
+      expect(checks.length).toBeLessThan(50)
+      expect(widgets.modeCoverage.textContent).toBe(checks.length + " de 50")
+      expect(widgets.modeProgress.textContent).toBe("Fichas consultadas " + checks.length + "/50")
+      const firstRow = widgets.offerRows.children[0]
+      await vi.advanceTimersByTimeAsync(60000)
+      await pending
+      expect(checks).toEqual(Array.from({ length: 50 }, (_, i) => "MLB" + (i + 1)))
+      expect(widgets.modeCoverage.textContent).toBe("49 de 50")
+      expect(widgets.modeProgress.textContent).toBe("")
+      expect(widgets.offerRows.children[0] === firstRow).toBe(true)
+      expect(modes(widgets).filter((row) => row.length === 0)).toHaveLength(1)
+      widgets.byMode.value = "self_service"
+      widgets.byMode.onchange?.()
+      expect(modes(widgets)).toEqual([["Agência", "Flex"]])
+      expect(["profit", "margin", "roi", "freight"].map(api.text)).toEqual(initial)
+    }, 15000)
     it.each([
       ["self_service_out", "self_service_in", ["Agência", "Flex"]],
       ["self_service_available", "self_service_in", ["Agência", "Flex"]],

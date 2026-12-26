@@ -13,50 +13,90 @@
   ])
   const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
   const present = (v) => v != null
-  // Only consider delivery to the already verified destination. Pickup points,
-  // time windows and promotional promises cannot establish Flex.
-  function addressSignal(promise, row, product, owners) {
-    const matches = (entry) =>
-      object(entry) &&
-      (entry.item_id == null || entry.item_id === row.itemId) &&
-      (entry.catalog_product_id == null || entry.catalog_product_id === product) &&
-      (entry.seller_id == null ||
-        ((typeof entry.seller_id === "string" || Number.isSafeInteger(entry.seller_id)) &&
-          owners.has(String(entry.seller_id)))) &&
-      entry.variation_id == null &&
-      entry.variationId == null &&
-      (entry.site_id == null || entry.site_id === "MLB") &&
-      (entry.currency_id == null || entry.currency_id === "BRL") &&
-      (entry.price?.currency_id == null || entry.price.currency_id === "BRL") &&
-      (entry.shipping_mode == null || entry.shipping_mode === "me2") &&
-      (entry.quantity == null || entry.quantity === 1) &&
-      (entry.item_quantity == null || entry.item_quantity === 1) &&
-      (entry.available == null || entry.available === true) &&
-      (entry.enabled == null || entry.enabled === true) &&
-      (entry.status == null || ["available", "active"].includes(entry.status))
-    if (
-      !matches(promise) ||
-      (promise.showing_cart_promise != null && promise.showing_cart_promise !== false) ||
-      (promise.showing_upselling != null && promise.showing_upselling !== false) ||
-      (promise.destination_data?.country?.id != null &&
-        promise.destination_data.country.id !== "BR") ||
-      !Array.isArray(promise.address_options) ||
-      promise.address_options.length > 64
-    )
-      return "promise_skip"
-    if (!promise.address_options.length) return "promise_empty"
-    for (const option of promise.address_options) {
-      if (option?.logistic_type !== "self_service" || !matches(option)) continue
+  const single = (v) => v == null || v === 1 || v === "1"
+  // Accumulate only fixed reasons, never option data or destination values.
+  // The enclosing page already matched the exact product, store, total and destination.
+  function addressSignal(data, row, product, owners, conflict, trace) {
+    const reasons = new Set()
+    const check = (entry, issues) => {
+      if (!object(entry)) {
+        issues.add("promise_format")
+        return
+      }
+      if (present(entry.item_id) && entry.item_id !== row.itemId) issues.add("promise_item")
+      if (present(entry.catalog_product_id) && entry.catalog_product_id !== product)
+        issues.add("promise_catalog")
+      const id = entry.seller_id
       if (
-        option.origins != null &&
-        (!Array.isArray(option.origins) ||
-          option.origins.length > 1 ||
-          !option.origins.every(matches))
+        present(id) &&
+        (!(typeof id === "string" || Number.isSafeInteger(id)) || !owners.has(String(id)))
       )
-        continue
-      return "promise_flex"
+        issues.add("promise_seller")
+      if (present(entry.variation_id) || present(entry.variationId)) issues.add("promise_variant")
+      if (present(entry.site_id) && entry.site_id !== "MLB") issues.add("promise_site")
+      if ([entry.currency_id, entry.price?.currency_id].some((c) => present(c) && c !== "BRL"))
+        issues.add("promise_currency")
+      if (present(entry.shipping_mode) && entry.shipping_mode !== "me2") issues.add("promise_mode")
+      if (!single(entry.quantity) || !single(entry.item_quantity)) issues.add("promise_quantity")
+      if (
+        (present(entry.available) && entry.available !== true) ||
+        (present(entry.enabled) && entry.enabled !== true) ||
+        (present(entry.status) && !["available", "active"].includes(entry.status))
+      )
+        issues.add("promise_unavailable")
     }
-    return "promise_other"
+    const promise = data.shipping_promise
+    if (!single(data.quantity) || !single(data.item_quantity)) reasons.add("promise_quantity")
+    check(promise, reasons)
+    if (present(promise.showing_cart_promise) && promise.showing_cart_promise !== false)
+      reasons.add("promise_cart")
+    if (present(promise.showing_upselling) && promise.showing_upselling !== false)
+      reasons.add("promise_upsell")
+    const country = promise.destination_data?.country?.id
+    if (present(country) && country !== "BR") reasons.add("promise_country")
+    const options = promise.address_options
+    let seen = false,
+      valid = false
+    if (!present(options)) reasons.add("promise_options_absent")
+    else if (!Array.isArray(options)) reasons.add("promise_options_format")
+    else if (!options.length) reasons.add("promise_empty")
+    else {
+      if (options.length > 64) reasons.add("promise_options_large")
+      const rejected = new Set()
+      let hasType = false
+      // Inspect only the bounded address list. Never use pickup, recommendations
+      // or an advertised delivery speed as evidence of Flex.
+      for (const option of options.slice(0, 64)) {
+        if (typeof option?.logistic_type === "string" && option.logistic_type) hasType = true
+        if (option?.logistic_type !== "self_service") continue
+        seen = true
+        const issues = new Set()
+        check(option, issues)
+        if (present(option.origins)) {
+          if (!Array.isArray(option.origins)) issues.add("promise_origin_format")
+          else if (option.origins.length > 1) issues.add("promise_origin_multiple")
+          else if (option.origins.length === 1) {
+            const originIssues = new Set()
+            check(option.origins[0], originIssues)
+            if (originIssues.size) issues.add("promise_origin")
+            for (const reason of originIssues) issues.add(reason)
+          }
+        }
+        if (!issues.size) valid = true
+        for (const reason of issues) rejected.add(reason)
+      }
+      if (!seen && options.length <= 64) reasons.add(hasType ? "promise_other" : "promise_no_type")
+      if (!valid) for (const reason of rejected) reasons.add(reason)
+    }
+    if (seen) {
+      trace("promise_flex_seen")
+      if (conflict) reasons.add("promise_conflict")
+    }
+    for (const reason of reasons) trace(reason)
+    if (!seen) return false
+    const accepted = valid && reasons.size === 0
+    trace(accepted ? "promise_flex" : "promise_flex_blocked")
+    return accepted
   }
   // The public rendering block may be followed by asset initialization.
   // Read only the literal value of the named assignment. Delimiters inside
@@ -163,6 +203,14 @@
           state.variationId != null ||
           (data.catalog_product_id != null && data.catalog_product_id !== product) ||
           (data.site_id != null && data.site_id !== "MLB") ||
+          (data.shipping?.item_id != null && data.shipping.item_id !== row.itemId) ||
+          (data.shipping?.catalog_product_id != null &&
+            data.shipping.catalog_product_id !== product) ||
+          (data.shipping?.site_id != null && data.shipping.site_id !== "MLB") ||
+          data.shipping?.variation_id != null ||
+          data.shipping?.variationId != null ||
+          data.shipping?.enabled === false ||
+          data.shipping?.available === false ||
           data.catalog_listing === false ||
           data.has_stock === false ||
           (data.status != null && data.status !== "active") ||
@@ -175,6 +223,7 @@
           sellerId,
           row.sellerId,
           data.seller_id,
+          data.shipping?.seller_id,
           components?.seller_summary?.seller?.id,
         ].filter(present)) {
           if (!(typeof id === "string" || Number.isSafeInteger(id)) || !/^[1-9]\d{0,17}$/.test(id))
@@ -218,9 +267,28 @@
           for (const tag of values) tags.add(tag)
         }
       }
+      // A confirmed listing can expose a dispatch channel and Flex separately.
+      // Keep rejecting conflicting base carriers, multiple modes or a negative tag.
+      const combined =
+        types.size === 2 &&
+        types.has("self_service") &&
+        (types.has("xd_drop_off") || types.has("cross_docking"))
+      if (combined) {
+        if (
+          events.some(
+            (data) =>
+              !single(data.quantity) ||
+              !single(data.item_quantity) ||
+              !single(data.shipping?.quantity) ||
+              !single(data.shipping?.item_quantity),
+          )
+        )
+          return finish("selected_conflict")
+        types.delete("self_service")
+      }
       const [type] = types,
         [mode] = modes
-      const yes = type === "self_service" || tags.has("self_service_in")
+      const yes = combined || type === "self_service" || tags.has("self_service_in")
       const no = tags.has("self_service_out") || tags.has("self_service_available")
       if (
         types.size > 1 ||
@@ -242,20 +310,11 @@
       else if (no) finish("tags_inactive")
       else if (!hasShippingTags) finish("tags_absent")
       else finish(tags.size ? "tags_other" : "tags_empty")
-      for (const data of events) {
-        if (!present(data.shipping_promise)) continue
-        let signal =
-          (data.quantity != null && data.quantity !== 1) ||
-          (data.item_quantity != null && data.item_quantity !== 1)
-            ? "promise_skip"
-            : addressSignal(data.shipping_promise, row, product, owners)
-        if (signal === "promise_flex") {
-          if (no || (mode && mode !== "me2") || type === "me1" || type === "custom")
-            signal = "promise_conflict"
-          else codes.add("self_service")
-        }
-        // Report only fixed messages. Never pass through destination, cost or times.
-        finish(signal)
+      const promises = events.filter((data) => present(data.shipping_promise))
+      if (!promises.length) finish("promise_absent")
+      const conflict = no || (mode && mode !== "me2") || type === "me1" || type === "custom"
+      for (const data of promises) {
+        if (addressSignal(data, row, product, owners, conflict, finish)) codes.add("self_service")
       }
       if (codes.size === 1 && no) return finish("selected_no_flex", [...codes])
       if (codes.size) return finish("selected_ok", [...codes])

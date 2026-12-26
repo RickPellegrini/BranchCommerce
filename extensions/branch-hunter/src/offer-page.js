@@ -2,6 +2,14 @@
 // Keep these checks independent of the quantity comparison and of the calculator.
 ;(() => {
   const origin = "https://www.mercadolivre.com.br"
+  // At 1.35 s between starts, 50 sequential checks need at least 67.5 s.
+  // Keep the re-open cooldown separate from the lifetime of an active scan.
+  const maxRequests = 50
+  const scanTimeoutMs = 180_000
+  const spacingMs = 1_350
+  const cooldownMs = 30_000
+  const pageLimit = 4_000_000
+  const totalLimit = 120_000_000
   const excluded =
     '[hidden], [inert], [aria-hidden="true"], [style*="display:none" i], [style*="display: none" i], .ui-pdp-other-sellers-item__buybox, .ui-pdp-other-sellers, .ui-pdp-other-sellers-item, .ui-pdp-s-table__row, .ui-recommendations, .ui-pdp-recommendations-row'
   let nextRun = 0
@@ -323,19 +331,44 @@
       signal.addEventListener("abort", done, { once: true })
     })
   }
-  async function scan({ base, rows, signal, valid, read, apply, busy, needed, checked, trace }) {
+  async function scan({
+    base,
+    rows,
+    signal,
+    valid,
+    read,
+    apply,
+    busy,
+    needed,
+    checked,
+    trace,
+    reuse,
+    product,
+    organizationId,
+    progress,
+  }) {
     const limits = globalThis.BranchPurchaseLimits
     if (!limits) return note(trace, null, "page_unavailable")
     if (limits.blocked()) return note(trace, null, "page_denied")
     if (!base?.link || base.quantity !== 1) return note(trace, null, "page_unavailable")
     if (!valid()) return note(trace, null, "page_cancel")
-    if (nextRun > Date.now()) return note(trace, null, "page_cooldown")
     const todo = []
+    const reused = []
+    const context = {
+      product,
+      organizationId,
+      link: base.link,
+      variant: base.variant,
+      destination: base.destination,
+    }
     // A carrier badge alone doesn't answer whether Flex is also active.
     // Unknown services still take priority within the existing request budget.
     const priority = (row) => (row.logistics ? 1 : 0)
     for (const row of [...rows].sort((a, b) => priority(a) - priority(b))) {
       const original = base.cards.get(row.itemId)
+      // Validate even when the new listing already has a service. A newer
+      // conflicting signal must evict a prior result for subsequent opens.
+      const recent = reuse?.get(context, row)
       if (
         !original?.canBuy ||
         original.ignoreShipping ||
@@ -356,14 +389,41 @@
         note(trace, row.itemId, "page_price")
       } else if (row.store !== original.store) {
         note(trace, row.itemId, "page_store")
-      } else todo.push(row)
+      } else if (!needed(row)) {
+        note(trace, row.itemId, "page_known")
+      } else {
+        // Cached shipping must not replace a fresher, conflicting signal.
+        if (
+          recent &&
+          !row.unclearMode &&
+          !row.flexConflict &&
+          !(row.logistics && recent.logistics && row.logistics !== recent.logistics) &&
+          !(row.flexActive === false && recent.flexActive === true)
+        ) {
+          note(trace, row.itemId, "page_reused")
+          reused.push({ ...row, ...recent, individual: true, reused: true })
+        } else todo.push(row)
+      }
     }
-    if (!todo.length) return
+    if (reused.length && valid()) apply(reused)
+    if (!valid()) return
+    let requests = 0,
+      skipped = 0,
+      interrupted = false
+    function notify(state) {
+      progress?.({
+        state,
+        requests,
+        total: Math.min(maxRequests, todo.length - skipped),
+        reused: reused.length,
+      })
+    }
+    if (!todo.length) return notify("done")
     const stop = new AbortController()
     const cancel = () => stop.abort()
     const start = location.href
-    const end = Date.now() + 30000
-    const budget = AbortSignal.timeout(30000)
+    const end = Date.now() + scanTimeoutMs
+    const budget = AbortSignal.timeout(scanTimeoutMs)
     const active = AbortSignal.any([signal, stop.signal, budget])
     let reason = "page_cancel"
     function waitVisible() {
@@ -397,14 +457,14 @@
       return location.href === start && valid()
     }
     const interrupt = (index, code = reason) => {
+      interrupted = true
       note(trace, null, code)
       note(trace, todo[index].itemId, code)
       // Unvisited listings did not individually produce this response.
       for (let i = index + 1; i < todo.length; i++) note(trace, todo[i].itemId, "page_skip")
     }
     // Count decompressed UTF-8 bytes, including chunks from skipped or timed-out pages.
-    const pageLimit = 4_000_000
-    let left = 24_000_000
+    let left = totalLimit
     async function readBody(response, requestSignal) {
       const reader = response.body?.getReader()
       if (!reader) return { reason: "page_response" }
@@ -446,37 +506,43 @@
     globalThis.addEventListener?.("pagehide", cancel)
     busy(true)
     try {
-      let next = Date.now() + 1350
-      let requests = 0
+      // A reopened dialog may use fresh results immediately. Only missing
+      // pages need to wait for the original cooldown before resuming.
+      let next = Math.max(Date.now() + spacingMs, nextRun)
+      if (nextRun > Date.now()) note(trace, null, "page_cooldown")
       for (const [index, row] of todo.entries()) {
         if (document.hidden) await waitVisible()
         if (!current()) return interrupt(index)
         if (left < 1) return interrupt(index, "page_size_total")
         if (!needed(row)) {
           note(trace, row.itemId, "page_known")
+          skipped++
           continue
         }
         // An already checked tab or a result arriving during the wait costs
         // no HTTP request. Even failed requests count against this budget.
-        if (requests >= 10) {
+        if (requests >= maxRequests) {
           note(trace, row.itemId, "page_cap")
           continue
         }
+        notify(!requests && nextRun > Date.now() ? "cooldown" : "running")
         await wait(active, Math.max(0, next - Date.now()))
         if (document.hidden) await waitVisible()
         if (!current()) return interrupt(index)
         if (!needed(row)) {
           note(trace, row.itemId, "page_known")
+          skipped++
           continue
         }
         const url = new URL(base.link)
         if (url.origin !== origin || !/^MLB\d{1,18}$/.test(row.itemId))
           return interrupt(index, "page_unavailable")
         url.searchParams.set("pdp_filters", "item_id:" + row.itemId)
-        nextRun = Date.now() + 30000
-        next = Date.now() + 1350
+        nextRun = Date.now() + cooldownMs
+        next = Date.now() + spacingMs
         const deadline = AbortSignal.timeout(5000)
         const requestSignal = AbortSignal.any([active, deadline])
+        if (!requests) notify("running")
         let result
         let html
         try {
@@ -540,13 +606,22 @@
         const hasSignal = service?.logistics || service?.me2 || service?.flexActive != null
         if (service?.unclearMode) note(trace, row.itemId, "page_conflict")
         if (hasSignal) note(trace, row.itemId, "page_signal")
-        if (hasSignal || service?.unclearMode)
+        if (hasSignal || service?.unclearMode || service?.flexConflict) {
+          if (
+            hasSignal &&
+            !row.unclearMode &&
+            !row.flexConflict &&
+            !(row.logistics && service.logistics && row.logistics !== service.logistics) &&
+            !(row.flexActive === false && service.flexActive === true)
+          )
+            reuse?.set(context, row, service)
           apply([{ ...match.row, ...service, individual: true }])
-        else note(trace, row.itemId, "page_no_signal")
+        } else note(trace, row.itemId, "page_no_signal")
       }
     } finally {
       globalThis.removeEventListener?.("pagehide", cancel)
       busy(false)
+      if (!signal.aborted && valid()) notify(interrupted ? "interrupted" : "done")
     }
   }
   globalThis.BranchOfferPage = {

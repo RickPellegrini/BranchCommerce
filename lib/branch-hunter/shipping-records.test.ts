@@ -589,6 +589,47 @@ it("descarta lotes excessivos sem aproveitar uma prefixação parcial", () => {
 const model = (state: unknown) => page(markup(state, "__PRELOADED_STATE__"), undefined, readModels)
 const grouped = { ...offer, seller_id: undefined }
 const withAgency = { ...offer, shipping: undefined, shipping_logistic_type: "xd_drop_off" }
+it.each(["xd_drop_off", "cross_docking"])(
+  "lê %s e Flex nos dois campos de envio da mesma linha",
+  (base) => {
+    for (const [outer, inner] of [
+      [base, "self_service"],
+      ["self_service", base],
+    ]) {
+      const record = {
+        ...offer,
+        shipping_logistic_type: outer,
+        shipping: { logistic_type: inner, mode: "me2", seller_id: 42, item_id: offer.item_id },
+      }
+      const lookup = model({ offers: [record] })
+      expect(lookup("MLB111", 290.5, 42)).toMatchObject({ logistics: base, flexActive: true })
+      expect(lookup("MLB111", 290.5, 43)).toBeNull()
+      expect(lookup("MLB111", 290.51, 42)).toBeNull()
+    }
+  },
+)
+it.each([
+  { seller_id: 99 },
+  { item_id: "MLB999" },
+  { catalog_product_id: "MLB1111" },
+  { quantity: 3 },
+  { status: "inactive" },
+  { available: false },
+  { variation_id: 1 },
+  { logisticType: "xd_drop_off" },
+  { tags: ["self_service_out"] },
+  { mode: "me1" },
+])("rejeita combinação de Flex com dados incompatíveis %#", (fields) => {
+  const record = { ...withAgency, shipping: { logistic_type: "self_service", ...fields } }
+  expect(model({ offers: [record] })("MLB111", 290.5, 42)).toBeNull()
+})
+it("não aceita campos internos em um registro de página sem projeção", () => {
+  const row = {
+    ...offer,
+    shipping: { logistic_type: "xd_drop_off", additional_type: "self_service" },
+  }
+  expect(page(markup([row]))("MLB111", 290.5, 42)?.flexActive).not.toBe(true)
+})
 it.each([
   { shipping_tags: ["self_service_in"] },
   { shippingTags: ["self_service_in"] },

@@ -147,6 +147,7 @@ it("isola strings, valida o formato e só registra código e modalidade", () => 
   expect(parse(html, (...args) => events.push(args))).toEqual(["cross_docking"])
   expect(events).toEqual([
     [row.itemId, "tags_absent", []],
+    [row.itemId, "promise_absent", []],
     [row.itemId, "selected_ok", ["cross_docking"]],
   ])
   expect(
@@ -262,4 +263,110 @@ it("ignora o Flex sugerido na promessa com várias unidades", () => {
   expect(readDelivery({ address_options: [flexDelivery] }, { quantity: 2 })).toEqual([
     "xd_drop_off",
   ])
+})
+
+it.each(["xd_drop_off", "cross_docking"])(
+  "conserva %s e Flex declarados em campos separados da mesma oferta",
+  (carrier) => {
+    for (const [primary, secondary] of [
+      [carrier, "self_service"],
+      ["self_service", carrier],
+    ]) {
+      const data = { ...base, logistic_type: primary, shipping: { logistic_type: secondary } }
+      expect(parse(nordic(state(data)))).toEqual([carrier, "self_service"])
+      expect(parse(nordic(state({ ...data, shipping_tags: ["self_service_out"] })))).toEqual([])
+      expect(parse(nordic(state({ ...data, shipping_mode: "me1" })))).toEqual([])
+      expect(parse(nordic(state({ ...data, seller_id: 998 })))).toEqual([])
+      expect(parse(nordic(state({ ...data, item_id: "MLB123" })))).toEqual([])
+      expect(parse(nordic(state({ ...data, shipping_logistic_type: "fulfillment" })))).toEqual([])
+    }
+  },
+)
+
+it("lê a unidade como texto decimal canônico sem aceitar coerção de quantidade", () => {
+  const promise = {
+    address_options: [{ ...flexDelivery, quantity: "1", origins: [{ item_quantity: "1" }] }],
+  }
+  expect(readDelivery(promise, { item_quantity: "1" })).toEqual(["xd_drop_off", "self_service"])
+  for (const value of ["01", "1.0", true, "2", ["1"], "1 unidade", 2])
+    expect(readDelivery(promise, { item_quantity: value })).toEqual(["xd_drop_off"])
+})
+
+it("registra os bloqueios simultâneos de Flex sem copiar dados privados", () => {
+  const events: unknown[] = []
+  const promise = {
+    showing_cart_promise: true,
+    showing_upselling: true,
+    destination_data: { country: { id: "privado" } },
+    address_options: [
+      {
+        ...flexDelivery,
+        seller_id: 123,
+        enabled: false,
+        origins: [{ item_quantity: 2, city: "privado" }],
+      },
+    ],
+  }
+  expect(readDelivery(promise, { quantity: 3 }, (...args) => events.push(args))).toEqual([
+    "xd_drop_off",
+  ])
+  for (const code of [
+    "promise_flex_seen",
+    "promise_flex_blocked",
+    "promise_cart",
+    "promise_upsell",
+    "promise_country",
+    "promise_seller",
+    "promise_unavailable",
+    "promise_quantity",
+    "promise_origin",
+  ])
+    expect(events).toContainEqual([row.itemId, code, []])
+  expect(events).not.toContainEqual([row.itemId, "promise_flex", []])
+  expect(JSON.stringify(events)).not.toMatch(/privado|123|city|destination_data/)
+})
+
+it.each([
+  [{}, "promise_options_absent"],
+  [{ address_options: "privado" }, "promise_options_format"],
+  [{ address_options: Array(65).fill(flexDelivery) }, "promise_options_large"],
+  [{ address_options: [] }, "promise_empty"],
+  [{ address_options: [{ method_type: "same_day" }] }, "promise_no_type"],
+  [{ address_options: [{ logistic_type: "cross_docking" }] }, "promise_other"],
+  [{ address_options: [{ ...flexDelivery, origins: [{}, {}] }] }, "promise_origin_multiple"],
+  [{ address_options: [{ ...flexDelivery, variation_id: "123" }] }, "promise_variant"],
+  [{ address_options: [{ ...flexDelivery, site_id: "MLM" }] }, "promise_site"],
+  [{ address_options: [{ ...flexDelivery, item_id: "MLB999" }] }, "promise_item"],
+  [{ address_options: [{ ...flexDelivery, catalog_product_id: "MLB999" }] }, "promise_catalog"],
+  [{ address_options: [{ ...flexDelivery, shipping_mode: "me1" }] }, "promise_mode"],
+  [{ address_options: [{ ...flexDelivery, price: { currency_id: "ARS" } }] }, "promise_currency"],
+] as const)("indica a causa específica da opção sem aceitar Flex %#", (promise, reason) => {
+  const events: unknown[] = []
+  expect(readDelivery(promise, {}, (...args) => events.push(args))).toEqual(["xd_drop_off"])
+  expect(events).toContainEqual([row.itemId, reason, []])
+  expect(events).not.toContainEqual([row.itemId, "promise_flex", []])
+})
+it("uma entrega inválida não contamina outra opção Flex habilitada", () => {
+  const calls: unknown[] = []
+  expect(
+    readDelivery(
+      { address_options: [{ ...flexDelivery, available: false }, flexDelivery] },
+      {},
+      (...args) => calls.push(args),
+    ),
+  ).toEqual(["xd_drop_off", "self_service"])
+  expect(calls).toContainEqual([row.itemId, "promise_flex", []])
+  expect(calls).not.toContainEqual([row.itemId, "promise_flex_blocked", []])
+})
+
+it.each([
+  { item_id: "MLB88" },
+  { seller_id: "77" },
+  { catalog_product_id: "MLB9" },
+  { enabled: false },
+  { variation_id: 22 },
+  { quantity: 2 },
+])("rejeita declaração de Flex em outro contexto de envio %#", (attrs) => {
+  const shipping = { logistic_type: "self_service", ...attrs }
+  expect(parse(nordic(state({ ...base, shipping })))).toEqual([])
 })

@@ -58,6 +58,38 @@ it("ignora sugestões antigas por prazo e registra a Coleta confirmada", () => {
   expect(latest.resumo.comModalidadeEspecifica).toBe(1)
 })
 
+it("separa fichas reaproveitadas de novas consultas e registra a origem", () => {
+  const { read, report } = setup()
+  const source = "Ficha recente nesta aba (até 60 s)"
+  report.individual("MLB12", "page_reused")
+  report.update([{ ...sample, modeSource: source, flexSource: source }])
+  const data = read().report
+  expect(data.leituraIndividual).toMatchObject({ reaproveitadas: 1, solicitadas: 0 })
+  expect(data.anuncios[0].origemDasEtiquetas).toMatchObject({ Flex: source })
+})
+
+it("separa o teto de consultas de uma interrupção por tempo ou volume de dados", () => {
+  const { read, report } = setup()
+  report.update([sample, { itemId: "MLB13", modes: [] }, { itemId: "MLB14", modes: [] }])
+  report.individual("MLB12", "page_request")
+  report.individual("MLB13", "page_cap")
+  report.individual("MLB13", "page_cap")
+  report.individual("MLB15", "page_cap")
+  expect(read().report.leituraIndividual).toMatchObject({
+    solicitadas: 1,
+    foraPorLimiteDeConsultas: 1,
+    tempoEsgotado: false,
+    limiteTotalAtingido: false,
+  })
+  report.individual(null, "page_limit")
+  expect(read().report.leituraIndividual).toMatchObject({
+    solicitadas: 1,
+    foraPorLimiteDeConsultas: 1,
+    tempoEsgotado: true,
+    limiteTotalAtingido: false,
+  })
+})
+
 it("separa o corte do relatório dos limites de página e conta apenas anúncios da tabela", () => {
   const { read, report } = setup()
   report.update([sample, ...["MLB13", "MLB14", "MLB15"].map((itemId) => ({ itemId, modes: [] }))])
@@ -94,7 +126,7 @@ it("separa o corte do relatório dos limites de página e conta apenas anúncios
   })
   expect(read().report.anuncios[1].fontes.individual).toContain("Preço em outros meios conferido")
   expect(read().report.anuncios[2].fontes.individual[1]).toMatch(/4 MB/)
-  expect(read().report.geral.individual[0]).toMatch(/24 MB/)
+  expect(read().report.geral.individual[0]).toMatch(/120 MB/)
 })
 
 it("distingue oferta sem registro de serviço declarado no detalhe e não exporta o bloco original", () => {
@@ -244,4 +276,30 @@ it("distingue Flex inativo de ausente e divergente, mesmo com Agência confirmad
   ])
   expect(entries[2].fontes.individual[0]).toContain("Flex divergente")
   expect(entries[3].fontes.individual[0]).toContain("Flex explícito")
+})
+
+it("distingue a presença de Flex nas opções do resultado validado por anúncio", () => {
+  const { read, report } = setup()
+  report.update([
+    sample,
+    { itemId: "MLB13", modes: ["xd_drop_off"] },
+    { itemId: "MLB14", modes: ["cross_docking"] },
+  ])
+  for (const id of ["MLB12", "MLB13", "MLB15"]) report.individual(id, "promise_flex_seen")
+  report.individual("MLB12", "promise_flex")
+  report.individual("MLB13", "promise_flex_seen")
+  report.individual("MLB13", "promise_cart", { destination: "privado", price: "privado" })
+  report.individual("MLB13", "promise_quantity")
+  report.individual("MLB13", "promise_flex_blocked")
+  report.individual("MLB14", "promise_options_absent")
+  const result = read().report
+  expect(result.leituraIndividual).toMatchObject({
+    fichasComFlexNasOpcoes: 2,
+    fichasComFlexValidadoNasOpcoes: 1,
+    fichasComFlexDescartadoNasOpcoes: 1,
+  })
+  expect(result.anuncios[1].situacaoFlex).toBe("não confirmado")
+  expect(result.anuncios[1].fontes.individual).toHaveLength(4)
+  expect(result.anuncios[2].fontes.individual[0]).toContain("sem lista")
+  expect(JSON.stringify(result)).not.toContain("privado")
 })

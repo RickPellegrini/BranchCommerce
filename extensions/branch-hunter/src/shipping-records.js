@@ -119,12 +119,12 @@
       tags.every((tag) => tag === "mandatory_free_shipping" || tag === "free_shipping")
     )
   }
-  function service(shipping) {
+  function service(shipping, pairedFlex = false) {
     if (!shipping || typeof shipping !== "object" || Array.isArray(shipping)) return null
     const { mode, logistic_type: type, tags = [] } = shipping
     if (!Array.isArray(tags) || tags.length > 64 || tags.some((t) => typeof t !== "string"))
       return null
-    const enabled = type === "self_service" || tags.includes("self_service_in")
+    const enabled = pairedFlex || type === "self_service" || tags.includes("self_service_in")
     const disabled = tags.includes("self_service_out") || tags.includes("self_service_available")
     // Distinguish conflicting declarations from an absent or unknown service.
     if (enabled && (disabled || (mode != null && mode !== "me2"))) return false
@@ -323,7 +323,10 @@
           typeof row.price === "string" && /^\d+(?:\.\d{1,2})?$/.test(row.price)
             ? Number(row.price)
             : row.price
-        const signal = service(row.shipping)
+        const signal = service(
+          row.shipping,
+          rows === projected && row.shipping?.additional_type === "self_service",
+        )
         const prior = records.get(id)
         // A rejection is sticky within this document, even if a later script
         // repeats the same listing with seemingly valid shipping information.

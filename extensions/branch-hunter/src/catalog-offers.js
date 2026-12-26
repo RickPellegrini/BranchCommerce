@@ -42,6 +42,9 @@
  #offers #offerHistoryList span{text-align:right}
  #offers #offerEmpty{padding:18px;color:var(--muted);text-align:center}
  #offers .foot{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--stroke);font-size:12px;color:var(--muted);background:#fafbfe}
+ #offers #modeProgress:not(:empty){font-variant-numeric:tabular-nums;color:#384c91;font-weight:600}
+ #offers #modeProgress:empty{display:none}
+ #offers #modeCoverage:not(:empty)::before{content:"Com selo "}
  #offers #offerLink{display:block;text-align:center;font-size:12px;font-weight:600}
  #moreOffers{margin:12px auto}
 
@@ -144,7 +147,7 @@
  <thead><tr><th scope="col">Vendedor</th><th scope="col">Preço</th><th scope="col" id="colStock" class="number">Estoque<small class="coverage" id="stockProgress"></small></th><th scope="col" id="colDelivery">Entrega</th><th scope="col" id="colMode">Logística<small class="coverage" id="modeCoverage"></small></th><th scope="col" id="colSold" class="number">Vendidos</th><th scope="col" id="colPlan">Anúncio</th></tr></thead>
  <tbody id="offerRows"></tbody></table>
  <button type="button" id="moreOffers" hidden>Carregar mais</button></div>
- <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
+ <div class="foot" id="offerFoot" hidden><span id="offerTime"></span><span id="modeProgress" title="Consultas individuais de logística para a lista completa. Uma consulta pode terminar sem confirmar a modalidade."></span><a id="offerLink" target="_blank" rel="noopener noreferrer" hidden>Ver ofertas no Mercado Livre ↗</a></div>
  </dialog>`
   const origin = "https://www.mercadolivre.com.br"
   const levels = {
@@ -1025,6 +1028,7 @@
     const matchesFilters = (row) =>
       filters.every(([select, , keys]) => !select.value || keys(row).includes(select.value))
     const stockBusy = (active) => $("colStock").setAttribute("aria-busy", String(active))
+    const reuse = globalThis.BranchOfferReuse?.create()
     let generation = 0,
       controller
     const close = () => {
@@ -1035,6 +1039,7 @@
     }
     const reset = (offer = {}) => {
       close()
+      reuse?.clear()
       globalThis.BranchShippingReport?.clear()
       trigger.hidden = !(offer.product_id || offer.item_id)
     }
@@ -1192,6 +1197,7 @@
       const stockCells = new Map()
       const shippingChecks = new Map()
       const shippingCells = new Map()
+      const modeCells = new Map()
       function explainMode(cell, reason) {
         cell.title =
           (itemAccess === "denied" ? "A API recusou os detalhes dos anúncios consultados. " : "") +
@@ -1384,9 +1390,11 @@
             : !!last?.flexDenied
           if (!card.individual && (card.flexActive === false || card.flexConflict))
             trace?.(card.itemId, "quantity_flex_ignored")
-          const source = card.individual
-            ? "Página individual do anúncio"
-            : "Página da oferta durante a conferência de estoque"
+          const source = card.reused
+            ? "Ficha recente nesta aba (até 60 s)"
+            : card.individual
+              ? "Página individual do anúncio"
+              : "Página da oferta durante a conferência de estoque"
           observed.set(card.itemId, {
             me2,
             me2Source: last?.me2Source ?? (card.me2 ? source : null),
@@ -1411,11 +1419,12 @@
           )
             dirty = true
         }
-        if (dirty) paint()
+        if (dirty) paint(true, !resetQuantities)
       }
       function clear() {
         stockCells.clear()
         shippingCells.clear()
+        modeCells.clear()
         body.replaceChildren()
         $("offerTable").hidden =
           $("offerFilters").hidden =
@@ -1434,14 +1443,94 @@
       status.textContent = "Consultando ofertas…"
       $("offerTime").textContent = ""
       $("stockProgress").textContent = ""
+      const progressLabel = $("modeProgress")
+      if (progressLabel) progressLabel.textContent = ""
+      function showProgress({ state, requests, total, reused }) {
+        if (!progressLabel || seq !== generation || signal.aborted) return
+        const recent = reused ? reused + (reused === 1 ? " ficha recente" : " fichas recentes") : ""
+        const counters = requests + "/" + total
+        const label =
+          state === "cooldown"
+            ? "Aguardando nova consulta"
+            : state === "interrupted"
+              ? "Consulta interrompida · " + counters
+              : state === "running"
+                ? "Fichas consultadas " + counters
+                : ""
+        progressLabel.textContent = [label, recent].filter(Boolean).join(" · ")
+      }
       modal.showModal()
       stockBusy(true)
       signal.addEventListener("abort", () => stockBusy(false), { once: true })
-      function paint(updateFilters = true) {
+      function modeKey(row) {
+        return JSON.stringify([
+          row.modes,
+          row.flexConflict,
+          row.unclearMode,
+          row.flexViaTurbo,
+          row.flexActive,
+          row.modeSource,
+          row.flexSource,
+        ])
+      }
+      function renderModes(target, row) {
+        modeCells.set(row.itemId, { target, key: modeKey(row) })
+        shippingCells.delete(row.itemId)
+        target.replaceChildren()
+        target.textContent = ""
+        target.className = ""
+        target.title = ""
+        target.ariaLabel = null
+        if (!row.modes.length) {
+          const conflict = row.unclearMode || row.flexConflict
+          const reason = conflict
+            ? "Fontes divergentes para este anúncio."
+            : (shippingChecks.get(row.itemId) ??
+              "A oferta não identifica a modalidade. Só o prazo não confirma Flex, Coleta ou Agência.")
+          target.className = "unknownService"
+          target.textContent = conflict ? "Divergente" : "N/D"
+          if (!conflict) shippingCells.set(row.itemId, target)
+          explainMode(target, reason)
+        }
+        for (const mode of row.modes) {
+          const pill = add(target, "span", modes[mode], "pill " + mode)
+          pill.title =
+            mode === "turbo" && row.flexViaTurbo
+              ? row.modeSource +
+                " · Envios Turbo exige Flex ativo. A modalidade da entrega depende do destino."
+              : mode === "no_flex"
+                ? "A API de anúncios informou que o Flex está inativo neste anúncio. A modalidade principal não foi identificada."
+                : mode === "me2"
+                  ? row.modeSource + " · Mercado Envios. O anúncio não especifica a modalidade."
+                  : mode === "self_service"
+                    ? row.flexSource + " · Flex ativo no anúncio. A entrega depende do destino."
+                    : row.modeSource + " · " + modes[mode]
+          if (row.flexConflict || row.unclearMode) {
+            pill.title += row.flexConflict
+              ? " Há divergência sobre o Flex."
+              : " Há divergência sobre a modalidade principal."
+            pill.ariaLabel = modes[mode] + ". " + pill.title
+          } else if (
+            ["xd_drop_off", "cross_docking", "fulfillment", "drop_off"].includes(mode) &&
+            row.flexActive !== true
+          ) {
+            pill.title +=
+              row.flexActive === false ? " · Flex inativo neste anúncio" : " · Flex não confirmado"
+            pill.ariaLabel = modes[mode] + ". " + pill.title
+          }
+          if (mode === "fulfillment")
+            pill.insertAdjacentHTML(
+              "afterbegin",
+              '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
+            )
+        }
+      }
+      function paint(updateFilters = true, shippingOnly = false) {
         const all = mergedRows()
         report?.update(all)
         if (updateFilters)
           for (const [select, name, keys, label] of filters) {
+            if (shippingOnly && select !== $("byMode")) continue
             const selected = select.value,
               choices = new Map()
             for (const row of all)
@@ -1504,9 +1593,23 @@
           colSold: all.some((r) => Number.isSafeInteger(r.sold) && r.sold >= 0),
           colPlan: all.some((r) => labelFor(plans, r.plan)),
         }
+        // Keep focus, scroll and stock cells stable while shipment evidence arrives.
+        // Changing the filtered set still requires rendering the matching rows.
+        if (
+          shippingOnly &&
+          list.length === modeCells.size &&
+          list.every((row) => modeCells.has(row.itemId))
+        ) {
+          for (const row of list) {
+            const previous = modeCells.get(row.itemId)
+            if (previous.key !== modeKey(row)) renderModes(previous.target, row)
+          }
+          return
+        }
         for (const [key, shown] of Object.entries(fields)) $(key).hidden = !shown
         stockCells.clear()
         shippingCells.clear()
+        modeCells.clear()
         body.replaceChildren()
         for (const row of list) {
           const tr = add(body, "tr", "", row.winner ? "winner" : row.featured ? "featured" : "")
@@ -1534,51 +1637,7 @@
               "preparation",
             )
           const target = cell(tr, fields.colMode, row.modes.length ? "" : null)
-          if (!row.modes.length) {
-            const conflict = row.unclearMode || row.flexConflict
-            const reason = conflict
-              ? "Fontes divergentes para este anúncio."
-              : (shippingChecks.get(row.itemId) ??
-                "A oferta não identifica a modalidade. Só o prazo não confirma Flex, Coleta ou Agência.")
-            target.className = "unknownService"
-            target.textContent = conflict ? "Divergente" : "N/D"
-            if (!conflict) shippingCells.set(row.itemId, target)
-            explainMode(target, reason)
-          }
-          for (const mode of row.modes) {
-            const pill = add(target, "span", modes[mode], "pill " + mode)
-            pill.title =
-              mode === "turbo" && row.flexViaTurbo
-                ? row.modeSource +
-                  " · Envios Turbo exige Flex ativo. A modalidade da entrega depende do destino."
-                : mode === "no_flex"
-                  ? "A API de anúncios informou que o Flex está inativo neste anúncio. A modalidade principal não foi identificada."
-                  : mode === "me2"
-                    ? row.modeSource + " · Mercado Envios. O anúncio não especifica a modalidade."
-                    : mode === "self_service"
-                      ? row.flexSource + " · Flex ativo no anúncio. A entrega depende do destino."
-                      : row.modeSource + " · " + modes[mode]
-            if (row.flexConflict || row.unclearMode) {
-              pill.title += row.flexConflict
-                ? " Há divergência sobre o Flex."
-                : " Há divergência sobre a modalidade principal."
-              pill.ariaLabel = modes[mode] + ". " + pill.title
-            } else if (
-              ["xd_drop_off", "cross_docking", "fulfillment", "drop_off"].includes(mode) &&
-              row.flexActive !== true
-            ) {
-              pill.title +=
-                row.flexActive === false
-                  ? " · Flex inativo neste anúncio"
-                  : " · Flex não confirmado"
-              pill.ariaLabel = modes[mode] + ". " + pill.title
-            }
-            if (mode === "fulfillment")
-              pill.insertAdjacentHTML(
-                "afterbegin",
-                '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
-              )
-          }
+          renderModes(target, row)
           cell(
             tr,
             fields.colSold,
@@ -1925,6 +1984,10 @@
               .then(() =>
                 globalThis.BranchOfferPage.scan({
                   trace: report?.individual,
+                  product,
+                  organizationId: org,
+                  reuse,
+                  progress: showProgress,
                   base: { ...base, cards: visible },
                   rows: mergedRows().sort(rank),
                   signal,

@@ -103,7 +103,48 @@
       record.shippingLogisticType,
     ].filter((x) => x != null)
     const modes = [source?.mode, record.shipping_mode, record.shippingMode].filter((x) => x != null)
-    if (new Set(types).size > 1 || new Set(modes).size > 1) return null
+    if (new Set(modes).size > 1) return null
+    // Only combine signals from two distinct fields of this exact offer.
+    // Aliases of the same field must agree. Never inherit a seller-wide service.
+    const declared = new Set(types)
+    const dual =
+      declared.size === 2 &&
+      declared.has("self_service") &&
+      (declared.has("xd_drop_off") || declared.has("cross_docking"))
+    if (declared.size > 1 && !dual) return null
+    if (dual) {
+      if (
+        !source ||
+        !(source.logistic_type ?? source.logisticType) ||
+        !(record.shipping_logistic_type ?? record.shippingLogisticType) ||
+        (source.logistic_type != null &&
+          source.logisticType != null &&
+          source.logistic_type !== source.logisticType) ||
+        (record.shipping_logistic_type != null &&
+          record.shippingLogisticType != null &&
+          record.shipping_logistic_type !== record.shippingLogisticType) ||
+        [record.quantity, record.item_quantity, source.quantity, source.item_quantity].some(
+          (v) => v != null && v !== 1 && v !== "1",
+        ) ||
+        [source.item_id, source.itemId].some((v) => v != null && v !== item) ||
+        [source.catalog_product_id, source.catalogProductId].some(
+          (v) => v != null && v !== product,
+        ) ||
+        [source.seller_id, source.sellerId, source.seller?.id].some(
+          (v) =>
+            v != null &&
+            ((typeof v !== "string" && !Number.isSafeInteger(v)) || String(v) !== String(seller)),
+        ) ||
+        source.variation_id != null ||
+        source.variationId != null ||
+        (source.site_id != null && source.site_id !== "MLB") ||
+        (source.enabled != null && source.enabled !== true) ||
+        (source.available != null && source.available !== true) ||
+        (source.status != null && !["active", "available"].includes(source.status))
+      )
+        return null
+      declared.delete("self_service")
+    }
     // Only direct shipping fields on this listing. Preserve negative tags
     // alongside positive ones so the records reader rejects conflicting Flex.
     const tags = new Set()
@@ -120,7 +161,12 @@
       catalog_product_id: product,
       price,
       currency_id: "BRL",
-      shipping: { mode: modes[0], logistic_type: types[0], tags: [...tags] },
+      shipping: {
+        mode: modes[0],
+        logistic_type: [...declared][0],
+        tags: [...tags],
+        ...(dual ? { additional_type: "self_service" } : {}),
+      },
     }
   }
   function collect(doc, product, report) {

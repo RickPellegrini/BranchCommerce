@@ -44,6 +44,8 @@
     if (activeUrl) unmount()
     else existing?.remove()
     const url = (activeUrl = location.href)
+    const manifest = chrome.runtime.getManifest()
+    const release = manifest.version_name || manifest.version
     const host = document.createElement("section")
     host.id = hostId
     const shadow = host.attachShadow({ mode: "closed" })
@@ -214,7 +216,7 @@
       }
     </style>
     <article aria-label="Calculadora Branch Hunter" lang="pt-BR">
-      <header>${icon("calculator")}Calculadora<span id="pageKind">${page.typeBadge(type)}</span><span class="brand" aria-label="Branch Hunter ${chrome.runtime.getManifest().version}"><b aria-hidden="true">b.</b><span class="brand-name">Branch Hunter</span><small>${chrome.runtime.getManifest().version}</small></span></header>
+      <header>${icon("calculator")}Calculadora<span id="pageKind">${page.typeBadge(type)}</span><span class="brand" aria-label="Branch Hunter ${release}"><b aria-hidden="true">b.</b><span class="brand-name">Branch Hunter</span><small>${release}</small></span></header>
       <div class="pair">
         ${field("price", "Preço de venda")}
         ${field("cost", "Custo do produto")}
