@@ -274,6 +274,12 @@
       flexActive,
       unclearMode,
       flexConflict,
+      productFlexAvailable:
+        api?.productFlex === "available" &&
+        flexActive == null &&
+        !flexConflict &&
+        !unclearMode &&
+        !["custom", "me1", "turbo"].includes(logistics),
       flexViaTurbo: logistics === "turbo" && flexActive == null && !flexConflict,
       modeSource:
         officialBase || (api?.me2 && !logistics)

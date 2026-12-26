@@ -3868,3 +3868,60 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     }
   }, 30000)
 })
+
+// Real public catalog IDs. Shipping, costs and service access below are fixtures.
+it.each([
+  ["Arno Ultragliss Plus", "MLB68773047", 269.99],
+  ["Moto G06", "MLB79484490", 776],
+  ["Tapo C320WS", "MLB19693785", 329.99],
+  ["Mondial VSP40C", "MLB27577458", 198],
+] as const)(
+  "separa o Flex no produto e mantém o cálculo ao abrir concorrentes em %s",
+  async (title, productId, price) => {
+    const route = new URL("https://www.mercadolivre.com.br/produto/p/" + productId)
+    const { widgets, input, text, sendMessage } = calculator(
+      title,
+      price,
+      () => ({ fee: 20, shippingEstimate: { source: "item", cost: 20 } }),
+      undefined,
+      route,
+    )
+    await vi.advanceTimersByTimeAsync(25)
+    input("cost", "100,00")
+    const value = text("profit")
+    expect(value).toBe("R$ " + (price - 140).toFixed(2).replace(".", ","))
+    const base = {
+      itemId: "MLB1",
+      sellerId: "14",
+      nickname: "A",
+      price,
+      logistics: "xd_drop_off",
+      productFlex: "available",
+    }
+    sendMessage.mockResolvedValueOnce({
+      ok: true,
+      organizationId: "org",
+      productId,
+      offers: [
+        base,
+        { ...base, itemId: "MLB2", price: price + 1, flexActive: true },
+        { ...base, itemId: "MLB3", price: price + 2, flexActive: false },
+        { ...base, itemId: "MLB4", price: price + 3, productFlex: "denied" },
+      ],
+    })
+    await widgets.seeOffers.onclick?.()
+    const badges = () =>
+      widgets.offerRows.children.map((r) => r.children[4].children.map((el) => el.textContent))
+    expect(badges()).toEqual([
+      ["Agência", "Flex no produto"],
+      ["Agência", "Flex"],
+      ["Agência"],
+      ["Agência"],
+    ])
+    widgets.byMode.value = "self_service"
+    widgets.byMode.onchange?.()
+    expect(badges()).toEqual([["Agência", "Flex"]])
+    widgets.closeOffers.onclick?.()
+    expect(text("profit")).toBe(value)
+  },
+)

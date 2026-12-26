@@ -704,6 +704,7 @@ it("permite testar a quantidade da raiz da ficha sem liberar quantidade de entre
   const traces: unknown[] = []
   expect(parse(primary + additional(), (_, code) => traces.push(code))).toEqual(["cross_docking"])
   expect(traces).toContain("inline_root_only")
+  expect(traces).toContain("inline_probe_run")
   for (const changes of [
     { item_quantity: 3 },
     { shipping: { quantity: 2 } },
@@ -717,3 +718,21 @@ it("permite testar a quantidade da raiz da ficha sem liberar quantidade de entre
     expect(logs).not.toContain("inline_root_only")
   }
 })
+
+it.each([
+  [undefined, "", "inline_up_blank"],
+  [undefined, 55, "inline_up_format"],
+  ["MLBU55", "MLBU56", "inline_up_conflict"],
+  ["", "MLBU56", "inline_up_mixed"],
+] as const)(
+  "separa a causa de UP recusado sem aceitar o Flex nem registrar IDs %#",
+  (first, second, reason) => {
+    const logs: unknown[] = []
+    const html =
+      nordic({ ...state(base), user_product_id: first }) +
+      additional({ user_product_id: second, quantity: 3 })
+    expect(parse(html, (_, code) => logs.push(code))).toEqual(["cross_docking"])
+    expect(logs).toEqual(expect.arrayContaining(["inline_up_invalid", reason]))
+    expect(JSON.stringify(logs)).not.toMatch(/MLBU|inline_probe_run|inline_root_only/)
+  },
+)

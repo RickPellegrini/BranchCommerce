@@ -22,6 +22,25 @@
     no_flex: "Sem Flex",
   }
   const messages = {
+    up_no_source: "Consulta de serviços sem oferta validada pela API para obter o User Product",
+    up_available:
+      "Flex listado para o produto do vendedor. A ativação no anúncio requer confirmação separada",
+    up_not_listed: "Serviços do produto sem confirmação de Flex",
+    up_invalid: "Resposta de serviços incompatível com o produto do vendedor",
+    up_auth: "Autorização recusada ao consultar serviços do produto (401)",
+    up_denied: "Acesso negado aos serviços do produto (403)",
+    up_rate_limited: "Limite de consultas de serviços do produto atingido (429)",
+    up_unavailable: "Serviços do produto indisponíveis",
+    up_timeout: "Tempo esgotado na consulta de serviços do produto",
+    up_skipped: "Consulta de serviços interrompida ou fora do limite",
+    up_missing_up: "A resposta da API não trouxe o identificador de User Product",
+    up_invalid_up: "Identificador de User Product em formato inesperado na API",
+    up_conflict_up: "Os identificadores do produto ou do vendedor divergem na API",
+    inline_up_blank: "Campo de User Product vazio na página",
+    inline_up_format: "Campo de User Product fora do formato esperado na página",
+    inline_up_conflict: "Mais de um identificador de User Product válido na página",
+    inline_up_mixed: "Identificador válido junto de outro valor vazio ou inválido na página",
+    inline_probe_run: "Simulação local sem quantidade da raiz executada",
     flex_request: "Solicitada a situação do Flex para este anúncio",
     flex_active: "Flex ativo na consulta do anúncio",
     flex_inactive: "Flex inativo na consulta do anúncio",
@@ -388,6 +407,9 @@
         shown.filter(({ anuncio }) =>
           codes.some((code) => entries.get(anuncio).individual.has(code)),
         ).length
+      const services = (...codes) =>
+        shown.filter((r) => codes.some((code) => r.fontes.api?.includes(messages["up_" + code])))
+          .length
       const specific = shown.filter((r) =>
         r.etiquetas.some((k) => k !== modes.no_flex && k !== modes.me2),
       ).length
@@ -408,6 +430,21 @@
           comModalidadeEspecifica: specific,
           apenasGenericaOuSemFlex: shown.filter((r) => r.etiquetas.length).length - specific,
           semEtiqueta: shown.filter((r) => !r.etiquetas.length).length,
+        },
+        servicosDoProduto: {
+          anunciosComFlexNoProduto: services("available"),
+          anunciosSemFlexListado: services("not_listed"),
+          semIdentificadorNaApi: services("missing_up"),
+          identificadorInvalidoOuDivergente: services("invalid_up", "conflict_up"),
+          acessoNegado: services("denied"),
+          naoConsultadosPorLimiteOuInterrupcao: services("skipped"),
+          consultaInconclusiva: services(
+            "invalid",
+            "unavailable",
+            "timeout",
+            "auth",
+            "rate_limited",
+          ),
         },
         consultaFlex: {
           ativos: shown.filter((r) => r.situacaoFlex === "ativo").length,
@@ -448,11 +485,16 @@
             "inline_item_quantity",
             "inline_shipping_quantity",
           ),
+          simulacoesSemQuantidadeRaizExecutadas: count("inline_probe_run"),
           fichasComFlexNaSimulacaoSemQuantidadeRaiz: count("inline_root_only"),
           fichasComPerfilIncompativel: count("page_profile_name"),
           fichasComFlexNoEvento: count("inline_flex"),
           fichasComEventoDescartado: count("inline_rejected", "inline_invalid"),
           fichasComUserProduct: count("selected_user_product"),
+          fichasComCampoVazio: count("inline_up_blank"),
+          fichasComUserProductForaDoFormato: count("inline_up_format"),
+          fichasComUserProductsDivergentes: count("inline_up_conflict"),
+          fichasComUserProductMisturado: count("inline_up_mixed"),
           fichasComFlexNasOpcoes: count("promise_flex_seen"),
           fichasComFlexValidadoNasOpcoes: count("promise_flex"),
           fichasComFlexDescartadoNasOpcoes: count("promise_flex_blocked"),

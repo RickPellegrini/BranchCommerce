@@ -83,20 +83,20 @@ function scan(count: number, next: (index: number) => Response, challenge = fals
     trace,
   })
   async function finish() {
-    await vi.advanceTimersByTimeAsync(31_000)
+    await vi.advanceTimersByTimeAsync(181_000)
     await task
   }
   return { finish, parsed, times, trace, controller }
 }
 
-it("lê dez ofertas de 1,6 MB sem aumentar o teto de chamadas ou reduzir o intervalo", async () => {
+it("lê 50 ofertas de 1,6 MB e respeita 1.350 ms entre chamadas", async () => {
   const chunk = new Uint8Array(1_600_000)
-  const run = scan(11, () => stream([chunk]).response)
+  const run = scan(51, () => stream([chunk]).response)
   await run.finish()
-  expect(run.times).toEqual(Array.from({ length: 10 }, (_, i) => (i + 1) * 1350))
-  expect(run.parsed).toHaveLength(10)
-  expect(run.trace).toHaveBeenCalledWith("MLB9", "page_read")
-  expect(run.trace).toHaveBeenCalledWith("MLB11", "page_cap")
+  expect(run.times).toEqual(Array.from({ length: 50 }, (_, i) => (i + 1) * 1350))
+  expect(run.parsed).toHaveLength(50)
+  expect(run.trace).toHaveBeenCalledWith("MLB50", "page_read")
+  expect(run.trace).toHaveBeenCalledWith("MLB51", "page_cap")
 })
 
 it("cancela a página grande, mesmo com compressão, e decodifica UTF-8 dividido na próxima", async () => {
@@ -125,30 +125,30 @@ it("descarta o documento grande declarado sem aguardar o corpo", async () => {
   expect(run.parsed).toEqual(["ok"])
 })
 
-it("encerra ao gastar exatamente 24 MB sem solicitar outra página", async () => {
+it("encerra ao gastar exatamente 120 MB sem solicitar outra página", async () => {
   const chunk = new Uint8Array(4_000_000)
-  const run = scan(8, () => stream([chunk]).response)
+  const run = scan(32, () => stream([chunk]).response)
   await run.finish()
-  expect(run.parsed).toHaveLength(6)
-  expect(run.times).toHaveLength(6)
+  expect(run.parsed).toHaveLength(30)
+  expect(run.times).toHaveLength(30)
   expect(run.trace).toHaveBeenCalledWith(null, "page_size_total")
-  expect(run.trace).toHaveBeenCalledWith("MLB7", "page_size_total")
-  expect(run.trace).toHaveBeenCalledWith("MLB8", "page_skip")
+  expect(run.trace).toHaveBeenCalledWith("MLB31", "page_size_total")
+  expect(run.trace).toHaveBeenCalledWith("MLB32", "page_skip")
 })
 
 it("contabiliza bytes de uma página descartada e interrompe o fluxo que excede o total", async () => {
   const chunk = new Uint8Array(4_000_000)
   const last = stream([chunk], {}, true)
-  const run = scan(7, (i) => {
+  const run = scan(31, (i) => {
     if (i === 0) return stream([chunk, encode("x")]).response
-    if (i === 5) return last.response
+    if (i === 29) return last.response
     return stream([chunk]).response
   })
   await run.finish()
-  expect(run.parsed).toHaveLength(4)
+  expect(run.parsed).toHaveLength(28)
   expect(last.cancel).toHaveBeenCalledOnce()
-  expect(run.trace).toHaveBeenCalledWith("MLB6", "page_size_total")
-  expect(run.trace).toHaveBeenCalledWith("MLB7", "page_skip")
+  expect(run.trace).toHaveBeenCalledWith("MLB30", "page_size_total")
+  expect(run.trace).toHaveBeenCalledWith("MLB31", "page_skip")
 })
 
 it("cancela a leitura em andamento quando a consulta é encerrada", async () => {
@@ -163,21 +163,21 @@ it("cancela a leitura em andamento quando a consulta é encerrada", async () => 
   expect(run.parsed).toEqual([])
 })
 
-it("cancela páginas lentas em 5 s e encerra a varredura inteira em 30 s", async () => {
-  const pending = Array.from({ length: 10 }, () => stream([], {}, true))
-  const run = scan(10, (i) => pending[i].response)
+it("cancela páginas lentas em 5 s e encerra a varredura inteira em 180 s", async () => {
+  const pending = Array.from({ length: 40 }, () => stream([], {}, true))
+  const run = scan(40, (i) => pending[i].response)
   await run.finish()
-  expect(run.times).toHaveLength(6)
+  expect(run.times).toHaveLength(36)
   for (let i = 1; i < run.times.length; i++) {
     const interval = run.times[i] - run.times[i - 1]
     expect(interval).toBeGreaterThanOrEqual(5000)
     expect(interval).toBeLessThanOrEqual(5001)
   }
   expect(run.trace).toHaveBeenCalledWith("MLB1", "page_timeout")
-  expect(run.trace).toHaveBeenCalledWith("MLB6", "page_limit")
-  expect(run.trace).toHaveBeenCalledWith("MLB7", "page_skip")
+  expect(run.trace).toHaveBeenCalledWith("MLB36", "page_limit")
+  expect(run.trace).toHaveBeenCalledWith("MLB37", "page_skip")
   expect(run.parsed).toEqual([])
-  for (const page of pending.slice(0, 6)) expect(page.cancel).toHaveBeenCalledOnce()
+  for (const page of pending.slice(0, 36)) expect(page.cancel).toHaveBeenCalledOnce()
 })
 
 it.each([403, 429, 200])("interrompe a sequência por bloqueio ou desafio (%i)", async (status) => {

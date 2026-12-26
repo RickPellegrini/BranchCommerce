@@ -1,12 +1,16 @@
-# Branch Hunter 0.9.23.1
+# Branch Hunter 0.9.24
 
-Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.23.1 no cabeçalho da calculadora.
+Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.24 no cabeçalho da calculadora.
 
 Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.
 
 Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
 ## Logística
+
+**Flex no produto** indica que o Mercado Livre lista o serviço para o produto daquele vendedor. A etiqueta é tracejada e fica separada do filtro de **Flex** ativo. Ela só aparece enquanto a ativação no anúncio ainda não foi confirmada e desaparece se a verificação retornar ativo, inativo ou divergente.
+
+Na conta piloto, o servidor confere o identificador de User Product fornecido pelo Mercado Livre para a mesma oferta e consulta os serviços disponíveis. A consulta complementar é limitada a 12 produtos distintos, com até duas solicitações simultâneas e 1,8 segundo de prazo total. O relatório distingue ausência de identificador, formato inválido, divergência e recusa de acesso. O identificador fica no servidor. Páginas públicas não fornecem IDs para essa consulta.
 
 A leitura da ficha individual inclui o evento adicional de produto do Mercado Livre (`melidata`). A extensão confere a oferta e o vendedor antes de combinar modalidades. Uma divergência de identidade descarta o evento adicional. A leitura usa a página já recebida e mantém a verificação de estoque separada.
 

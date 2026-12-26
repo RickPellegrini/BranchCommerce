@@ -395,3 +395,31 @@ it("separa indício em evento descartado e simulação de um selo de Flex valida
   expect(output.consultaFlex.semConfirmacao).toBe(2)
   expect(JSON.stringify(output)).not.toMatch(/NAO_EXPORTAR|12345/)
 })
+
+it("distingue disponibilidade por produto, negação e ausência de UP da ativação no anúncio", () => {
+  const { report, read } = setup()
+  const statuses = [
+    "available",
+    "denied",
+    "missing_up",
+    "auth",
+    "not_listed",
+    "conflict_up",
+    "skipped",
+  ]
+  report.update(statuses.map((_, i) => ({ itemId: "MLB" + (i + 10), modes: ["xd_drop_off"] })))
+  statuses.forEach((service, i) => report.api("MLB" + (i + 10), "up_" + service))
+  report.api("MLB10", "up_MLBU123")
+  const data = read().report
+  expect(data.servicosDoProduto).toEqual({
+    anunciosComFlexNoProduto: 1,
+    anunciosSemFlexListado: 1,
+    semIdentificadorNaApi: 1,
+    identificadorInvalidoOuDivergente: 1,
+    acessoNegado: 1,
+    naoConsultadosPorLimiteOuInterrupcao: 1,
+    consultaInconclusiva: 1,
+  })
+  expect(data.consultaFlex).toMatchObject({ ativos: 0, inativos: 0, semConfirmacao: 7 })
+  expect(JSON.stringify(data)).not.toContain("MLBU123")
+})

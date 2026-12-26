@@ -413,8 +413,15 @@
         else if (!owners.length) reasons.push("inline_owner_missing")
         else if (!owners.some((id) => validOwner(id) && String(id) === String(expected)))
           reasons.push("inline_owner_mismatch")
-        if (up.size > 1 || (up.size === 1 && !validUp([...up][0])))
+        if (up.size > 1 || (up.size === 1 && !validUp([...up][0]))) {
           reasons.push("inline_up_invalid")
+          const values = [...up]
+          if (values.some((v) => typeof v === "string" && !v.trim())) finish("inline_up_blank")
+          if (values.some((v) => typeof v !== "string" || (v.trim() && !validUp(v))))
+            finish("inline_up_format")
+          if (values.filter(validUp).length > 1) finish("inline_up_conflict")
+          else if (values.some(validUp)) finish("inline_up_mixed")
+        }
         if (!single({ quantity: extra.quantity })) reasons.push("inline_quantity")
         if (!single({ item_quantity: extra.item_quantity, itemQuantity: extra.itemQuantity }))
           reasons.push("inline_item_quantity")
@@ -436,6 +443,7 @@
           reasons.every((reason) => reason === "inline_quantity") &&
           [...events, extra].some((data) => object(data) && !single({ quantity: data.quantity }))
         ) {
+          finish("inline_probe_run")
           const omitRootCount = (data) => (object(data) ? { ...data, quantity: undefined } : data)
           const probe = [...events, extra].map(omitRootCount)
           const ignore = (_, values = []) => values

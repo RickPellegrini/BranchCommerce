@@ -1,3 +1,4 @@
+import { checkProductServices } from "@/lib/mercadolivre/catalog-shippability"
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
 import { countFailure, failureCounts, itemAccessStatus } from "@/lib/mercadolivre/catalog-flex"
@@ -40,6 +41,7 @@ const query = z
   .strict()
 const listing = z.object({
   id,
+  user_product_id: z.unknown().optional(),
   catalog_product_id: id.nullish(),
   variations: z.array(z.object({ id: numeric, catalog_product_id: id.nullish() })).nullish(),
 })
@@ -51,6 +53,7 @@ const product = z.object({
   buy_box_winner: z
     .object({
       item_id: id,
+      user_product_id: z.unknown().optional(),
       seller_id: numeric.nullish(),
       listing_type_id: z.unknown(),
       shipping: z.unknown(),
@@ -96,6 +99,7 @@ const address = z
   .catch(null)
 const offer = z.object({
   item_id: id,
+  user_product_id: z.unknown().optional(),
   seller_id: numeric,
   site_id: z.literal("MLB").optional(),
   catalog_product_id: id.nullish(),
@@ -295,13 +299,13 @@ export async function GET(request: Request) {
       fetchMlApi<unknown>(path, accessToken, AbortSignal.any([end, AbortSignal.timeout(ms)]))
     let catalog = product_id
     let parentListing = false
+    let selected: Offer | undefined
     // /p/ identifies a catalog directly. An individual listing or variation
     // requires an explicit relation. Never use title search or a suggested category.
     if (item_id && (!catalog || variation_id)) {
       stage = "variation"
-      const item = listing.parse(
-        await get("/items/" + item_id + (variation_id ? "?include_attributes=all" : "")),
-      )
+      const raw = await get("/items/" + item_id + (variation_id ? "?include_attributes=all" : ""))
+      const item = listing.parse(raw)
       if (item.id !== item_id) return jsonError(changed, 409)
       parentListing = !singleItem.safeParse(item).success
       const linked = variation_id
@@ -314,6 +318,15 @@ export async function GET(request: Request) {
         return jsonError("Sem catálogo confirmado para esta opção.", 422)
       if (catalog && catalog !== linked) return jsonError(changed, 409)
       catalog = linked
+      const source = itemDetails.safeParse(raw).data
+      if (
+        source &&
+        !variation_id &&
+        singleItem.safeParse(raw).success &&
+        (source.item_id == null || source.item_id === item_id) &&
+        item.user_product_id != null
+      )
+        selected = offer.safeParse({ ...source, item_id }).data
     }
     if (!catalog || catalog === item_id) return jsonError("Catálogo não identificado.", 422)
     const path = "/products/" + catalog
@@ -547,7 +560,7 @@ export async function GET(request: Request) {
       const first = offer.safeParse(winner).data
       if (first) {
         winnerOnly = !rows.length
-        rows.push({ ...first, shipping: undefined })
+        rows.push({ ...first, user_product_id: safeSummary?.user_product_id, shipping: undefined })
         recovered = true
       }
     }
@@ -735,6 +748,62 @@ export async function GET(request: Request) {
       }
     })
     const checksAllowed = !stop && (await allowChecks)
+    // Resolve a UP only after the server matched the listing, seller, price and
+    // catalog. Never send an ID from a page, request parameter or denied body.
+    const serviceCandidates = []
+    const mayCheckServices =
+      confirmedCatalog &&
+      !stop &&
+      !offset &&
+      !end.aborted &&
+      (checksAllowed || (!!selected && (await canCheckPurchaseLimits(me, current.membership))))
+    if (mayCheckServices) {
+      for (const r of offers) {
+        if (
+          ambiguous.has(r.itemId) ||
+          disputed.has(r.itemId) ||
+          invalidDetails.has(r.itemId) ||
+          r.flexActive != null ||
+          r.flexConflict ||
+          r.logisticsConflict ||
+          r.logistics === "custom" ||
+          r.logistics === "me1" ||
+          r.logistics === "turbo" ||
+          (r.itemId === item_id && parentListing)
+        )
+          continue
+        const selectedHere = selected?.item_id === r.itemId ? selected : undefined
+        if (
+          selectedHere &&
+          (selectedHere.price !== r.price || selectedHere.seller_id !== r.sellerId)
+        )
+          continue
+        const listed = rows.find((o) => o.item_id === r.itemId)
+        const summary =
+          safeSummary &&
+          winner === safeSummary &&
+          safeSummary.item_id === r.itemId &&
+          safeSummary.seller_id === r.sellerId
+            ? safeSummary
+            : null
+        serviceCandidates.push({
+          itemId: r.itemId,
+          sellerId: r.sellerId,
+          ids: [
+            listed?.user_product_id,
+            details.get(r.itemId)?.user_product_id,
+            summary?.user_product_id,
+            selectedHere?.user_product_id,
+          ],
+        })
+      }
+    }
+    const productServices = await checkProductServices(serviceCandidates, accessToken, end)
+    // Avoid initiating the next authenticated pass after a global denial.
+    // A 403 here is specific to the service and does not invalidate other sources.
+    const pauseFlex = [...productServices.values()].some(
+      (state) => state === "auth" || state === "rate_limited",
+    )
     if (!result || !info || page.results.length !== listedCount) {
       console.warn(
         "[catalog-offers] coverage",
@@ -759,7 +828,7 @@ export async function GET(request: Request) {
       organizationId,
       company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
-      canCheckCatalogFlex: checksAllowed && confirmedCatalog,
+      canCheckCatalogFlex: checksAllowed && confirmedCatalog && !pauseFlex,
       ...(input.data.check_flex ? { flexByItem: [] } : {}),
       historyScope: createHash("sha256")
         .update(JSON.stringify([me, organizationId]))
@@ -768,7 +837,7 @@ export async function GET(request: Request) {
       productName: info?.name ?? null,
       restricted: denied && !result,
       ...(itemAccess ? { itemAccess } : {}),
-      validationStopped,
+      validationStopped: validationStopped || pauseFlex,
       winnerId: winner?.item_id ?? null,
       winnerDetails: winner
         ? {
@@ -778,7 +847,11 @@ export async function GET(request: Request) {
             currency: winner.currency_id ?? null,
           }
         : null,
-      offers,
+      offers: offers.map((row) =>
+        productServices.has(row.itemId)
+          ? { ...row, productFlex: productServices.get(row.itemId) }
+          : row,
+      ),
       partial:
         recovered ||
         winnerOnly ||

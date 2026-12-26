@@ -79,6 +79,7 @@
  #offers .pill{display:inline-flex;align-items:center;gap:3px;font-size:12px;background:#edf1f7;color:#3d506a;padding:3px 7px;margin:2px 4px 2px 0;border-radius:6px;font-weight:600;white-space:nowrap;line-height:1.35}
  #offers .fulfillment{color:#006743;background:#d9f7e9;font-weight:800;font-style:italic}
  #offers .self_service{color:#164f9b;background:#dfedff}
+ #offers .productFlex{border:1px dashed #9c6a06;background:#fff8df;color:#805000;font-size:11px;white-space:normal}
  #offers .cross_docking{color:#6139a6;background:#f0e8ff}
  #offers .xd_drop_off{color:#933f05;background:#ffebd9}
  #offers .drop_off{color:#086371;background:#d9f5f7}
@@ -1002,6 +1003,8 @@
         compatible && seller && openLookup ? openLookup(r.itemId, r.price, seller) : null,
         check && globalThis.BranchOfferFlex.matches(r, check) ? check.active : null,
       )
+      if (r.ignoreMain || card?.ignoreShipping || card?.deliveryBlocked)
+        decision.productFlexAvailable = false
       if (r.ignoreMain || card?.ignoreShipping) {
         decision.modes = decision.modes.filter((m) => m !== "no_flex")
         decision.flexViaTurbo = false
@@ -1474,6 +1477,7 @@
           row.flexConflict,
           row.unclearMode,
           row.flexViaTurbo,
+          row.productFlexAvailable,
           row.flexActive,
           row.modeSource,
           row.flexSource,
@@ -1487,7 +1491,7 @@
         target.className = ""
         target.title = ""
         target.ariaLabel = null
-        if (!row.modes.length) {
+        if (!row.modes.length && !row.productFlexAvailable) {
           const conflict = row.unclearMode || row.flexConflict
           const reason = conflict
             ? "Fontes divergentes para este anúncio."
@@ -1531,6 +1535,12 @@
               "afterbegin",
               '<svg aria-hidden="true" width="11" height="13" viewBox="0 0 12 14" fill="currentColor"><path d="M5 0h6L7 5h5L2 14l2-6H0z"/></svg>',
             )
+        }
+        if (row.productFlexAvailable) {
+          const note = add(target, "span", "Flex no produto", "pill productFlex")
+          note.title =
+            "O Mercado Livre lista Flex para este produto do vendedor. A ativação no anúncio ainda não foi confirmada."
+          note.ariaLabel = note.title
         }
       }
       function paint(updateFilters = true, shippingOnly = false) {
@@ -1854,6 +1864,8 @@
           report?.api(null, itemAccess === "denied" ? "api_items_denied" : "api_items_partial")
         }
         if (restricted) report?.api(null, "api_restricted")
+        if (first && result.canCheckCatalogFlex === true && !result.offers.length)
+          report?.api(null, "up_no_source")
         if (result.productName) $("offersTitle").textContent = result.productName
         for (const row of result.offers) {
           if (
@@ -1875,6 +1887,7 @@
           }
           rows.set(row.itemId, merged)
           report?.api(row.itemId, "api_ok", merged)
+          if (typeof row.productFlex === "string") report?.api(row.itemId, "up_" + row.productFlex)
         }
         const next = result.nextOffset
         const advances = Number.isSafeInteger(next) && next > offset && next <= 9999999
