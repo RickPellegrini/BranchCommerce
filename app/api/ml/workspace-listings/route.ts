@@ -39,7 +39,15 @@ const item = z.object({
   site_id: z.string().nullish(),
   listing_type_id: z.string().nullish(),
   permalink: z.string().nullish(),
-  shipping: z.object({ logistic_type: z.string().nullish() }).nullish(),
+  category_id: z.string().nullish().catch(null),
+  condition: z.string().nullish().catch(null),
+  shipping: z
+    .object({
+      logistic_type: z.string().nullish(),
+      mode: z.string().nullish().catch(null),
+      free_shipping: z.boolean().nullish().catch(null),
+    })
+    .nullish(),
   variations: z.array(z.unknown()).nullish(),
   seller_custom_field: z.string().nullish(),
   attributes: z

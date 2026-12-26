@@ -6,17 +6,12 @@ import { Coins, Pencil } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input } from "./primitives"
+import type { ListingCost } from "@/lib/mercadolivre/listing-margin"
 
 export type CostListing = { itemId: string; sku?: string; catalogId?: string }
 export type CostInfo = {
   itemId: string
-  current: {
-    unitCost: number
-    validFrom: string
-    packaging?: number | null
-    taxRate?: number | null
-    flexCost?: number | null
-  } | null
+  current: ListingCost | null
   legacy: number | null
   reference: number | null
   conflict: boolean
@@ -42,6 +37,7 @@ export function ListingCostEditor({
     current.length === listings.length && current.every((v) => v !== null && v === current[0])
       ? current[0]
       : null
+  const activeDates = new Set(info.flatMap((x) => (x.current ? [x.current.validFrom] : [])))
   const legacy = [...new Set(info.flatMap((x) => (x.legacy === null ? [] : [x.legacy])))]
   const references = [...new Set(info.flatMap((x) => (x.reference === null ? [] : [x.reference])))]
   const candidate =
@@ -60,7 +56,9 @@ export function ListingCostEditor({
             <Coins size={17} />
           </span>
           <div>
-            <small className="bc-subtle">Custo de compra / unidade</small>
+            <small className="bc-subtle">
+              {listings.length > 1 ? "Custo do grupo por unidade" : "Custo de compra por unidade"}
+            </small>
             <strong className="block">
               {uniform != null
                 ? money(uniform)
@@ -72,6 +70,11 @@ export function ListingCostEditor({
                       ? money(references[0]) + " · referência"
                       : "Sem custo"}
             </strong>
+            {uniform !== null && activeDates.size === 1 && (
+              <small className="bc-subtle">
+                Desde {[...activeDates][0].split("-").reverse().join("/")}
+              </small>
+            )}
           </div>
         </div>
         <Button
@@ -121,7 +124,7 @@ export function ListingCostEditor({
               ? "Valor recuperado do estoque anterior. Confirme se ainda é válido. "
               : ""}
             {references.length === 1
-              ? "Referência compartilhada; ajuste para o que sua empresa realmente pagou. "
+              ? "Ajuste a referência compartilhada ao que sua empresa realmente pagou. "
               : ""}
             {info.some((x) => x.conflict) || legacy.length > 1
               ? "Há custos antigos diferentes. Confira o valor antes de salvar."
@@ -152,16 +155,7 @@ export function ListingCostEditor({
               produto.
             </HelpHint>
           </div>
-          <details
-            open={Boolean(
-              info[0]?.current?.packaging != null ||
-              info[0]?.current?.taxRate != null ||
-              info[0]?.current?.flexCost != null,
-            )}
-          >
-            <summary className="cursor-pointer font-medium">
-              Personalizar custos adicionais deste produto
-            </summary>
+          <div>
             <p className="bc-subtle">
               Campos vazios usam o padrão da empresa. Valores preenchidos valem para este SKU.
             </p>
@@ -201,21 +195,16 @@ export function ListingCostEditor({
                 />
               </label>
             </div>
-          </details>
+          </div>
           {hasReference && (
             <label className="bc-row text-sm">
-              <input
-                type="checkbox"
-                name="share"
-                defaultChecked={legacy.length === 1 && !info.some((x) => x.conflict)}
-              />{" "}
-              Compartilhar como custo-base de referência para este produto de catálogo
+              <input type="checkbox" name="share" /> Permitir que outras empresas usem este custo
+              como referência de catálogo
             </label>
           )}
           <p className="bc-subtle">
             Para apurar vendas já realizadas, escolha uma vigência igual ou anterior à data da
-            venda, somente se o custo informado era válido naquela data. Alterações não modificam
-            outras empresas.
+            venda, somente se o custo informado era válido naquela data.
           </p>
           {error && (
             <p role="alert" className="bc-alert error">

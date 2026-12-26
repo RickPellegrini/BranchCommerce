@@ -1,0 +1,109 @@
+.bc-margin-target,
+.bc-margin-target label,
+.bc-unit-retry,
+.bc-unit-margin dd,
+.bc-unit-margin dd span {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.bc-margin-target {
+  font-size: 13px;
+}
+.bc-margin-target .bc-input {
+  width: 73px;
+  padding: 6px 9px;
+  height: 34px;
+}
+.bc-margin-target [role="alert"] {
+  color: var(--bc-danger);
+}
+.bc-unit-cost {
+  container-type: inline-size;
+}
+.bc-unit-totals,
+.bc-unit-parts {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr 1.4fr;
+  gap: 10px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  margin: 10px 0 0;
+}
+.bc-unit-cost dt {
+  font-size: 12px;
+  color: var(--bc-muted);
+}
+.bc-unit-cost dd {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 2px 0 0;
+}
+.bc-unit-margin {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background-color: var(--bc-panel);
+  color: var(--bc-muted);
+}
+.bc-unit-margin[data-state="ok"] {
+  color: #136543;
+  background-color: #dcf6ea;
+}
+.bc-unit-margin:is([data-state="low"], [data-state="loss"]) {
+  color: #a51e36;
+  background-color: #ffe7ec;
+}
+.dark .bc-unit-margin[data-state="ok"] {
+  color: #9af3c6;
+  background-color: #183f31;
+}
+.dark .bc-unit-margin:is([data-state="low"], [data-state="loss"]) {
+  color: #ffb6c6;
+  background-color: #552934;
+}
+.bc-unit-cost .bc-unit-margin dt {
+  color: inherit;
+}
+.bc-unit-margin dd span {
+  font-weight: 600;
+  font-size: 12px;
+  gap: 4px;
+}
+.bc-unit-parts {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-top: 1px solid var(--bc-line);
+  padding-top: 10px;
+}
+.bc-unit-parts dd {
+  font-size: 14px;
+  font-weight: 600;
+}
+.bc-unit-retry {
+  cursor: pointer;
+  text-decoration: underline;
+  color: var(--bc-accent);
+}
+.bc-unit-cost .bc-market-note {
+  flex-wrap: wrap;
+}
+@container (max-width: 650px) {
+  .bc-unit-totals {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bc-unit-parts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (max-width: 380px) {
+  .bc-unit-parts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bc-unit-cost dd {
+    font-size: 14px;
+  }
+  .bc-unit-margin {
+    padding: 7px;
+  }
+}

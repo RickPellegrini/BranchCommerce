@@ -1,9 +1,17 @@
 "use client"
 import { HelpHint } from "./help-hint"
+import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useQuery, useMutation } from "convex/react"
 import { api } from "@/convex/_generated/api"
 import { ListingCostEditor } from "./listing-cost-editor"
+import { ListingMargin, useMarginTarget } from "./listing-margin"
+import {
+  canGroupCosts,
+  createQuoteQueue,
+  currentForListing,
+  type ListingTerms,
+} from "@/lib/mercadolivre/listing-margin"
 import type { Id } from "@/convex/_generated/dataModel"
 import { normalizeItemId, mlImageUrl } from "@/lib/mercadolivre/item-images"
 import { ProductImage, useProductImages } from "./product-image"
@@ -36,22 +44,15 @@ import {
   winnerDifference,
   type CatalogCompetition,
 } from "@/lib/mercadolivre/catalog-competition"
-type Listing = {
-  id: string
+type Listing = ListingTerms & {
   title: string
   secure_thumbnail?: string | null
-  price?: number | null
-  currency_id?: string | null
   status?: string | null
   sold_quantity?: number | null
   catalog_listing?: boolean | null
   catalog_product_id?: string | null
   competition?: CatalogCompetition | null
-  listing_type_id?: string | null
   permalink?: string | null
-  shipping?: { logistic_type?: string | null } | null
-  sku?: string | null
-  hasVariations?: boolean
 }
 type Result = {
   organizationId: string
@@ -166,8 +167,17 @@ export function WorkspaceListings({
     }))
   const costs = useQuery(
     api.finance.getListingCosts,
-    canCost && data ? { organizationId, listings: costInputs } : "skip",
+    canCost && !catalog && data?.organizationId === organizationId
+      ? { organizationId, listings: costInputs }
+      : "skip",
   )
+  const defaults = useQuery(
+    api.finance.getMarketplaceCostDefaults,
+    canCost && !catalog ? { organizationId } : "skip",
+  )
+  const [enqueue] = useState(createQuoteQueue)
+  const { target, control } = useMarginTarget(organizationId)
+  const byItem = new Map(costs?.results.map((info) => [info.itemId, info]))
   const [pendingOnly, setPendingOnly] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [importDate, setImportDate] = useState(
@@ -185,7 +195,7 @@ export function WorkspaceListings({
     ]),
   )
   const visible = rows
-    .filter((row) => !pendingOnly || !costs?.results.find((c) => c.itemId === row.id)?.current)
+    .filter((row) => !pendingOnly || !currentForListing(row, byItem.get(row.id)?.current))
     .filter(
       (row) =>
         !catalog ||
@@ -211,7 +221,10 @@ export function WorkspaceListings({
     )
     const key = catalog
       ? row.competition?.catalog_product_id || row.catalog_product_id || row.id
-      : row.sku && !row.hasVariations && catalogs.size <= 1
+      : row.sku &&
+          !row.hasVariations &&
+          catalogs.size <= 1 &&
+          (!costs || canGroupCosts(skuMatches, byItem))
         ? "sku:" + row.sku
         : row.id
     groups.set(key, [...(groups.get(key) ?? []), row])
@@ -236,7 +249,7 @@ export function WorkspaceListings({
           <p className="bc-subtle">
             {catalog
               ? "Acompanhe a posição dos seus anúncios e compare os preços da disputa."
-              : "Acompanhe suas publicações, preços e modalidades de envio."}
+              : "Confira os preços e custos de cada oferta."}
           </p>
         </div>
         <Button variant="outline" onClick={reset}>
@@ -311,8 +324,8 @@ export function WorkspaceListings({
               </p>
               {costs.canShare && (
                 <label className="bc-row text-sm">
-                  <input name="share" type="checkbox" defaultChecked /> Compartilhar valores de
-                  referência para produtos de catálogo
+                  <input name="share" type="checkbox" /> Permitir que outras empresas usem esses
+                  custos como referência de catálogo
                 </label>
               )}
               {importError && <p className="bc-alert error">{importError}</p>}
@@ -450,14 +463,28 @@ export function WorkspaceListings({
           )}
         </div>
         {!catalog && canCost && (
-          <label className="bc-row text-sm mt-2">
-            <input
-              type="checkbox"
-              checked={pendingOnly}
-              onChange={(e) => setPendingOnly(e.target.checked)}
-            />{" "}
-            Somente anúncios sem custo configurado
-          </label>
+          <>
+            <div className="bc-row bc-between mt-3">
+              <label className="bc-row text-sm">
+                <input
+                  type="checkbox"
+                  checked={pendingOnly}
+                  onChange={(e) => setPendingOnly(e.target.checked)}
+                />{" "}
+                Somente anúncios sem custo configurado
+              </label>
+              {control}
+            </div>
+            {defaults?.length === 0 && (
+              <p className="mt-2 text-sm text-muted-foreground">
+                Para preencher embalagem, imposto e custo Flex automaticamente,{" "}
+                <Link className="underline text-primary" href="/organizacoes">
+                  configure os custos padrão da empresa
+                </Link>
+                .
+              </p>
+            )}
+          </>
         )}
         {catalog && (
           <p className="bc-market-note">
@@ -515,19 +542,12 @@ export function WorkspaceListings({
                           <span>
                             {list.length > 1 ? `${list.length} anúncios · mesmo produto` : first.id}
                           </span>
-                          {first.catalog_listing && (
+                          {catalog && first.catalog_listing && (
                             <span className="bc-chip premium">
                               <Layers size={13} /> Catálogo
                             </span>
                           )}
                         </div>
-                        {!catalog && list.length === 1 && (
-                          <div className="bc-listing-badges">
-                            <ListingStatus status={first.status} />
-                            <ListingType type={first.listing_type_id} />
-                            <LogisticsBadge type={first.shipping?.logistic_type} />
-                          </div>
-                        )}
                       </div>
                       <div className="bc-listing-actions">
                         {catalog && list.length === 1 && (
@@ -651,9 +671,12 @@ export function WorkspaceListings({
                                     <Layers size={13} /> Catálogo
                                   </span>
                                 )}
-                                <span className="bc-subtle">{row.id}</span>
+                                {list.length > 1 && <span className="bc-subtle">{row.id}</span>}
+                                <span className="bc-subtle">
+                                  {row.sold_quantity?.toLocaleString("pt-BR") ?? "—"} un. vendidas
+                                </span>
                               </div>
-                              {safeListingUrl(row.permalink) && (
+                              {list.length > 1 && safeListingUrl(row.permalink) && (
                                 <a
                                   className="bc-icon-link"
                                   href={safeListingUrl(row.permalink)!}
@@ -665,20 +688,28 @@ export function WorkspaceListings({
                                 </a>
                               )}
                             </div>
-                            <div className="bc-listing-metrics">
-                              <div>
-                                <small>Preço atual</small>
-                                <strong>{format(row.price, row.currency_id)}</strong>
+                            {canCost && !row.hasVariations && costs && defaults !== undefined ? (
+                              <ListingMargin
+                                organizationId={organizationId}
+                                row={row}
+                                current={byItem.get(row.id)?.current ?? null}
+                                defaults={defaults?.[0] ?? null}
+                                target={target}
+                                enqueue={enqueue}
+                              />
+                            ) : (
+                              <div className="bc-listing-metrics">
+                                <div>
+                                  <small>Preço atual</small>
+                                  <strong>{format(row.price, row.currency_id)}</strong>
+                                </div>
+                                {canCost && !row.hasVariations && (
+                                  <p className="bc-market-note" role="status">
+                                    Carregando custos…
+                                  </p>
+                                )}
                               </div>
-                              <div>
-                                <small>Unidades vendidas</small>
-                                <strong>{row.sold_quantity?.toLocaleString("pt-BR") ?? "—"}</strong>
-                              </div>
-                              <div>
-                                <small>SKU</small>
-                                <strong>{row.sku ?? "Não informado"}</strong>
-                              </div>
-                            </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -688,13 +719,18 @@ export function WorkspaceListings({
                       !catalog &&
                       (list.some((r) => r.hasVariations) ? (
                         <p className="bc-market-note">
-                          Anúncio com variações: custo por variação ainda não disponível.
+                          Este anúncio tem variações. O custo por variação ainda não está
+                          disponível.
                         </p>
                       ) : (
                         <ListingCostEditor
                           organizationId={organizationId}
                           listings={costInputs.filter((r) => list.some((l) => l.id === r.itemId))}
-                          info={costs.results.filter((r) => list.some((l) => l.id === r.itemId))}
+                          info={list.flatMap((row) => {
+                            const entry = byItem.get(row.id)
+                            if (!entry) return []
+                            return [{ ...entry, current: currentForListing(row, entry.current) }]
+                          })}
                           canShare={costs.canShare}
                         />
                       ))}
