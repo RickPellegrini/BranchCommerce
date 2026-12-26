@@ -1,6 +1,14 @@
 import { defineSchema, defineTable } from "convex/server"
 import { v } from "convex/values"
 
+export const payableType = v.union(
+  v.literal("tax"),
+  v.literal("boleto"),
+  v.literal("card"),
+  v.literal("fixed"),
+  v.literal("other"),
+)
+
 const paymentMethodValidator = v.union(
   v.literal("pix"),
   v.literal("debit"),
@@ -160,7 +168,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
-    .index("by_organization", ["organizationId"]),
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_and_kind_and_name", ["organizationId", "kind", "name"]),
 
   productCostVersions: defineTable({
     organizationId: v.id("organizations"),
@@ -225,6 +234,7 @@ export default defineSchema({
     installmentIndex: v.optional(v.number()),
     installmentCount: v.optional(v.number()),
     payStatus: v.optional(payStatusValidator),
+    payableId: v.optional(v.id("bills")),
     /** Vincula estorno/devolução ao lançamento de despesa original */
     linkedSourceTransactionId: v.optional(v.id("transactions")),
     externalSource: v.optional(v.string()),
@@ -251,6 +261,18 @@ export default defineSchema({
     .index("by_user_external_order_item", ["userId", "externalOrderId", "externalItemId"])
     .index("by_linked_source", ["linkedSourceTransactionId"]),
 
+  // Request receipts survive edits and deletion without retaining descriptions or amounts.
+  payableRequests: defineTable({
+    organizationId: v.id("organizations"),
+    createdByUserId: v.string(),
+    requestId: v.string(),
+    billIds: v.array(v.id("bills")),
+  }).index("by_organization_and_createdByUserId_and_requestId", [
+    "organizationId",
+    "createdByUserId",
+    "requestId",
+  ]),
+
   bills: defineTable({
     userId: v.string(),
     organizationId: v.id("organizations"),
@@ -260,12 +282,25 @@ export default defineSchema({
     dueDate: v.string(),
     status: v.union(v.literal("paid"), v.literal("pending"), v.literal("overdue")),
     kind: v.union(v.literal("payable"), v.literal("receivable")),
+    type: v.optional(payableType),
+    note: v.optional(v.string()),
+    repeatIndex: v.optional(v.number()),
+    repeatCount: v.optional(v.number()),
+    paidOn: v.optional(v.string()),
+    cashTransactionId: v.optional(v.id("transactions")),
     categoryId: v.id("categories"),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"])
+    .index("by_organization_and_kind_and_dueDate", ["organizationId", "kind", "dueDate"])
+    .index("by_organization_and_kind_and_status_and_dueDate", [
+      "organizationId",
+      "kind",
+      "status",
+      "dueDate",
+    ])
     .index("by_organization_due_date", ["organizationId", "dueDate"])
     .index("by_user_due_date", ["userId", "dueDate"]),
 

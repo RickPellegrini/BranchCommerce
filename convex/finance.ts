@@ -2,6 +2,7 @@ import { v } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 
 import { mutation, query } from "./_generated/server"
+import { validatePayable } from "./payables"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
 import type { Id } from "./_generated/dataModel"
@@ -158,6 +159,11 @@ const paymentMethodValidator = v.union(
 
 const payStatusValidator = v.union(v.literal("none"), v.literal("pending"), v.literal("paid"))
 
+// An automatic cash entry and its payable must always change in the same mutation.
+function guardPayableEntry(transaction: { payableId?: Id<"bills"> }) {
+  if (transaction.payableId) throw new Error("Gerencie este lançamento em Contas a pagar.")
+}
+
 export const addTransaction = mutation({
   args: {
     userId: v.optional(v.string()),
@@ -199,6 +205,12 @@ export const addTransaction = mutation({
       throw new Error("Categoria invalida para esta operacao.")
     }
 
+    if (args.linkedSourceTransactionId) {
+      const source = await ctx.db.get(args.linkedSourceTransactionId)
+      if (!source || !belongsToFinanceScope(source, scope))
+        throw new Error("Lançamento de origem não encontrado.")
+      guardPayableEntry(source)
+    }
     const now = Date.now()
     return ctx.db.insert("transactions", {
       userId: scope.userId,
@@ -265,6 +277,7 @@ export const updateTransaction = mutation({
     if (!transaction || !belongsToFinanceScope(transaction, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
+    guardPayableEntry(transaction)
 
     const category = await ctx.db.get(args.categoryId)
     if (!category || !belongsToFinanceScope(category, scope) || category.kind !== args.kind) {
@@ -312,6 +325,7 @@ async function deleteOneTransaction(
   if (!transaction || !belongsToFinanceScope(transaction, scope)) {
     throw new Error("Lancamento nao encontrado.")
   }
+  guardPayableEntry(transaction)
 
   // Sales linked to stock movement must be managed in estoque module.
   if (transaction.origin === "Venda online") {
@@ -404,16 +418,21 @@ export const addBill = mutation({
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
     const category = await ctx.db.get(args.categoryId)
-    if (!category || !belongsToFinanceScope(category, scope)) {
+    if (
+      !category ||
+      !belongsToFinanceScope(category, scope) ||
+      (args.kind === "payable" && category.kind !== "expense")
+    ) {
       throw new Error("Categoria invalida para esta conta.")
     }
+    if (args.kind === "payable") validatePayable({ ...args, type: "other", note: "" })
 
     const timestamp = Date.now()
     return ctx.db.insert("bills", {
       userId: scope.userId,
       organizationId: scope.organizationId,
       createdByUserId: scope.userId,
-      title: args.title,
+      title: args.title.trim(),
       amount: args.amount,
       dueDate: args.dueDate,
       status: args.status,
@@ -439,6 +458,8 @@ export const updateBillStatus = mutation({
       throw new Error("Conta nao encontrada.")
     }
 
+    if (bill.type || bill.paidOn || bill.cashTransactionId)
+      throw new Error("Gerencie esta conta em Contas a pagar.")
     await ctx.db.patch(args.billId, {
       status: args.status,
       updatedAt: Date.now(),
@@ -515,6 +536,7 @@ export const registerTransactionAttachment = mutation({
     if (!tx || !belongsToFinanceScope(tx, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
+    guardPayableEntry(tx)
 
     const dedupeKey = attachmentDedupeKey(
       scope.userId,
@@ -707,6 +729,7 @@ export const markInstallmentPaid = mutation({
     if (!tx || !belongsToFinanceScope(tx, scope)) {
       throw new Error("Lancamento nao encontrado.")
     }
+    guardPayableEntry(tx)
     await ctx.db.patch(args.transactionId, {
       payStatus: "paid",
     })
@@ -735,6 +758,7 @@ export const startReturnForTransaction = mutation({
     if (!source || !belongsToFinanceScope(source, scope)) {
       throw new Error("Lancamento origem nao encontrado.")
     }
+    guardPayableEntry(source)
 
     const dup = await ctx.db
       .query("transactionReturns")
@@ -1032,6 +1056,7 @@ export const getListingCosts = query({
           itemId: listing.itemId,
           current: current
             ? {
+                sku: current.sku ?? null,
                 unitCost: current.unitCost,
                 validFrom: current.validFrom,
                 packaging: current.packaging ?? null,

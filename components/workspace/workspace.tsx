@@ -13,6 +13,7 @@ import { WorkspaceDocuments } from "./workspace-documents"
 import { WorkspaceSettings, Onboarding } from "./workspace-settings"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { WorkspaceSales } from "./workspace-sales"
+import { PayableNotice } from "./payable-notice"
 import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
 import { CompanyAvatar } from "./company-logo"
@@ -196,7 +197,16 @@ export function Workspace({ module, administrativeCategory }: Props) {
             <UserButton />
           </div>
         </header>
-        <main className="bc-content">{switching ? "Trocando empresa…" : content}</main>
+        <main className="bc-content">
+          {canFinance && !switching && (
+            <PayableNotice
+              key={`due:${organizationId}`}
+              organizationId={organizationId}
+              finance={module === "finance"}
+            />
+          )}
+          {switching ? "Trocando empresa…" : content}
+        </main>
       </div>
     </div>
   )

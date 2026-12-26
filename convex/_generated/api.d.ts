@@ -23,6 +23,7 @@ import type * as monitorRun from "../monitorRun.js";
 import type * as mpCron from "../mpCron.js";
 import type * as notifications from "../notifications.js";
 import type * as organizations from "../organizations.js";
+import type * as payables from "../payables.js";
 import type * as pix from "../pix.js";
 import type * as platformOrganizations from "../platformOrganizations.js";
 import type * as productAnalysis from "../productAnalysis.js";
@@ -63,6 +64,7 @@ declare const fullApi: ApiFromModules<{
   mpCron: typeof mpCron;
   notifications: typeof notifications;
   organizations: typeof organizations;
+  payables: typeof payables;
   pix: typeof pix;
   platformOrganizations: typeof platformOrganizations;
   productAnalysis: typeof productAnalysis;

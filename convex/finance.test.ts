@@ -639,3 +639,25 @@ describe("finance", () => {
     })
   })
 })
+
+it("devolve o SKU registrado no custo, mesmo quando o SKU atual do anúncio mudou", async () => {
+  const { user1 } = await setup()
+  const org = await user1.query(api.organizations.getCurrent, {})
+  const organizationId = org!.organization._id
+  await user1.mutation(api.finance.saveProductCosts, {
+    organizationId,
+    listings: [{ itemId: "MLB1000", sku: "antes" }, { itemId: "MLB1001" }],
+    unitCost: 29.5,
+    validFrom: "2023-03-01",
+    shareReference: false,
+  })
+  const { results } = await user1.query(api.finance.getListingCosts, {
+    organizationId,
+    listings: [
+      { itemId: "MLB1000", sku: "novo" },
+      { itemId: "MLB1001", sku: "novo" },
+    ],
+  })
+  expect(results[0].current).toMatchObject({ sku: "antes", unitCost: 29.5 })
+  expect(results[1].current).toMatchObject({ sku: null, unitCost: 29.5 })
+})
