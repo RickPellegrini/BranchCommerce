@@ -3,9 +3,9 @@
 ;(() => {
   const origin = "https://www.mercadolivre.com.br"
   const maxQuantity = 100
-  const lastDoubling = 32
-  const maxChecks = 18
+  const maxDuration = 180_000
   const spacing = 1250
+  const closed = (s) => !s.conflict && s.low + 1 === s.high
   const stock = globalThis.BranchOfferStock
   let cooldown = 0
   let blockedUntil = 0
@@ -114,84 +114,6 @@
     return { quantity, variant, destination, empty, limited, cards, path: page.pathname }
   }
 
-  // All offers benefit from the same page. Split a bounded interval, or
-  // expand the unbounded group. Finish tightly bracketed groups first.
-  function next(states, done) {
-    // When we tried the ceiling first, restore the shared step if any
-    // other seller can still benefit from it. Only skip that step for a
-    // single unresolved listing whose published minimum already exceeds it.
-    if (done.has(maxQuantity) && !done.has(lastDoubling) && done.has(lastDoubling / 2)) {
-      const pending = [...states.values()].filter(
-        (s) => !s.conflict && s.low < lastDoubling && Math.min(s.high, s.searchEnd) > lastDoubling,
-      )
-      const [row] = pending
-      if (row) {
-        if (pending.length > 1 || row.min <= lastDoubling) return lastDoubling
-        if (Math.min(row.high, row.searchEnd) === maxQuantity) {
-          const step = maxQuantity / 10
-          const probe = Math.round((row.min + maxQuantity) / (2 * step)) * step
-          if (probe < maxQuantity && !done.has(probe)) return probe
-        }
-      }
-    }
-    const groups = new Map()
-    let largeFloor = false
-    let unbounded = 0
-    for (const s of states.values()) {
-      if (s.conflict || s.low >= maxQuantity || s.high - s.low <= 1) continue
-      // A disabled purchase button is not an upper bound on stock. Only
-      // narrow the search below that quantity, after checking other rows.
-      const end = Math.min(s.high, s.searchEnd)
-      if (end - s.low <= 1) continue
-      if (!Number.isFinite(end)) {
-        unbounded++
-        if (s.min > lastDoubling && s.low < s.min) largeFloor = true
-      }
-      const useFloor =
-        !done.has(lastDoubling) && s.min > lastDoubling && !s.deliveryAt && s.min < end
-      const start = useFloor ? Math.max(s.low, s.min) : s.low
-      // A published minimum is a good starting probe, not a purchase result.
-      // When delivery is denied, check the next unit above the last success
-      // once before spending several calls bisecting a potentially blocked gap.
-      let q =
-        s.edge > s.low && s.edge < end && !done.has(s.edge)
-          ? s.edge
-          : Number.isFinite(end)
-            ? Math.floor((start + end) / 2)
-            : s.low >= lastDoubling
-              ? maxQuantity
-              : Math.max(s.min, 2 ** Math.ceil(Math.log2(s.low + 1)))
-      if (done.has(q)) {
-        // This group had an inconclusive response. Never retry that page.
-        if (!Number.isFinite(end)) continue
-        q = s.low + 1
-        while (q < end && done.has(q)) q++
-        if (q >= end) continue
-      }
-      let priority = s.high - s.low <= 2 ? 40 : !Number.isFinite(s.high) ? 20 : 10
-      if (s.searchEnd < s.high) {
-        // Check a skipped step before refining a large offer. A delivery
-        // restriction is still never treated as a confirmed absence.
-        const refining = s.min > lastDoubling && s.low >= s.min && !s.deliveryAt
-        priority = q === lastDoubling || refining ? 5 : 1
-      }
-      groups.set(q, (groups.get(q) || 0) + priority)
-    }
-    const choice = [...groups].sort(([a, x], [b, y]) => y - x || a - b)[0]?.[0]
-    // Only shift the last doubling step if two thirds of the rows already
-    // have a search ceiling. Otherwise the usual step still benefits many
-    // sellers. This shared probe changes no proven bounds.
-    if (
-      choice === lastDoubling &&
-      largeFloor &&
-      unbounded * 3 <= states.size &&
-      !done.has(maxQuantity) &&
-      done.size < maxChecks
-    )
-      return maxQuantity
-    return choice
-  }
-
   function pause(signal, duration = spacing) {
     return new Promise((resolve) => {
       if (signal.aborted) return resolve()
@@ -261,8 +183,6 @@
         price: row.price,
         low: 1,
         high: Infinity,
-        searchEnd: Infinity,
-        edge: null,
         deliveryAt: null,
         conflict: false,
       })
@@ -281,6 +201,18 @@
         ["stockExact", "stockReported"].includes(original.style)
       )
         return original
+      // Only neighboring, comparable observations can close a purchase limit.
+      if (closed(s))
+        return {
+          style: "stockChecked",
+          value: String(s.low),
+          hint:
+            "Oferta disponível com " +
+            s.low +
+            " e ausente com " +
+            s.high +
+            ". Limite de compra observado para este destino. O estoque físico pode ser diferente.",
+        }
       if (
         s.reported != null &&
         s.reported >= s.min &&
@@ -289,18 +221,6 @@
         s.reported < s.high
       )
         return stock.describe({ ...row, publicUnits: { low: s.reported, high: s.reported } }, main)
-      const cutoff = s.low + 1 === s.high
-      if (cutoff)
-        return {
-          style: "stockChecked",
-          value: "≈ " + s.low,
-          hint:
-            "Oferta disponível com " +
-            s.low +
-            " e ausente com " +
-            s.high +
-            ". Limite de compra observado para este destino. O estoque físico pode ser diferente.",
-        }
       const deliveryHint = s.deliveryAt
         ? " O Mercado Livre não oferece entrega de " +
           s.deliveryAt +
@@ -323,6 +243,7 @@
       return {
         value: "≥ " + s.low,
         style: "stockLower",
+        capped: s.low === maxQuantity,
         hint:
           "Oferta disponível com " + s.low + " unidades. O total pode ser maior." + deliveryHint,
       }
@@ -367,21 +288,9 @@
           if (Number.isSafeInteger(units.low) && units.low > q && units.low === units.high)
             s.reported = s.reported === undefined || s.reported === units.low ? units.low : null
           s.low = Math.max(s.low, q)
-          if (s.low >= s.searchEnd) {
-            s.searchEnd = Infinity
-            s.edge = null
-          }
           if (s.deliveryAt && s.low >= s.deliveryAt) s.deliveryAt = null
         } else if (comparable && !batch.cards.has(id) && q < s.high) {
           s.high = q
-        } else if (q > s.low && q < s.high && (batch.cards.has(id) || !matched.size)) {
-          // Inconclusive responses only affect scheduling. Neither mark
-          // the offer absent nor discard its previously verified minimum.
-          if (!Number.isFinite(s.searchEnd) && batch.cards.has(id)) {
-            const skipped = s.low * 2 === lastDoubling && q > lastDoubling
-            s.edge = s.deliveryAt === q ? (skipped ? lastDoubling : s.low + 1) : q - 1
-          }
-          s.searchEnd = Math.min(s.searchEnd, q)
         }
         if (s.low >= s.high || s.high <= s.min || s.low > s.max) s.conflict = true
       }
@@ -427,7 +336,7 @@
           resume()
         })
       }
-      const completed = new Set([1])
+      let requested = false
       globalThis.addEventListener?.("pagehide", abort, { once: true })
       try {
         // Only the dialog the user just opened can resume. Never retry a
@@ -442,12 +351,12 @@
           note = "Consulta pausada pelo Mercado Livre"
           return
         }
-        const deadline = Date.now() + 45000
+        const deadline = Date.now() + maxDuration
         const expire = () => {
           note = "Tempo esgotado · conferência parcial"
           abort()
         }
-        timeout = setTimeout(expire, 45000)
+        timeout = setTimeout(expire, maxDuration)
         function ready() {
           if (Date.now() >= deadline) expire()
           return !document.hidden && current()
@@ -455,15 +364,16 @@
         // Include network and parsing time in the gap between request starts.
         // A slow response never creates a backlog or overlaps another check.
         let earliestStart = Date.now() + spacing
-        for (let i = 0; i < maxChecks && current(); i++) {
-          const quantity = next(states, completed)
-          if (!quantity) break
+        // The first list already verified one unit. Share every subsequent
+        // quantity across offers, even if one of them advertises a high minimum.
+        for (let quantity = 2; quantity <= maxQuantity && current(); quantity++) {
           const progress = "Conferindo estoque · " + quantity + " un."
-          update(progress)
-          await pause(active, Math.max(0, earliestStart - Date.now()))
+          update(progress, quantity)
+          const wait = earliestStart - Date.now()
+          if (wait > 0) await pause(active, wait)
           if (document.hidden) {
             await waitForTab()
-            if (ready()) update(progress)
+            if (ready()) update(progress, quantity)
           }
           if (!ready()) break
           if (blocked()) {
@@ -473,7 +383,7 @@
           const url = new URL(base.path === root + "/s" ? path + "/s" : base.path, origin)
           if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith(root + "/s")) break
           url.searchParams.set("quantity", String(quantity))
-          completed.add(quantity)
+          requested = true
           earliestStart = Date.now() + spacing
           const res = await fetch(url.href, {
             method: "GET",
@@ -536,19 +446,26 @@
             break
           }
           if (apply(batch)) changedOffers = true
-          note = [...states.values()].some((s) => s.deliveryAt && s.high !== s.low + 1)
+          const offers = [...states.values()]
+          if (offers.every(closed)) {
+            note = "Limites de compra conferidos"
+            break
+          }
+          const limited = offers.some((s) => s.deliveryAt && !closed(s))
+          const capped = offers.some((s) => !s.conflict && s.low === maxQuantity)
+          note = limited
             ? "Conferência parcial · entrega limitada para algumas quantidades"
             : changedOffers
               ? "Ofertas ou preços mudaram · dados parciais"
               : "Conferência parcial"
-          if (
-            [...states.values()].every(
-              (s) => !s.conflict && (s.low === maxQuantity || s.low + 1 === s.high),
-            )
-          ) {
-            note = "Limites de compra conferidos"
-            break
+          if (capped) {
+            note = offers.every((s) => closed(s) || (!s.conflict && s.low === maxQuantity))
+              ? "Limites de compra · 100+ indica pelo menos 100 unidades"
+              : note + " · até 100 un."
           }
+          // Continue only while a comparable offer accepted this quantity.
+          // Absence in a partial list or a delivery block never closes a limit.
+          if (!offers.some((s) => !s.conflict && s.low === quantity)) break
         }
       } catch (error) {
         if (!active.aborted) {
@@ -560,7 +477,7 @@
       } finally {
         clearTimeout(timeout)
         globalThis.removeEventListener?.("pagehide", abort)
-        if (completed.size > 1) cooldown = Math.max(cooldown, Date.now() + 30000)
+        if (requested) cooldown = Math.max(cooldown, Date.now() + 30000)
         if (!signal.aborted && valid()) update(note)
       }
     }

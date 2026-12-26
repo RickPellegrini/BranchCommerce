@@ -59,12 +59,18 @@
     "catalog_listing_eligible",
     "initial_quantity",
   ])
+  // These keys are metadata only on the direct winner of a known catalog.
+  // In particular product_id may refer to its parent, not to this listing.
+  const winnerFields = new Set([...fields, "tier", "deal_ids", "product_id"])
   const envelope = new Set(["id", "catalog_product_id", "site_id", "offers", "items", "title"])
   const pageFields = new Set(["paging", "results"])
   const pagingFields = new Set(["total", "offset", "limit"])
   const productFields = new Set([
     ...envelope,
     "buy_box_winner",
+    "settings",
+    "buy_box_winner_price_range",
+    "buy_box_activation_date",
     "name",
     "family_name",
     "family_id",
@@ -97,13 +103,29 @@
     !Array.isArray(value) &&
     Object.keys(value).every((key) => allowed.has(key))
 
+  const priceOnlyFields = new Set(["free_shipping", "tags", "mode", "logistic_type"])
+  // An empty or cost-only copy is neutral. Unknown service declarations,
+  // malformed flags and unknown tags still block a duplicate association.
+  function noServiceDeclared(shipping) {
+    if (shipping == null) return true
+    if (!only(shipping, priceOnlyFields)) return false
+    const { mode, logistic_type, free_shipping, tags = [] } = shipping
+    return (
+      mode == null &&
+      logistic_type == null &&
+      (free_shipping === undefined || typeof free_shipping === "boolean") &&
+      Array.isArray(tags) &&
+      tags.length <= 64 &&
+      tags.every((tag) => tag === "mandatory_free_shipping" || tag === "free_shipping")
+    )
+  }
   function service(shipping) {
     if (!shipping || typeof shipping !== "object" || Array.isArray(shipping)) return null
     const { mode, logistic_type: type, tags = [] } = shipping
     if (!Array.isArray(tags) || tags.length > 64 || tags.some((t) => typeof t !== "string"))
       return null
     const enabled = type === "self_service" || tags.includes("self_service_in")
-    const disabled = tags.includes("self_service_out")
+    const disabled = tags.includes("self_service_out") || tags.includes("self_service_available")
     // Distinguish conflicting declarations from an absent or unknown service.
     if (enabled && (disabled || (mode != null && mode !== "me2"))) return false
     if (mode === "me1" && types.has(type)) return false
@@ -119,14 +141,16 @@
   // The public catalog and its winner can independently declare the base
   // service and Flex. Merge only corroborated identities in this document.
   // https://developers.mercadolivre.com.br/pt_br/usuarios-e-aplicativos/envios-flex
-  function mergeRecord(prior, seller, price, signal, availableOnly) {
+  function mergeRecord(prior, seller, price, signal) {
+    if (prior && (prior.seller !== seller || prior.price !== price)) return "json_conflict"
+    // A copy with no shipping data cannot add a service or erase a match.
+    // Remember its identity so a different seller or price still disqualifies it.
+    if (signal === null) return prior ?? { seller, price, signal: null }
     const first = prior?.signal
     const logistics = first?.logistics ?? signal.logistics
     const flexActive = first?.flexActive ?? signal.flexActive
     const me2 = first?.me2 || signal.me2
-    const eligible = prior?.eligible || availableOnly
     if (
-      (prior && (prior.seller !== seller || prior.price !== price)) ||
       (first &&
         !seller &&
         (first.logistics !== signal.logistics ||
@@ -134,13 +158,12 @@
           first.me2 !== signal.me2)) ||
       (signal.logistics && logistics !== signal.logistics) ||
       (signal.flexActive != null && flexActive !== signal.flexActive) ||
-      (flexActive && eligible) ||
       ((flexActive || me2) && (logistics === "me1" || logistics === "custom"))
     )
       return "json_conflict"
     const combined = { logistics, flexActive, unclearMode: false }
     if (me2 && !logistics && !flexActive) combined.me2 = true
-    return { price, seller, signal: combined, eligible }
+    return { price, seller, signal: combined }
   }
 
   function offers(root, product) {
@@ -179,12 +202,17 @@
     const winner = root.buy_box_winner
     if (
       (root.id !== product && root.catalog_product_id !== product) ||
-      !only(winner, fields) ||
+      !only(winner, winnerFields) ||
       !itemCode(winner.item_id) ||
+      (winner.product_id != null &&
+        (!itemCode(winner.product_id) ||
+          (winner.product_id !== product && winner.product_id !== root.parent_id))) ||
       (winner.catalog_product_id !== undefined && winner.catalog_product_id !== product)
     )
       return rows
-    return [...rows, { ...winner, catalog_product_id: product }]
+    const row = { catalog_product_id: product }
+    for (const key of Object.keys(winner)) if (fields.has(key)) row[key] = winner[key]
+    return [...rows, row]
   }
 
   // Only report a listing when the caller asks about it. Unrelated listings,
@@ -320,26 +348,19 @@
           (row.variations != null && (!Array.isArray(row.variations) || row.variations.length))
         )
           records.set(id, "json_variant")
-        else if (!signal) records.set(id, signal === false ? "json_conflict" : "json_no_signal")
-        else
-          records.set(
-            id,
-            mergeRecord(
-              prior,
-              seller,
-              price,
-              signal,
-              row.shipping.tags?.includes("self_service_available"),
-            ),
-          )
+        else if (signal === false) records.set(id, "json_conflict")
+        else if (!signal && (!seller || !noServiceDeclared(row.shipping)))
+          records.set(id, "json_no_signal")
+        else records.set(id, mergeRecord(prior, seller, price, signal))
       }
     }
     if (!scripts && !projected?.length) report?.(null, "json_absent")
     if (ignored && globalThis.BranchShippingComponents) report?.(null, "json_other")
-    return (itemId, price, sellerId) => {
+    const lookup = (itemId, price, sellerId) => {
       const row = records.get(itemId)
       if (!row) report?.(itemId, "json_missing")
       else if (typeof row === "string") report?.(itemId, row)
+      else if (!row.signal) report?.(itemId, "json_no_signal")
       else if (row.price !== price) report?.(itemId, "json_price")
       else if (row.seller && row.seller !== sellerCode(sellerId))
         report?.(itemId, sellerId == null ? "json_wait_seller" : "json_seller")
@@ -349,6 +370,13 @@
       }
       return null
     }
+    // A separate schema.org offer can independently identify the same
+    // seller. Never expose the record or accept a seller-less match here.
+    lookup.matchesSeller = (itemId, price, sellerId) => {
+      const row = records.get(itemId)
+      return !!row?.signal && !!row.seller && row.seller === sellerId && row.price === price
+    }
+    return lookup
   }
   globalThis.BranchShippingRecords = { read }
 })()

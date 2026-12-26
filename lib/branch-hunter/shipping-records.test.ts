@@ -5,6 +5,11 @@ import { expect, it } from "vitest"
 
 const source = readFileSync("extensions/branch-hunter/src/shipping-records.js", "utf8")
 const { read } = runInNewContext(source + "\n;BranchShippingRecords", {})
+const components = readFileSync("extensions/branch-hunter/src/shipping-components.js", "utf8")
+const { read: readModels } = runInNewContext(
+  components + "\n" + source + "\n;BranchShippingRecords",
+  {},
+)
 const product = "MLB68773047"
 const offer = {
   item_id: "MLB111",
@@ -21,9 +26,9 @@ const paged = (results: unknown[]) => ({
   results,
 })
 type Trace = (id: string | null, code: string, signal?: Record<string, unknown>) => void
-function page(html: string, trace?: Trace) {
+function page(html: string, trace?: Trace, reader = read) {
   const $ = load(html)
-  return read(
+  return reader(
     {
       querySelectorAll: (selector: string) =>
         $(selector)
@@ -90,7 +95,7 @@ it("diferencia os motivos de recusa sem expor dados dos registros descartados", 
     [{ seller_id: "privado" }, "json_seller"],
     [{ variations: [{ id: 23 }] }, "json_variant"],
     [{ status: "deleted" }, "json_inactive"],
-    [{ shipping: { tags: ["self_service_available"] } }, "json_no_signal"],
+    [{ shipping: { tags: ["mandatory_free_shipping"] } }, "json_no_signal"],
     [{ shipping: { tags: ["self_service_in", "self_service_out"] } }, "json_conflict"],
   ] as const
   for (const [patch, code] of failures) {
@@ -256,6 +261,106 @@ const productRecord = {
   family_name: "Ferro",
   buy_box_winner: winner,
 }
+it.each([
+  { settings: {} },
+  { buy_box_winner_price_range: { min: { price: 269.99, currency_id: "BRL" } } },
+  { buy_box_activation_date: "2022-04-22T15:20:15Z" },
+  { buy_box_winner: { ...winner, tier: "candidate" } },
+  { buy_box_winner: { ...winner, deal_ids: ["PROMO"] } },
+  { parent_id: "MLB888", buy_box_winner: { ...winner, product_id: "MLB888" } },
+])("preserva Agência e Flex com o metadado de catálogo %#", (patch) => {
+  const lookup = page(markup({ ...productRecord, ...patch }, "product-data"))
+  expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+    logistics: "xd_drop_off",
+    flexActive: true,
+    unclearMode: false,
+  })
+})
+it("ignora frete dentro dos metadados e exige o vencedor direto do catálogo", () => {
+  const metadata = {
+    settings: { offers: [offer] },
+    buy_box_winner_price_range: { min: offer },
+    buy_box_activation_date: "2022-04-22T15:20:15Z",
+  }
+  const direct = { ...winner, tier: "candidate", product_id: product, deal_ids: [offer] }
+  const record = { ...productRecord, ...metadata, buy_box_winner: direct }
+  for (const data of [
+    { ...record, buy_box_winner: { ...direct, shipping: undefined } },
+    { ...record, buy_box_winner: { ...direct, catalog_product_id: "MLB999" } },
+    { ...record, buy_box_winner: { ...direct, product_id: "MLB999" } },
+    { ...record, parent_id: "MLA777", buy_box_winner: { ...direct, product_id: "MLA777" } },
+    { ...record, buy_box_winner: { ...direct, recommendations: [offer] } },
+    { ...record, recommendations: [offer] },
+    { ...record, id: undefined },
+    { ...record, id: "MLB999" },
+    { ...record, site_id: "MLA" },
+    { ...offer, product_id: "MLB999" },
+    { ...offer, tier: "candidate" },
+  ]) {
+    expect(page(markup(data, "product-data"))(offer.item_id, offer.price, 42)).toBeNull()
+  }
+})
+it.each([
+  undefined,
+  null,
+  {},
+  { free_shipping: true },
+  { free_shipping: false, tags: [] },
+  { tags: ["mandatory_free_shipping"] },
+  { free_shipping: true, mode: null, logistic_type: null, tags: ["free_shipping"] },
+])("uma cópia com envio %o não remove nem cria serviços", (shipping) => {
+  const copy = { ...offer, seller_id: "42", price: "290.50", shipping }
+  const empty = markup(paged([copy]))
+  const confirmed = markup(productRecord, "product-data")
+  for (const html of [empty + confirmed, confirmed + empty, empty + confirmed + empty]) {
+    const lookup = page(html)
+    expect(lookup(offer.item_id, offer.price, 42)).toEqual({
+      logistics: "xd_drop_off",
+      flexActive: true,
+      unclearMode: false,
+    })
+    expect(lookup(offer.item_id, offer.price, "43")).toBeNull()
+    expect(lookup(offer.item_id, offer.price, null)).toBeNull()
+  }
+  const events: unknown[] = []
+  const lookup = page(empty + empty, (...event) => events.push(event))
+  expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
+  expect(events).toContainEqual([offer.item_id, "json_no_signal"])
+})
+it.each([
+  { seller_id: undefined },
+  { seller_id: 43 },
+  { price: 290.51 },
+  { currency_id: "MXN" },
+  { site_id: "MLM" },
+  { catalog_product_id: "MLB999" },
+  { variation_id: 7 },
+  { variations: [{ id: 7 }] },
+  { status: "paused" },
+  { shipping: { tags: "self_service_in" } },
+  { shipping: { tags: ["self_service_out"] } },
+  { shipping: { tags: ["unknown_mode"] } },
+  { shipping: { tags: ["mandatory_free_shipping", "unknown"] } },
+  { shipping: { logistic_type: "unknown" } },
+  { shipping: { mode: "unknown" } },
+  { shipping: { free_shipping: "true" } },
+  { shipping: { free_shipping: true, logisticType: "unknown" } },
+  { shipping: { tags: null } },
+  { shipping: { tags: Array(65).fill("mandatory_free_shipping") } },
+  { shipping: { tags: [null] } },
+  { shipping: [] },
+])("uma cópia inválida continua impedindo a associação dos serviços %#", (patch) => {
+  const copy = { ...offer, shipping: undefined, ...patch }
+  const empty = { ...offer, shipping: null }
+  for (const rows of [
+    [copy, offer],
+    [offer, copy],
+    [empty, copy, offer],
+    [offer, empty, copy, offer],
+  ]) {
+    expect(page(markup(rows))(offer.item_id, offer.price, 42)).toBeNull()
+  }
+})
 it("lê envio do vencedor declarado no próprio produto e limita o resultado à oferta de mesmo preço e loja", () => {
   const lookup = page(markup(productRecord, "product-data"))
   expect(lookup(offer.item_id, offer.price, 42)).toEqual({
@@ -356,8 +461,8 @@ it.each([
   const lookup = page(markup({ ...productRecord, ...patch }, "catalog-product"))
   expect(lookup(offer.item_id, offer.price, 42)).toBeNull()
 })
-it("não confunde ME2 genérico, envio grátis ou elegibilidade com Flex ativo", () => {
-  const shipping = { mode: "me2", free_shipping: true, tags: ["self_service_available"] }
+it("não confunde ME2 genérico ou envio grátis com Flex ativo", () => {
+  const shipping = { mode: "me2", free_shipping: true, tags: ["mandatory_free_shipping"] }
   expect(page(markup({ ...offer, shipping }))(offer.item_id, offer.price, 42)).toEqual({
     logistics: null,
     flexActive: null,
@@ -371,6 +476,28 @@ it("não confunde ME2 genérico, envio grátis ou elegibilidade com Flex ativo",
       42,
     ),
   ).toBeNull()
+})
+it("trata elegibilidade sem ativação como Flex inativo e preserva a modalidade de despacho", () => {
+  const shipping = { mode: "me2", tags: ["self_service_available"] }
+  const eligible = { ...offer, shipping }
+  expect(page(markup(eligible))(offer.item_id, offer.price, 42)).toEqual({
+    logistics: null,
+    flexActive: false,
+    unclearMode: false,
+    me2: true,
+  })
+  const base = { ...offer, shipping: { logistic_type: "cross_docking" } }
+  for (const rows of [
+    [base, eligible],
+    [eligible, base],
+    [{ ...eligible, shipping: { ...shipping, ...base.shipping } }],
+  ]) {
+    expect(page(markup(rows))(offer.item_id, offer.price, 42)).toEqual({
+      logistics: "cross_docking",
+      flexActive: false,
+      unclearMode: false,
+    })
+  }
 })
 it.each([
   [{ mode: "custom" }, "custom", null],
@@ -458,3 +585,170 @@ it("descarta lotes excessivos sem aproveitar uma prefixação parcial", () => {
     expect(page(html)(offer.item_id, offer.price, 42)).toBeNull()
   }
 })
+
+const model = (state: unknown) => page(markup(state, "__PRELOADED_STATE__"), undefined, readModels)
+const grouped = { ...offer, seller_id: undefined }
+const withAgency = { ...offer, shipping: undefined, shipping_logistic_type: "xd_drop_off" }
+it.each([
+  { shipping_tags: ["self_service_in"] },
+  { shippingTags: ["self_service_in"] },
+  { shipping: { tags: ["mandatory_free_shipping"] }, shipping_tags: ["self_service_in"] },
+  { shipping: { tags: ["self_service_in"] }, shippingTags: ["self_service_in"] },
+  {
+    shipping_logistic_type: undefined,
+    shippingLogisticType: "xd_drop_off",
+    shippingMode: "me2",
+    shippingTags: ["self_service_in"],
+  },
+])("lê Flex e Agência na mesma oferta sem herdar etiquetas do vendedor %#", (fields) => {
+  const lookup = model({
+    initialState: {
+      sellers: [
+        {
+          seller_id: 42,
+          shipping_tags: ["self_service_in"],
+          offers: [
+            { ...withAgency, ...fields },
+            { ...withAgency, item_id: "MLB222", tags: ["self_service_in"] },
+            { ...withAgency, item_id: "MLB333", shippingTags: ["self_service_available"] },
+          ],
+        },
+      ],
+    },
+  })
+  expect(lookup("MLB111", 290.5, "42")).toMatchObject({
+    logistics: "xd_drop_off",
+    flexActive: true,
+  })
+  expect(lookup("MLB222", 290.5, "42")).toMatchObject({
+    logistics: "xd_drop_off",
+    flexActive: null,
+  })
+  expect(lookup("MLB333", 290.5, "42")).toMatchObject({
+    logistics: "xd_drop_off",
+    flexActive: false,
+  })
+  expect(lookup("MLB111", 290.5, "43")).toBeNull()
+  expect(lookup("MLB111", 290.51, "42")).toBeNull()
+})
+it.each([
+  { shipping: { tags: ["self_service_out"] } },
+  { shippingTags: ["self_service_available"] },
+  { shipping_tags: ["self_service_in", "self_service_out"] },
+  { shipping_tags: "self_service_in" },
+  { shippingTags: [1] },
+  { shippingTags: null },
+  { shippingTags: Array(65).fill("self_service_in") },
+  { shippingTags: Array.from({ length: 64 }, (_, i) => String(i)) },
+  { shippingLogisticType: "fulfillment" },
+  { shippingMode: "me1" },
+  { shippingMode: "custom", shipping_mode: "me2" },
+  { shipping: "self_service" },
+  { catalog_product_id: "MLB777" },
+  { variation_id: 12 },
+])("rejeita etiquetas conflitantes, malformadas ou de outra oferta %#", (fields) => {
+  const lookup = model({
+    offers: [{ ...withAgency, shipping_tags: ["self_service_in"], ...fields }],
+  })
+  expect(lookup("MLB111", 290.5, "42")).toBeNull()
+})
+it("mantém a divergência de Flex mesmo se outra cópia do anúncio tiver apenas o sinal positivo", () => {
+  const active = { ...withAgency, shipping_tags: ["self_service_in"] }
+  const divergent = { ...active, shipping: { tags: ["self_service_out"] } }
+  for (const offers of [
+    [active, divergent],
+    [divergent, active],
+  ]) {
+    expect(model({ offers })("MLB111", 290.5, "42")).toBeNull()
+  }
+})
+it.each(["sellers", "seller_list", "sellerList", "otherSellers", "other_sellers"])(
+  "confirma vendedor de %s somente no anúncio e preço correspondentes",
+  (key) => {
+    const lookup = model({
+      initialState: {
+        components: {
+          [key]: [
+            {
+              seller_id: 42,
+              offers: [
+                grouped,
+                { ...grouped, item_id: "MLB222", shipping: { logistic_type: "cross_docking" } },
+              ],
+            },
+            {
+              sellerId: "51",
+              offers: [
+                { ...grouped, item_id: "MLB333", shipping: { logistic_type: "fulfillment" } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(lookup("MLB111", 290.5, "42")).toMatchObject({
+      logistics: "xd_drop_off",
+      flexActive: true,
+    })
+    expect(lookup("MLB222", 290.5, 42)).toMatchObject({
+      logistics: "cross_docking",
+      flexActive: null,
+    })
+    expect(lookup("MLB333", 290.5, 51)).toMatchObject({ logistics: "fulfillment" })
+    expect(lookup("MLB333", 290.5, 42)).toBeNull()
+    expect(lookup("MLB111", 290.5, 51)).toBeNull()
+    expect(lookup("MLB111", 290.5, null)).toBeNull()
+    expect(lookup("MLB111", 290.51, 42)).toBeNull()
+    expect(lookup("MLB444", 290.5, 42)).toBeNull()
+  },
+)
+it("mantém serviços apenas na oferta e impede um mesmo item com dois titulares", () => {
+  const group = { seller_id: 42, offers: [grouped] }
+  const sameItem = { seller_id: 43, offers: [grouped] }
+  const lookup = model({ sellers: [group, sameItem] })
+  expect(lookup("MLB111", 290.5, 42)).toBeNull()
+  expect(lookup("MLB111", 290.5, 43)).toBeNull()
+  const outside = model({
+    sellers: [
+      { ...group, shipping: offer.shipping, offers: [{ ...grouped, shipping: undefined }] },
+    ],
+  })
+  expect(outside("MLB111", 290.5, 42)).toBeNull()
+})
+it.each([
+  { seller_id: 42, offers: [grouped] },
+  { seller_id: 42, sellers: [{ offers: [grouped] }] },
+  { seller_id: 42, sellers: [{ seller_id: 43, offers: [grouped] }] },
+  { sellers: [{ seller_id: 42, id: 73, offers: [grouped] }] },
+  { sellers: [{ seller_id: 42, sellerId: 71, offers: [grouped] }] },
+  { sellers: [{ seller_id: 42, item_id: "MLB222", offers: [grouped] }] },
+  { sellers: [{ seller_id: 42, items: [grouped] }] },
+  { sellers: [{ seller_id: 42, components: { offers: [grouped] } }] },
+  { sellers: [{ seller_id: 42, offers: [{ item: grouped }] }] },
+  { sellers: [{ seller_id: 42, offers: [[grouped]] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, item_id: undefined, id: "MLB111" }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, catalog_product_id: undefined }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, seller_id: null }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, seller_id: 43 }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, catalog_product_id: "MLB777" }] }] },
+  { sellers: [{ seller_id: 42, catalog_product_id: "MLB777", offers: [grouped] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, currency_id: "USD" }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, variation_id: "19" }] }] },
+  { sellers: [{ seller_id: 42, offers: [{ ...grouped, shipping: { tags: ["unknown"] } }] }] },
+  {
+    sellers: [
+      {
+        seller_id: 42,
+        offers: [{ ...grouped, shipping: { tags: ["self_service_in", "self_service_out"] } }],
+      },
+    ],
+  },
+  { sellers: [{ seller_id: 42, type: "recommendations", offers: [grouped] }] },
+])(
+  "não herda vendedor sem grupo explícito ou com identidade ou serviço incompatível %#",
+  (state) => {
+    const lookup = model(state)
+    expect(lookup("MLB111", 290.5, 42)).toBeNull()
+    expect(lookup("MLB111", 290.5, 43)).toBeNull()
+  },
+)

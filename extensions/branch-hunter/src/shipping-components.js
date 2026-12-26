@@ -10,12 +10,17 @@
     "product-page-data",
     "catalog-data",
   ])
-  const allowed = new Set([
-    "offers",
-    "items",
+  const sellerLists = new Set([
     "sellers",
     "other_sellers",
     "otherSellers",
+    "seller_list",
+    "sellerList",
+  ])
+  const allowed = new Set([
+    "offers",
+    "items",
+    ...sellerLists,
     "buy_box",
     "buybox",
     "buyBox",
@@ -23,8 +28,6 @@
     "item",
     "offer",
     "rows",
-    "seller_list",
-    "sellerList",
     "offers_table",
     "sellers_table",
     "purchase_options",
@@ -44,7 +47,7 @@
     )
     return match ? JSON.parse(match[1]) : null
   }
-  function project(record, product) {
+  function project(record, product, groupSeller) {
     if (
       !object(record) ||
       record.variation_id != null ||
@@ -62,7 +65,13 @@
       [record.item_id, record.itemId, record.id].some((x) => x != null && x !== item)
     )
       return null
-    const seller = record.seller_id ?? record.sellerId ?? record.seller?.id
+    // Only a direct offer in a seller group may omit its own seller. The
+    // public row must still confirm this exact seller, item and BRL price.
+    const hasSeller = ["seller_id", "sellerId", "seller"].some((k) => Object.hasOwn(record, k))
+    if (!hasSeller && record.item_id == null && record.itemId == null) return null
+    const seller = hasSeller
+      ? (record.seller_id ?? record.sellerId ?? record.seller?.id)
+      : groupSeller
     if (
       !/^[1-9]\d{0,17}$/.test(seller) ||
       [record.seller_id, record.sellerId, record.seller?.id].some(
@@ -86,21 +95,32 @@
     ].filter((v) => v != null)
     if (!currencies.length || currencies.some((x) => x !== "BRL")) return null
     const source = record.shipping
+    if (source != null && !object(source)) return null
     const types = [
       source?.logistic_type,
       source?.logisticType,
       record.shipping_logistic_type,
+      record.shippingLogisticType,
     ].filter((x) => x != null)
-    const modes = [source?.mode, record.shipping_mode].filter((x) => x != null)
+    const modes = [source?.mode, record.shipping_mode, record.shippingMode].filter((x) => x != null)
     if (new Set(types).size > 1 || new Set(modes).size > 1) return null
-    if (!types.length && !modes.length && !source?.tags) return null
+    // Only direct shipping fields on this listing. Preserve negative tags
+    // alongside positive ones so the records reader rejects conflicting Flex.
+    const tags = new Set()
+    for (const list of [source?.tags, record.shipping_tags, record.shippingTags]) {
+      if (list === undefined) continue
+      if (!Array.isArray(list) || list.length > 64 || list.some((v) => typeof v !== "string"))
+        return null
+      for (const tag of list) tags.add(tag)
+    }
+    if (tags.size > 64 || (!types.length && !modes.length && !tags.size)) return null
     return {
       item_id: item,
       seller_id: seller,
       catalog_product_id: product,
       price,
       currency_id: "BRL",
-      shipping: { mode: modes[0], logistic_type: types[0], tags: source?.tags },
+      shipping: { mode: modes[0], logistic_type: types[0], tags: [...tags] },
     }
   }
   function collect(doc, product, report) {
@@ -108,12 +128,12 @@
     let chars = 0,
       nodes = 0,
       models = 0
-    const visit = (obj, inherited, depth, owner) => {
+    const visit = (obj, inherited, depth, owner, scope) => {
       if (!obj || depth > 6) return
       if (++nodes > 700) throw new RangeError()
       if (Array.isArray(obj)) {
         if (obj.length > 120) throw new RangeError()
-        for (const v of obj) visit(v, inherited, depth + 1, owner)
+        for (const v of obj) visit(v, inherited, depth + 1, owner, object(v) ? scope : undefined)
         return
       }
       if (!object(obj)) return
@@ -159,10 +179,29 @@
         return
       const verified = inherited || catalogs.includes(product)
       if (verified) {
-        const row = project(obj, product)
+        const row = project(obj, product, scope === "groupOffer" ? owner : undefined)
         if (row) result.push(row)
       }
-      for (const k of allowed) if (Object.hasOwn(obj, k)) visit(obj[k], verified, depth + 1, seller)
+      // Do not reuse an ancestor's seller across other offers, components
+      // or products. Require a local declaration on the seller group itself.
+      const group =
+        scope === "seller" &&
+        (obj.seller_id ?? obj.sellerId ?? obj.seller?.id) != null &&
+        (obj.id == null ||
+          ((typeof obj.id === "string" || Number.isSafeInteger(obj.id)) &&
+            String(obj.id) === String(seller))) &&
+        obj.item_id == null &&
+        obj.itemId == null
+      function collection(container, key) {
+        const contents = container[key]
+        let next
+        if (Array.isArray(contents)) {
+          if (sellerLists.has(key)) next = "seller"
+          else if (group && container === obj && key === "offers") next = "groupOffer"
+        }
+        visit(contents, verified, depth + 1, seller, next)
+      }
+      for (const k of allowed) if (Object.hasOwn(obj, k)) collection(obj, k)
       for (const key of ["initialState", "pageState", "pdp", "product"]) {
         const value = obj[key]
         if (!object(value)) continue
@@ -177,8 +216,7 @@
             visit(component, verified, depth + 1, seller)
         }
       } else if (object(components)) {
-        for (const key of allowed)
-          if (Object.hasOwn(components, key)) visit(components[key], verified, depth + 1, seller)
+        for (const key of allowed) if (Object.hasOwn(components, key)) collection(components, key)
       }
     }
     const scripts = doc.querySelectorAll("script:not([src])")

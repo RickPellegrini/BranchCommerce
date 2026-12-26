@@ -124,7 +124,7 @@
         if (
           plan &&
           plan[1].startsWith(part) &&
-          /^(?: (?:sem|com) juros)?(?: com cartão(?: de crédito)?)?$/.test(
+          /^(?: (?:sem|com) juros)?(?: com cartão(?: de crédito)?(?: mercado pago)?)?$/.test(
             plan[1].slice(part.length),
           )
         )
@@ -136,37 +136,59 @@
     }
     return { reason: hasTotal ? "page_price_different" : "page_price_missing" }
   }
-  // A non-official storefront can link to a profile in the buy box. The
-  // profile name alone is not an identity. Require the public seller card
-  // to bind the expected account, seller ID and item ID to this same profile.
+  // The buy box may link to a seller profile while the seller card links
+  // to a shared brand storefront. matchBox also requires an independent
+  // item reference, matching price and destination for either profile.
   function accountLink(doc, row, link, profile) {
-    if (
-      profile.username ||
-      profile.password ||
-      profile.search ||
-      profile.hash ||
-      !/^\/[\w.-]+\/?$/.test(profile.pathname) ||
-      !/^[1-9]\d{0,17}$/.test(row.sellerId) ||
-      row.store !== "https://lista.mercadolivre.com.br/_CustId_" + row.sellerId
-    )
-      return null
+    if (profile.username || profile.password || profile.search || profile.hash) return null
     const headers = [
       ...doc.querySelectorAll(".ui-seller-data .ui-seller-data-header__main-info a[href]"),
     ].filter((n) => !n.closest(excluded))
-    if (
-      headers.length !== 1 ||
-      !normalized(link) ||
-      normalized(headers[0]) !== "vendido por " + normalized(link)
-    )
-      return null
+    if (headers.length !== 1 || !normalized(link)) return null
     const url = new URL(headers[0].getAttribute("href"), origin)
+    const fragment = new URLSearchParams(url.hash.slice(1))
     if (
       url.origin + url.pathname.replace(/\/$/, "") !== row.store ||
       url.searchParams.get("item_id") !== row.itemId ||
       url.searchParams.getAll("item_id").length !== 1 ||
+      fragment.has("item_id") ||
+      fragment.has("seller_id") ||
+      fragment.has("official_store_id")
+    )
+      return null
+    const storefront = row.officialStoreId && row.store.startsWith(origin + "/loja/")
+    const sellerPage =
+      row.store.startsWith(origin + "/pagina/") && /^[1-9]\d{0,17}$/.test(row.sellerId)
+    if (storefront || sellerPage) {
+      const name = row.nickname?.trim().replace(/\s+/g, " ").toLowerCase()
+      let slug
+      try {
+        slug = decodeURIComponent(
+          profile.pathname.slice(1).replace(/\/$/, "").replaceAll("+", " "),
+        ).toLowerCase()
+      } catch {
+        return null
+      }
+      if (
+        !name ||
+        !/^[\p{L}\p{N}._ -]{1,96}$/u.test(slug) ||
+        slug !== name ||
+        normalized(link) !== name
+      )
+        return null
+      const key = storefront ? "official_store_id" : "seller_id"
+      if (
+        url.searchParams.getAll(key).length !== 1 ||
+        url.searchParams.get(key) !== (storefront ? row.officialStoreId : row.sellerId)
+      )
+        return null
+    } else if (
+      !/^\/[\w.-]+\/?$/.test(profile.pathname) ||
+      !/^[1-9]\d{0,17}$/.test(row.sellerId) ||
+      row.store !== "https://lista.mercadolivre.com.br/_CustId_" + row.sellerId ||
+      normalized(headers[0]) !== "vendido por " + normalized(link) ||
       url.searchParams.get("seller_id") !== row.sellerId ||
-      url.searchParams.getAll("seller_id").length !== 1 ||
-      new URLSearchParams(url.hash.slice(1)).has("item_id")
+      url.searchParams.getAll("seller_id").length !== 1
     )
       return null
     return url
@@ -198,7 +220,11 @@
     let seller = new URL(sellers[0].getAttribute("href"), origin)
     const viaProfile = seller.origin === "https://perfil.mercadolivre.com.br"
     if (viaProfile) {
-      seller = accountLink(doc, row, sellers[0], seller)
+      const card = base.cards.get(row.itemId)
+      seller =
+        card &&
+        card.store === row.store &&
+        accountLink(doc, { ...card, sellerId: row.sellerId ?? card.sellerId }, sellers[0], seller)
       if (!seller) return reject("page_profile_missing")
       note(trace, row.itemId, "page_profile")
     }
@@ -330,8 +356,6 @@
         note(trace, row.itemId, "page_price")
       } else if (row.store !== original.store) {
         note(trace, row.itemId, "page_store")
-      } else if (todo.length >= 10) {
-        note(trace, row.itemId, "page_cap")
       } else todo.push(row)
     }
     if (!todo.length) return
@@ -423,12 +447,19 @@
     busy(true)
     try {
       let next = Date.now() + 1350
+      let requests = 0
       for (const [index, row] of todo.entries()) {
         if (document.hidden) await waitVisible()
         if (!current()) return interrupt(index)
         if (left < 1) return interrupt(index, "page_size_total")
         if (!needed(row)) {
           note(trace, row.itemId, "page_known")
+          continue
+        }
+        // An already checked tab or a result arriving during the wait costs
+        // no HTTP request. Even failed requests count against this budget.
+        if (requests >= 10) {
+          note(trace, row.itemId, "page_cap")
           continue
         }
         await wait(active, Math.max(0, next - Date.now()))
@@ -450,6 +481,7 @@
         let html
         try {
           note(trace, row.itemId, "page_request")
+          requests++
           result = await fetch(url.href, {
             method: "GET",
             mode: "same-origin",
@@ -517,5 +549,10 @@
       busy(false)
     }
   }
-  globalThis.BranchOfferPage = { listingLink, scan, currentOffer }
+  globalThis.BranchOfferPage = {
+    listingLink,
+    scan,
+    currentOffer,
+    hasDisplayedTotal: (doc, value) => Boolean(priceEvidence(doc, value).source),
+  }
 })()

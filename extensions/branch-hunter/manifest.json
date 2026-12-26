@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Branch Hunter",
   "description": "Identifique anúncios de catálogo e tradicionais na busca e simule custos e lucro na página do produto do Mercado Livre.",
-  "version": "0.9.15",
+  "version": "0.9.20",
   "action": {
     "default_title": "Branch Hunter",
     "default_popup": "popup/popup.html"
@@ -26,6 +26,7 @@
         "src/shipping-components.js",
         "src/shipping-report.js",
         "src/shipping-records.js",
+        "src/shipping-selected.js",
         "src/offer-page.js",
         "src/purchase-limits.js",
         "src/catalog-offers.js",

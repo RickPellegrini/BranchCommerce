@@ -95,12 +95,14 @@ async function simulate(
       2000,
     )
   const done = compare.run().then(() => Date.now() - started)
-  await vi.advanceTimersByTimeAsync(46000)
+  await vi.advanceTimersByTimeAsync(186_000)
   const elapsed = await done
   expect(peak).toBe(1)
   expect(times.every((time, i) => time - (times[i - 1] ?? 0) >= 1250)).toBe(true)
-  expect(requests.length).toBeLessThanOrEqual(18)
-  expect(new Set(requests).size).toBe(requests.length)
+  expect(requests.length).toBeLessThanOrEqual(99)
+  // The initial page already confirmed 1. One request per subsequent
+  // quantity serves all rows, regardless of their published minimum.
+  expect(requests).toEqual(Array.from({ length: requests.length }, (_, i) => i + 2))
   const observed = rows.map((row) => {
     const result = compare.describe(row, { value: "1", style: "stockMuted" })
     return [Number(result.value.match(/\d+/)?.[0]), result.style === "stockChecked"]
@@ -124,23 +126,48 @@ it("mantém as dez leituras em uma lista parcial sem somar a latência às pausa
     [2, true],
     [2, true],
   ])
-  expect(report.requests.length).toBeLessThanOrEqual(17)
-  expect(report.elapsed).toBeLessThanOrEqual(21850)
+  expect(report.requests.at(-1)).toBe(33)
+  expect(report.elapsed).toBe(32 * 1250 + 600)
 })
 it("confere a unidade seguinte ao mínimo sem registrar limite quando a entrega falha", async () => {
   const report = await simulate([100, 100], { delivery: [32, 32] })
-  expect(report.requests).toEqual([2, 4, 8, 16, 32, 100, 33])
+  expect(report.requests.at(-1)).toBe(33)
   expect(report.observed).toEqual([
     [32, false],
     [32, false],
   ])
   expect(report.status).toContain("entrega limitada")
 })
-it("verifica o mínimo publicado e não sobrepõe consultas lentas", async () => {
+it("não pula até o mínimo publicado nem sobrepõe consultas lentas", async () => {
   const report = await simulate([18], { minimum: 10, delay: 1800 })
-  expect(report.requests[0]).toBe(10)
-  expect(report.requests).toEqual(expect.arrayContaining([18, 19]))
+  expect(report.requests.at(-1)).toBe(19)
+  expect(report.elapsed).toBe(1250 + 18 * 1800)
   expect(report.observed).toEqual([[18, true]])
+})
+it("fecha os limites de 1, 2 e 3 na página seguinte e para ao confirmar a lista vazia", async () => {
+  const report = await simulate([1, 2, 3])
+  expect(report.requests).toEqual([2, 3, 4])
+  expect(report.observed).toEqual([
+    [1, true],
+    [2, true],
+    [3, true],
+  ])
+  expect(report.status).toContain("Limites de compra conferidos")
+})
+it("encerra em 100 como mínimo e só fecha a oferta que deixou de aparecer", async () => {
+  const report = await simulate([99, 147])
+  expect(report.requests.at(-1)).toBe(100)
+  expect(report.observed).toEqual([
+    [99, true],
+    [100, false],
+  ])
+  expect(report.status).toContain("100")
+})
+it("não aplica uma resposta recebida após três minutos nem perde as anteriores", async () => {
+  const report = await simulate([100], { delay: 3000 })
+  expect(report.requests.at(-1)).toBe(61)
+  expect(report.observed).toEqual([[60, false]])
+  expect(report.status).toContain("Tempo esgotado")
 })
 it("respeita uma pausa solicitada por outra consulta no intervalo entre duas páginas", async () => {
   const report = await simulate([20], { otherDenied: true })

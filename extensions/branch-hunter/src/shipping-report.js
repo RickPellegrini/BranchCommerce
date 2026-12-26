@@ -1,6 +1,14 @@
 // Local to this isolated content script. No DOM snapshots, seller data, price,
 // destination, URLs or untrusted error text are retained or exported.
 ;(() => {
+  const accessSources = {
+    product: "Ficha do produto",
+    offers: "Lista de ofertas",
+    "first-page": "Primeira página de ofertas",
+    bulk: "Detalhes dos anúncios",
+    competition: "Concorrência",
+    profiles: "Perfis dos vendedores",
+  }
   const modes = {
     fulfillment: "FULL",
     self_service: "Flex",
@@ -20,6 +28,28 @@
     page_match: "Oferta conferida",
     page_signal: "Envio identificado",
     page_no_signal: "Sem modalidade explícita",
+    selected_absent: "Página sem bloco de dados da oferta selecionada",
+    selected_format: "Bloco da oferta selecionada ilegível ou duplicado",
+    selected_mismatch: "Dados da oferta selecionada não correspondem à linha conferida",
+    selected_seller: "Vendedor da ficha diferente do anúncio conferido",
+    selected_price: "Preço da ficha ausente entre os totais da oferta",
+    selected_no_record: "Ficha sem registro individual do anúncio",
+    selected_no_flex: "A ficha só informa que o Flex está inativo",
+    selected_unknown: "Tipo de logística da ficha não reconhecido",
+    selected_empty: "Ficha do anúncio sem indicação de modalidade",
+    selected_conflict: "Dados de envio incompatíveis na oferta selecionada",
+    selected_ok: "Modalidade declarada na ficha do anúncio conferido",
+    tags_flex: "A ficha inclui a tag de Flex ativo",
+    tags_inactive: "A ficha inclui uma tag de Flex inativo",
+    tags_absent: "A ficha não trouxe o campo de tags de envio",
+    tags_empty: "A ficha trouxe a lista de tags de envio vazia",
+    tags_other: "A ficha trouxe tags de envio sem informar o estado do Flex",
+    promise_flex: "Flex explícito entre as opções de entrega no endereço",
+    promise_other: "Opções de entrega sem confirmação de Flex",
+    promise_empty: "Lista vazia de opções de entrega no endereço",
+    promise_skip: "Opções de entrega fora do contexto conferido",
+    promise_conflict: "Flex na entrega descartado por divergência com a ficha",
+    quantity_flex_ignored: "Restrição de Flex para o lote não aplicada à unidade",
     page_conflict: "Modalidades conflitantes",
     page_destination: "Destino diferente",
     page_box: "Caixa de compra ausente ou ambígua",
@@ -133,6 +163,7 @@
     main_signal: "Serviço da oferta principal",
     invalid_context: "A consulta mudou ou falhou",
     pending_ok: "Sinal reavaliado após confirmar o vendedor",
+    paired_seller: "Mesma oferta e vendedor confirmados em JSON e JSON-LD",
   }
   const sources = ["lista", "api", "aberta", "individual", "quantidades", "combinacao"]
   const validId = (value) => typeof value === "string" && /^MLB[1-9]\d{0,17}$/.test(value)
@@ -146,11 +177,19 @@
   function describe(signal) {
     if (!signal) return []
     if (Array.isArray(signal)) return modeNames(signal)
-    return modeNames([
+    const names = modeNames([
       signal.logistics,
       signal.me2 === true ? "me2" : null,
-      signal.flexActive === true ? "self_service" : signal.flexActive === false ? "no_flex" : null,
+      signal.flexConflict
+        ? null
+        : signal.flexActive === true
+          ? "self_service"
+          : signal.flexActive === false
+            ? "no_flex"
+            : null,
     ])
+    if (signal.flexConflict) names.push("Flex divergente")
+    return names
   }
 
   const origins = new Set([
@@ -172,6 +211,26 @@
     clear()
     const entries = new Map()
     const general = new Map()
+    const refusals = new Map()
+    function access(issues) {
+      if (last !== snapshot || !Array.isArray(issues)) return
+      for (const issue of issues.slice(0, 18)) {
+        const { source, status, policy } = issue || {}
+        if (
+          typeof source !== "string" ||
+          !Object.hasOwn(accessSources, source) ||
+          ![401, 403, 429].includes(status)
+        )
+          continue
+        const key = source + "/" + status
+        const blocked = status === 403 && (policy === true || refusals.get(key)?.politica === true)
+        refusals.set(key, {
+          etapa: accessSources[source],
+          http: status,
+          ...(blocked ? { politica: true } : {}),
+        })
+      }
+    }
     const pending = new Set()
     const started = Date.now()
     let catalog = validId(product) ? product : null
@@ -214,6 +273,13 @@
         const e = row(item.itemId)
         if (!e) continue
         e.labels = modeNames(item.modes)
+        e.flex = item.flexConflict
+          ? "divergente"
+          : item.flexActive === true || e.labels.includes(modes.self_service)
+            ? "ativo"
+            : item.flexActive === false
+              ? "inativo"
+              : "não confirmado"
         e.origins = {}
         for (const label of e.labels) {
           const source =
@@ -235,6 +301,7 @@
         anuncio,
         naTabela: entry.labels !== null,
         etiquetas: entry.labels?.slice() || [],
+        situacaoFlex: entry.labels ? entry.flex : null,
         origemDasEtiquetas: entry.labels ? { ...entry.origins } : {},
         fontes: pack(entry.events),
       }))
@@ -272,9 +339,23 @@
           precoAlternativoConferido: count("page_alternate", "page_plan"),
           precoNaoConfirmado: count("page_price"),
           semModalidadeExplicita: count("page_no_signal"),
+          fichasComModalidade: count("selected_ok"),
+          fichasSemModalidade: count("selected_empty", "selected_no_flex"),
+          fichasComTipoDesconhecido: count("selected_unknown"),
+          fichasSemRegistro: count("selected_absent", "selected_no_record"),
+          fichasIlegiveis: count("selected_format"),
+          fichasDivergentes: count(
+            "selected_mismatch",
+            "selected_price",
+            "selected_seller",
+            "selected_conflict",
+          ),
           paginaGrandeDemais: count("page_size_single"),
           limiteTotalAtingido: general.get("individual")?.has(messages.page_size_total) ?? false,
         },
+        ...(refusals.size
+          ? { recusasDaApi: Array.from(refusals.values(), (row) => ({ ...row })) }
+          : {}),
         geral: pack(general),
         anuncios,
       }
@@ -284,6 +365,7 @@
     purge = () => {
       entries.clear()
       general.clear()
+      refusals.clear()
       pending.clear()
     }
     timer = setTimeout(clear, lifetime)
@@ -300,6 +382,7 @@
     )
     return {
       ...events,
+      access,
       update,
       task,
       product(value) {

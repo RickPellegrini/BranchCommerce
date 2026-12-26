@@ -97,6 +97,31 @@ it("separa o corte do relatório dos limites de página e conta apenas anúncios
   expect(read().report.geral.individual[0]).toMatch(/24 MB/)
 })
 
+it("distingue oferta sem registro de serviço declarado no detalhe e não exporta o bloco original", () => {
+  const { read, report } = setup()
+  report.update([
+    sample,
+    ...["MLB13", "MLB14", "MLB15", "MLB16", "MLB17"].map((itemId) => ({ itemId, modes: [] })),
+  ])
+  report.individual("MLB12", "selected_ok", ["cross_docking", "self_service", "segredo"])
+  report.individual("MLB13", "selected_seller")
+  report.individual("MLB14", "selected_no_record")
+  report.individual("MLB15", "selected_unknown")
+  report.individual("MLB16", "selected_format")
+  report.individual("MLB17", "selected_empty")
+  report.individual("MLB18", "selected_ok", ["fulfillment"])
+  const result = read().report
+  expect(result.leituraIndividual).toMatchObject({
+    fichasComModalidade: 1,
+    fichasSemModalidade: 1,
+    fichasComTipoDesconhecido: 1,
+    fichasSemRegistro: 1,
+    fichasIlegiveis: 1,
+    fichasDivergentes: 1,
+  })
+  expect(result.anuncios[0].fontes.individual[0]).toContain("Coleta, Flex")
+  expect(JSON.stringify(result)).not.toContain("segredo")
+})
 it("entrega somente ao popup da extensão, com os sinais permitidos e sem conteúdo de página", () => {
   const { read, report } = setup()
   const privateData = "SENTINELA https://example.org/path?cep=foo"
@@ -121,6 +146,7 @@ it("entrega somente ao popup da extensão, com os sinais permitidos e sem conte�
       anuncio: "MLB12",
       naTabela: true,
       etiquetas: ["FULL", "Flex"],
+      situacaoFlex: "ativo",
       origemDasEtiquetas: { Flex: "Página individual do anúncio" },
       fontes: {
         api: ["Registro aceito da API · FULL"],
@@ -172,4 +198,50 @@ it("conta ME2 e negativa de Flex separadamente das modalidades específicas", ()
   for (let i = 100; i < 700; i++) report.lista("MLB" + i, "dom_none")
   expect(read().report.limitado).toBe(true)
   expect(read().report.anuncios).toHaveLength(500)
+})
+it("lista recusas por etapa e status sem mensagens, códigos desconhecidos ou credenciais", () => {
+  const { read, report } = setup()
+  report.access([
+    { source: "bulk", status: 403, body: "secreto" },
+    { source: "offers", status: 429, policy: true },
+    { source: "profiles", status: 401 },
+    { source: "bulk", status: 403, policy: true },
+    { source: "bulk", status: 403 },
+    { source: "secreto", status: 403 },
+    { source: "__proto__", status: 403 },
+    { source: "offers", status: 500 },
+  ])
+  expect(read().report.recusasDaApi).toEqual([
+    { etapa: "Detalhes dos anúncios", http: 403, politica: true },
+    { etapa: "Lista de ofertas", http: 429 },
+    { etapa: "Perfis dos vendedores", http: 401 },
+  ])
+  expect(JSON.stringify(read())).not.toMatch(/secreto|__proto__/)
+})
+
+it("distingue Flex inativo de ausente e divergente, mesmo com Agência confirmada", () => {
+  const { read, report } = setup()
+  report.update(
+    [
+      {},
+      { flexActive: false },
+      { flexConflict: true, flexActive: false },
+      { flexActive: true },
+    ].map((attributes, i) => ({
+      ...attributes,
+      itemId: "MLB2" + i,
+      modes: i === 3 ? ["xd_drop_off", "self_service"] : ["xd_drop_off"],
+    })),
+  )
+  report.individual("MLB22", "candidate_ok", { flexConflict: true, flexActive: false })
+  report.individual("MLB23", "promise_flex")
+  const entries = read().report.anuncios
+  expect(entries.map((entry: { situacaoFlex: string }) => entry.situacaoFlex)).toEqual([
+    "não confirmado",
+    "inativo",
+    "divergente",
+    "ativo",
+  ])
+  expect(entries[2].fontes.individual[0]).toContain("Flex divergente")
+  expect(entries[3].fontes.individual[0]).toContain("Flex explícito")
 })

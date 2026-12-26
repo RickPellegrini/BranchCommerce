@@ -1,0 +1,265 @@
+import { readFileSync } from "node:fs"
+import { runInNewContext } from "node:vm"
+import { load } from "cheerio"
+import { it, expect } from "vitest"
+
+const source = readFileSync("extensions/branch-hunter/src/shipping-selected.js", "utf8")
+const { read } = runInNewContext(source + "\n;BranchSelectedShipping", {})
+const product = "MLB19001"
+const row = { itemId: "MLB120000001", price: 129.9, sellerId: "42" }
+const base = {
+  item_id: row.itemId,
+  catalog_product_id: product,
+  seller_id: 42,
+  price: 129.9,
+  currency_id: "BRL",
+  logistic_type: "cross_docking",
+  shipping_mode: "me2",
+}
+const track = (data: unknown) => ({ melidata_event: { event_data: data } })
+const state = (data: unknown) => ({ components: { track: track(data) } })
+const nordic = (initialState: unknown) => {
+  const payload = { appProps: { pageProps: { initialState } } }
+  return (
+    '<script id="__NORDIC_RENDERING_CTX__">_n.ctx.r=' +
+    JSON.stringify(payload) +
+    ";_n.ctx.r.assets=[];</script>"
+  )
+}
+function parse(html: string, trace?: (...args: unknown[]) => unknown) {
+  const $ = load(html)
+  return read(
+    {
+      querySelectorAll: (selector: string) =>
+        $(selector)
+          .toArray()
+          .map((el) => ({
+            getAttribute: (k: string) => $(el).attr(k),
+            closest: (s: string) => $(el).closest(s).length > 0,
+            textContent: $(el).text(),
+          })),
+    },
+    product,
+    row,
+    row.sellerId,
+    trace,
+  )
+}
+it.each(["self_service", "cross_docking", "fulfillment", "xd_drop_off", "drop_off", "turbo"])(
+  "reconhece declaração %s sem o selo visual",
+  (type) => {
+    const data = { ...base, logistic_type: type }
+    expect(parse(nordic(state(data)))).toEqual([type])
+    expect(parse(nordic({ track: track(data) }))).toEqual([type])
+    const json = JSON.stringify({ initialState: state(data) })
+    expect(
+      parse('<script id="__PRELOADED_STATE__" type="application/json">' + json + "</script>"),
+    ).toEqual([type])
+    expect(parse("<script>window.__PRELOADED_STATE__ = " + json + ";</script>")).toEqual([type])
+  },
+)
+it("só marca Flex por sinal próprio do item", () => {
+  expect(parse(nordic(state({ ...base, shipping_tags: ["self_service_in"] })))).toEqual([
+    "cross_docking",
+    "self_service",
+  ])
+  expect(parse(nordic(state({ ...base, shipping: { tags: ["self_service_available"] } })))).toEqual(
+    ["cross_docking", "no_flex"],
+  )
+  expect(parse(nordic(state({ ...base, shipping_mode: "me1", logistic_type: "default" })))).toEqual(
+    ["me1"],
+  )
+  expect(
+    parse(
+      nordic(
+        state({
+          ...base,
+          logistic_type: undefined,
+          shipping_mode: undefined,
+          shipping: { logistic_type: "xd_drop_off" },
+        }),
+      ),
+    ),
+  ).toEqual(["xd_drop_off"])
+})
+it.each([
+  { item_id: "MLB120000002" },
+  { item_id: product },
+  { item_id: null },
+  { catalog_product_id: "MLB1111" },
+  { seller_id: 43 },
+  { seller_id: "0042" },
+  { catalog_listing: false },
+  { price: 19.99 },
+  { price: 0 },
+  { price: "R$129,90" },
+  { price: 129.901 },
+  { currency_id: "USD" },
+  { variation_id: "2" },
+  { variationId: 234 },
+  { has_stock: false },
+  { site_id: "MLA" },
+  { status: "paused" },
+  { shipping_tags: ["self_service_out", "self_service_in"] },
+  { shipping_mode: "me1" },
+  { shipping_mode: "custom" },
+  { shipping_mode: "unknown" },
+  { shipping: { mode: "me1" } },
+  { shipping: { logistic_type: "fulfillment" } },
+  { shipping_tags: "self_service_in" },
+  { shipping_tags: [42] },
+  { shipping_tags: Array(65).fill("self_service_in") },
+  { logistic_type: "custom" },
+  { logistic_type: "self_service", shipping_tags: ["self_service_available"] },
+  {
+    logistic_type: undefined,
+    free_shipping: true,
+    delivery: "Chega hoje",
+    tags: ["self_service_in"],
+  },
+  { logistic_type: "same_day_shipping", boosts: [{ id: "same_day_shipping", status: "boosted" }] },
+  { logistic_type: "unknown" },
+])("descarta indício incompatível ou insuficiente %#", (fields) => {
+  expect(parse(nordic(state({ ...base, ...fields })))).toEqual([])
+})
+it.each([
+  { components: { track: track(base), seller_summary: { seller: { id: "41" } } } },
+  { components: { track: track(base), no_stock_status: { state: "VISIBLE" } } },
+  { components: { track: track(base) }, track: track({ ...base, logistic_type: "fulfillment" }) },
+  { components: { track: track(base) }, track: track({ ...base, item_id: "MLB9" }) },
+  { components: { other_sellers: { track: track(base) } } },
+  { recommendations: [state(base)] },
+  { session: state(base) },
+  { seller: state(base) },
+  { ...state(base), item_id: "MLB111" },
+  { ...state(base), catalog_product_id: "MLB1" },
+])("nunca associa vendedores, variações ou contextos distintos %#", (value) => {
+  expect(parse(nordic(value))).toEqual([])
+})
+it("isola strings, valida o formato e só registra código e modalidade", () => {
+  const events: unknown[] = []
+  const data = {
+    ...base,
+    title: 'Série "Nova" \\ fim };_n.ctx.r.assets',
+    some_private_field: "private",
+  }
+  const html = nordic({ ...state(data), session: { email: "private" } })
+  expect(parse(html, (...args) => events.push(args))).toEqual(["cross_docking"])
+  expect(events).toEqual([
+    [row.itemId, "tags_absent", []],
+    [row.itemId, "selected_ok", ["cross_docking"]],
+  ])
+  expect(
+    parse(html, () => {
+      throw new Error("Observer failure")
+    }),
+  ).toEqual(["cross_docking"])
+  expect(parse(html, (_id, _status, value) => (value as string[]).push("self_service"))).toEqual([
+    "cross_docking",
+  ])
+  for (const wrong of [
+    html + html,
+    html.replace("_n.ctx.r=", "x="),
+    html.replace("_n.ctx.r=", "_n.ctx.r=f()||"),
+    html.replace("_n.ctx.r.assets=[];", "evil();"),
+    html.replace("_n.ctx.r.assets=[];", "_n.ctx.r.assets=[];_n.ctx.r={};"),
+    html.replace("<script", "<script src='/asset.js'"),
+    html.replace("129.9", "Infinity"),
+    html.replace("129.9", "(0)"),
+    "<div hidden>" + html + "</div>",
+    '<div class="ui-recommendations">' + html + "</div>",
+    nordic({ ...state(base), big: "x".repeat(4_000_001) }),
+  ])
+    expect(parse(wrong)).toEqual([])
+})
+
+const flexDelivery = {
+  logistic_type: "self_service",
+  price: { amount: 0, currency_id: "BRL" },
+  origins: [{ item_quantity: 1 }],
+}
+const readDelivery = (
+  promise: unknown,
+  fields: Record<string, unknown> = {},
+  trace?: (...args: unknown[]) => void,
+) =>
+  parse(
+    nordic(state({ ...base, logistic_type: "xd_drop_off", ...fields, shipping_promise: promise })),
+    trace,
+  )
+it("confere Flex explícito no endereço sem copiar dados da entrega para o relatório", () => {
+  const calls: unknown[] = []
+  expect(
+    readDelivery(
+      {
+        destination: "privado",
+        destination_data: { country: { id: "BR" } },
+        address_options: [{ logistic_type: "cross_docking" }, flexDelivery],
+        agency_options: [{ logistic_type: "drop_off" }],
+      },
+      {},
+      (...args) => calls.push(args),
+    ),
+  ).toEqual(["xd_drop_off", "self_service"])
+  expect(calls).toContainEqual([row.itemId, "promise_flex", []])
+  expect(JSON.stringify(calls)).not.toMatch(/privado|destination|origins/)
+})
+it.each([
+  { address_options: [], agency_options: [flexDelivery] },
+  { address_options: [{ method_type: "same_day", free_shipping: true }] },
+  { address_options: flexDelivery },
+  { address_options: Array(65).fill(flexDelivery) },
+  { address_options: [null, "self_service"] },
+  { address_options: [flexDelivery], showing_cart_promise: true },
+  { address_options: [flexDelivery], showing_upselling: true },
+  { address_options: [flexDelivery], destination_data: { country: { id: "AR" } } },
+  { address_options: [flexDelivery], seller_id: 43 },
+  { address_options: [flexDelivery], item_id: "MLB123" },
+  ...[
+    { item_id: "MLB123" },
+    { seller_id: 999 },
+    { available: false },
+    { enabled: false },
+    { status: "inactive" },
+    { variation_id: 123 },
+    { price: { currency_id: "ARS" } },
+    { catalog_product_id: "MLB123" },
+    { shipping_mode: "me1" },
+    { site_id: "MLM" },
+    { quantity: 2 },
+    { origins: [{ item_quantity: 4 }] },
+    { origins: [{ item_quantity: 1 }, { item_quantity: 1 }] },
+  ].map((fields) => ({ address_options: [{ ...flexDelivery, ...fields }] })),
+])(
+  "preserva a Agência sem inventar Flex a partir de opções insuficientes ou incompatíveis %#",
+  (promise) => {
+    expect(readDelivery(promise)).toEqual(["xd_drop_off"])
+  },
+)
+it("uma opção de endereço não anula a negativa da ficha nem habilita ME1", () => {
+  const calls: unknown[] = []
+  const promise = { address_options: [flexDelivery] }
+  expect(
+    readDelivery(promise, { shipping_tags: ["self_service_out"] }, (...args) => calls.push(args)),
+  ).toEqual(["xd_drop_off", "no_flex"])
+  expect(calls).toContainEqual([row.itemId, "promise_conflict", []])
+  expect(readDelivery(promise, { shipping_mode: "me1", logistic_type: "default" })).toEqual(["me1"])
+})
+
+it.each([
+  [{}, "tags_absent"],
+  [{ shipping_tags: [] }, "tags_empty"],
+  [{ shipping: { tags: ["unused-private"] } }, "tags_other"],
+  [{ shippingTags: ["self_service_in"] }, "tags_flex"],
+  [{ shipping_tags: ["self_service_out"] }, "tags_inactive"],
+] as const)("registra apenas a situação das tags de envio %#", (data, code) => {
+  const events: unknown[] = []
+  parse(nordic(state({ ...base, ...data })), (...args) => events.push(args))
+  expect(events).toContainEqual([row.itemId, code, []])
+  expect(JSON.stringify(events)).not.toContain("unused-private")
+})
+it("ignora o Flex sugerido na promessa com várias unidades", () => {
+  expect(readDelivery({ address_options: [flexDelivery] }, { quantity: 2 })).toEqual([
+    "xd_drop_off",
+  ])
+})

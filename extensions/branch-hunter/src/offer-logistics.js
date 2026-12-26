@@ -17,6 +17,8 @@
     '[hidden], [aria-hidden=true], [inert], [style*="display:none" i], [style*="display: none" i], [style*="visibility:hidden" i], [style*="visibility: hidden" i], del, s, .ui-pdp-other-sellers-item__buybox, .ui-pdp-other-sellers, .ui-recommendations, [class*="recommendation" i], [data-testid*="recommend" i]'
   const scopes =
     ".ui-pdp-shipping, .ui-pdp-s-shipping-summary, .xprod-lib-shipping-section, .xprod-lib-shipping-promises, .ui-pdp-shipping-summary, [data-testid='shipping-summary'], [data-testid='shipping-method']"
+  const sellerInfo =
+    ".ui-pdp-s-table__seller, .ui-pdp-seller__link, .ui-pdp-seller-summary, .ui-pdp-seller-summary__link, .ui-seller-data, [data-testid='seller']"
   const attributes =
     "[data-logistic-type], [data-logistics-type], [data-shipping-logistic-type], [data-shipping-mode], [data-shipping-tags], [data-shipping-service], .ui-pdp-icon--full, .ui-pdp-icon--flex, .ui-pdp-icon--turbo"
   const codes = new Set(Object.keys(modes).filter((x) => x !== "no_flex"))
@@ -50,8 +52,17 @@
     const label = normalize(value)
     return named.find(([, pattern]) => pattern.test(label))?.[0] ?? null
   }
+  // The service attribute can be on the offer row itself. Only this field
+  // accepts machine codes. Never search a row's text or title for a service.
+  function declaredService(value) {
+    if (typeof value !== "string" || value.length > 110) return null
+    const name = normalize(value).replace(/^(?:modalidade|tipo) de envio\s*:\s*/, "")
+    if (codes.has(name)) return name
+    if (name === "coleta") return "cross_docking"
+    return serviceLabel(name)
+  }
   const conditional =
-    /\b(?:sem(?! juros| custo| frete)|nao|indisponivel|inativ[oa]|desativad[oa]|desabilitad[oa]|ativar|ative|habilitar|habilite|elegivel|possivel|simule|experimente|ou (?:mercado )?(?:envios? )?(?:full|flex|turbo|coleta|agencia))\b|\?/
+    /\b(?:sem(?! juros| custo| frete)|nao|indisponivel|inativ[oa]|desativad[oa]|desabilitad[oa]|ativar|ative|habilitar|habilite|elegivel|possivel|simule|experimente|se disponivel|sujeit[oa] a|ou (?:mercado )?(?:envios? )?(?:full|flex|turbo|coleta|agencia))\b|\?/
   const nestedScope = ":is(" + scopes + ") :is(" + scopes + ")"
   function labels(card, rendered, trace, id) {
     const found = new Set()
@@ -61,20 +72,27 @@
         : "[data-item-id]"
     const blocks = card.querySelectorAll(scopes)
     if (!blocks.length) trace?.(id, "no_section")
-    const skipped = (node) => node.closest(hidden) || (rendered && !node.getClientRects?.().length)
-    function inspect(node, text) {
+    const skipped = (node) =>
+      node.closest(hidden + ", " + sellerInfo) || (rendered && !node.getClientRects?.().length)
+    function inspect(node, text, inScope = false) {
       if (skipped(node)) return
       if (node.closest(foreign)) return
       const own = node.getAttribute("data-item-id")
       if (own && own !== id) return
+      const attribute = node.getAttribute("data-shipping-service")
       const values = [
-        node.getAttribute("data-shipping-service"),
         node.getAttribute("aria-label"),
         node.getAttribute("title"),
         node.getAttribute("alt"),
       ]
-      if (text && !node.querySelector(hidden + ", " + foreign)) values.push(node.textContent)
-      if (text && values.some((v) => v && conditional.test(normalize(v)))) return
+      if (text && !node.querySelector(hidden + ", " + foreign + ", " + sellerInfo))
+        values.push(node.textContent)
+      if (text && [...values, attribute].some((v) => v && conditional.test(normalize(v)))) return
+      if (attribute) {
+        const label = declaredService(attribute)
+        const context = inScope ? [] : [node.textContent, ...values]
+        if (label && !context.some((v) => v && conditional.test(normalize(v)))) found.add(label)
+      }
       for (const key of [
         "data-logistic-type",
         "data-logistics-type",
@@ -94,7 +112,8 @@
       if (tags && tags.length <= 2048) {
         let list
         try {
-          list = tags.startsWith("[") ? JSON.parse(tags) : tags.split(/[\s,]+/)
+          const value = tags.trim()
+          list = value.startsWith("[") ? JSON.parse(value) : value.split(/[\s,]+/)
         } catch {
           list = []
         }
@@ -115,6 +134,7 @@
         if (classes.includes("ui-pdp-icon--" + name) || icon === "#" + name + "_icon")
           found.add(code)
       }
+      if (!inScope) return
       for (const value of values) {
         const label = serviceLabel(value)
         if (label) found.add(label)
@@ -134,12 +154,12 @@
         trace?.(id, "conditional_service")
         continue
       }
-      inspect(block, true)
+      inspect(block, true, true)
       for (const node of block.querySelectorAll(
         attributes +
           ", [aria-label], [title], img[alt], svg, svg title, svg use, span, strong, b, small",
       ))
-        inspect(node, true)
+        inspect(node, true, true)
     }
     for (const node of card.querySelectorAll(attributes)) {
       if (!node.closest(scopes)) inspect(node, true)
@@ -203,15 +223,16 @@
         extra.modeSource === "Página da oferta durante a conferência de estoque" ||
         !extra.modeSource
       const keepBase = secondary && names.size > 0
+      const keepFlex = extra.directFlex === false && (no || yesSource || contradictoryFlex)
       include(
         {
           logistics: keepBase ? null : extra.mode,
           me2: !keepBase && extra.me2,
           me2Source: extra.me2Source,
-          flexActive: extra.flexDenied ? false : extra.flex ? true : null,
+          flexActive: keepFlex ? null : extra.flexDenied ? false : extra.flex ? true : null,
           flexSource: extra.flexSource,
           unclearMode: !keepBase && extra.conflict,
-          flexConflict: extra.flexConflict || (extra.flexDenied && extra.flex),
+          flexConflict: !keepFlex && (extra.flexConflict || (extra.flexDenied && extra.flex)),
         },
         extra.modeSource,
       )
