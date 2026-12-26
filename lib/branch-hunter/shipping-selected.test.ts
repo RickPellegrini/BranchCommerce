@@ -488,3 +488,114 @@ it("mantém Agência quando há opções ambíguas, ativação falsa ou só ind�
   ])
     expect(readDelivery(promise)).toEqual(["xd_drop_off"])
 })
+
+const additional = (changes: Record<string, unknown> = {}) =>
+  '<script>melidata("add","event_data",' +
+  JSON.stringify({ ...base, logistic_type: "self_service", ...changes }) +
+  ");</script>"
+
+it.each(["xd_drop_off", "cross_docking", "fulfillment"])(
+  "preserva %s e identifica o Flex adicional mesmo sem o selo visual",
+  (logistic_type) => {
+    const original = nordic(state({ ...base, logistic_type }))
+    const events: unknown[] = []
+    const html =
+      original +
+      additional({
+        user_product_id: "MLBU1234567",
+        title: 'Aspas " e \\ });',
+        private_field: "privado",
+      }).replace(
+        'melidata("add","event_data",',
+        "melidata('add', 'site', 'MLB'); window.melidata( 'add', 'event_data', ",
+      )
+    expect(parse(html, (...args) => events.push(args))).toEqual([logistic_type, "self_service"])
+    for (const code of ["inline_match", "inline_flex", "selected_user_product"])
+      expect(events).toContainEqual([row.itemId, code, []])
+    expect(JSON.stringify(events)).not.toMatch(/privado|MLBU|Aspas/)
+  },
+)
+
+it("exige catálogo, preço e vendedor da oferta se houver apenas o evento adicional", () => {
+  expect(parse(additional())).toEqual(["self_service"])
+  for (const changes of [{ catalog_product_id: null }, { price: null }, { seller_id: null }])
+    expect(parse(additional(changes))).toEqual([])
+  expect(
+    parse(additional({ logistic_type: "xd_drop_off", shipping_tags: ["self_service_in"] })),
+  ).toEqual(["xd_drop_off", "self_service"])
+})
+
+it("lê pageState.initialState e rejeita blocos ambíguos", () => {
+  const initialState = state(base)
+  const wrap = (obj: unknown) =>
+    '<script id="__PRELOADED_STATE__">' + JSON.stringify(obj) + "</script>" + additional()
+  expect(parse(wrap({ pageState: { initialState } }))).toEqual(["cross_docking", "self_service"])
+  expect(parse(wrap({ initialState, pageState: { initialState } }))).toEqual([])
+})
+
+it.each([
+  { item_id: "MLB12345" },
+  { seller_id: 43 },
+  { seller_id: null },
+  { sellerId: 43 },
+  { item_status: "paused" },
+  { status: "inactive" },
+  { variation_id: 3 },
+  { catalog_product_id: "MLB123" },
+  { price: 1 },
+  { currency_id: "ARS" },
+  { quantity: 2 },
+  { shipping_mode: "me1" },
+  { has_flex: false },
+  { shipping_tags: ["self_service_out"] },
+  { logistic_type: "fulfillment" },
+  { user_product_id: "MLBU55" },
+  { shipping: { seller_id: 333 } },
+  { shipping: { user_product_id: "MLBU33" } },
+  { has_stock: false },
+  { logistic_type: undefined, delivery: "Chega hoje" },
+  { logistic_type: undefined, tags: ["self_service_in"] },
+])("ignora dado adicional incompatível e preserva a modalidade base %#", (changes) => {
+  const original = nordic({ ...state(base), user_product_id: "MLBU44" })
+  expect(parse(original + additional(changes))).toEqual(["cross_docking"])
+})
+
+it("nenhum sinal de Flex prevalece sobre uma negativa explícita do mesmo anúncio", () => {
+  const on = nordic(state({ ...base, shipping_tags: ["self_service_in"] }))
+  const off = nordic(state({ ...base, shipping_tags: ["self_service_out"] }))
+  expect(
+    parse(
+      on + additional({ logistic_type: base.logistic_type, shipping_tags: ["self_service_out"] }),
+    ),
+  ).toEqual(["cross_docking"])
+  expect(parse(on + additional({ has_flex: false }))).toEqual(["cross_docking"])
+  expect(parse(off + additional())).toEqual(["cross_docking"])
+  expect(parse(on + additional({ seller_id: 101, has_flex: false }))).toEqual([
+    "cross_docking",
+    "self_service",
+  ])
+})
+
+it("ignora scripts de terceiros, exemplos, valores dinâmicos e dados de recomendações", () => {
+  const primary = nordic(state(base))
+  const literal = additional()
+  const call = literal.slice(8, -9)
+  for (const other of [
+    literal + literal,
+    literal.replace("<script>", '<script src="x">'),
+    literal.replace("<script>", '<script type="application/json">'),
+    '<div class="ui-recommendations">' + literal + "</div>",
+    "<div hidden>" + literal + "</div>",
+    "<script>/* " + call + " */</script>",
+    "<script>// " + call + "</script>",
+    "<script>const s=';" + call + "';</script>",
+    "<script>function demo(){;" + call + "}</script>",
+    "<script>if (false) " + call + "</script>",
+    literal.replace("129.9", "getPrice()"),
+    literal.replace("129.9", '"not a price"'),
+    literal.replace(");", ".other);"),
+    additional({ large: "x".repeat(1500001) }),
+    literal.replace("129.9", "[".repeat(191) + "0" + "]".repeat(191)),
+  ])
+    expect(parse(primary + other)).toEqual(["cross_docking"])
+})

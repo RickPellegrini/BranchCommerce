@@ -1,18 +1,22 @@
-# Branch Hunter 0.9.22
+# Branch Hunter 0.9.23
 
-Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.9.22 no cabeçalho da calculadora.
+Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.9.23 no cabeçalho da calculadora.
 
 Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
-## Logística na versão 0.9.22
+## Logística na versão 0.9.23
 
-Na conta piloto, a extensão consulta o Flex pelo código de cada anúncio em lotes de até seis. A verificação roda em paralelo com a leitura das fichas e o estoque. As confirmações podem ser reaproveitadas na mesma aba por até 60 segundos para a mesma empresa, produto, loja, anúncio e preço. O servidor mantém a credencial da conta e usa somente consultas de leitura.
+A leitura da ficha individual inclui o evento adicional de produto do Mercado Livre (`melidata`). A extensão confere a oferta e o vendedor antes de combinar modalidades. Uma divergência de identidade descarta o evento adicional. A leitura usa a página já recebida e mantém a verificação de estoque separada.
+
+No relatório, `leituraIndividual` conta as fichas com evento adicional encontrado, validado, rejeitado ou com sinal de Flex. O contador de User Products indica quantas fichas trazem um identificador compatível. O relatório não guarda o identificador de User Product nem o conteúdo dos eventos. Os contadores são das fichas lidas nessa consulta. As fichas reaproveitadas aparecem em separado.
+
+Na conta piloto, a extensão consulta o Flex pelo código de cada anúncio em lotes de até seis. A verificação roda em paralelo com a leitura das fichas e o estoque. As confirmações podem ser reaproveitadas na mesma aba por até 15 minutos para a mesma empresa, produto, loja, anúncio e preço. O servidor mantém a credencial da conta e usa somente consultas de leitura.
 
 A resposta direta do Mercado Livre precisa indicar explicitamente se o Flex está ativo ou inativo. Se houver falha de acesso, limite de consultas ou dois lotes consecutivos sem confirmação, a extensão pausa essa consulta. A leitura pública continua. Uma resposta 404 deixa a situação em aberto. O relatório inclui `consultaFlex` com a contagem final por situação e os resultados da consulta direta. Em `fontes.flex` é possível conferir o que aconteceu com cada anúncio.
 
 O rodapé mostra o avanço das consultas individuais em toda a lista. **Com selo** conta os anúncios visíveis com modalidade específica confirmada. Se uma ficha não traz informação suficiente, a consulta avança e a linha pode continuar com **N/D**.
 
-Ao reabrir o painel na mesma aba, a extensão consulta a lista e reaproveita por até 60 segundos as modalidades confirmadas em fichas individuais compatíveis com a empresa, produto, anúncio, loja, preço, variação e destino. As consultas pendentes aguardam o intervalo de segurança de 30 segundos desde a última requisição individual. O estoque continua sendo conferido separadamente. O relatório distingue fichas reaproveitadas de novas consultas.
+Ao reabrir o painel na mesma aba, a extensão consulta a lista e reaproveita por até 15 minutos as modalidades confirmadas em fichas individuais compatíveis com a empresa, produto, anúncio, loja, preço, variação e destino. As consultas pendentes aguardam o intervalo de segurança de 30 segundos desde a última requisição individual. O estoque continua sendo conferido separadamente. O relatório distingue fichas reaproveitadas de novas consultas.
 
 Quando o mesmo anúncio identifica Flex e também Agência ou Coleta, os dois selos podem aparecer. O filtro Flex inclui essas linhas. O relatório distingue entre Flex encontrado nas opções de entrega, validado e descartado, e detalha os motivos da rejeição sem exportar o destino.
 

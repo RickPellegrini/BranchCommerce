@@ -1397,7 +1397,7 @@
           if (!card.individual && (card.flexActive === false || card.flexConflict))
             trace?.(card.itemId, "quantity_flex_ignored")
           const source = card.reused
-            ? "Ficha recente nesta aba (até 60 s)"
+            ? "Ficha recente nesta aba (até 15 min)"
             : card.individual
               ? "Página individual do anúncio"
               : "Página da oferta durante a conferência de estoque"
@@ -2005,6 +2005,8 @@
               .scan({
                 organizationId: org,
                 product,
+                variant: base?.variant ?? variation_id,
+                destination: base?.destination ?? initialDestination,
                 rows: candidates,
                 request,
                 signal,

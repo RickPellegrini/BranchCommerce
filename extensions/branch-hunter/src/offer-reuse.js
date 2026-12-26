@@ -1,7 +1,7 @@
 // The caller supplies only a matched individual buy box. No cross-tab state,
 // storage, DOM references, stock values or seller display names.
 ;(() => {
-  const lifetime = 60_000
+  const lifetime = 15 * 60_000
   const capacity = 50
   const modes = new Set([
     "fulfillment",
@@ -69,6 +69,8 @@
         !label(row.store) ||
         !seller(row.sellerId) ||
         !seller(row.officialStoreId) ||
+        row.variationId != null ||
+        row.variation_id != null ||
         row.ignoreMain ||
         row.ignoreShipping ||
         row.deliveryBlocked ||
@@ -102,7 +104,7 @@
       if (!validate(scope, row)) return false
       const id = row.itemId
       remove(id)
-      if (!service) return false
+      if (!service || (service.itemId != null && service.itemId !== id)) return false
       // A verified PDP may supply a seller ID absent from the public list.
       const owner = service.sellerId ?? row.sellerId
       if (!compatible(row, { ...service, sellerId: owner })) return false

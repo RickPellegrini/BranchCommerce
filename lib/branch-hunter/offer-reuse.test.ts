@@ -28,7 +28,7 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers())
 
-it("retém somente as modalidades e o vendedor por 60 s sem renovar o prazo ao ler", () => {
+it("retém somente as modalidades e o vendedor por 15 minutos sem renovar o prazo ao ler", () => {
   const reuse = setup()
   const data = {
     ...service,
@@ -44,7 +44,7 @@ it("retém somente as modalidades e o vendedor por 60 s sem renovar o prazo ao l
   const first = reuse.get(context, row)
   expect(first).toEqual(service)
   first.logistics = "cross_docking"
-  vi.advanceTimersByTime(59999)
+  vi.advanceTimersByTime(899_999)
   expect(reuse.get({ ...context }, { ...row })).toEqual(service)
   vi.advanceTimersByTime(1)
   expect(vi.getTimerCount()).toBe(0)
@@ -54,7 +54,7 @@ it("retém somente as modalidades e o vendedor por 60 s sem renovar o prazo ao l
 it("não restaura fichas expiradas se o navegador suspender os temporizadores", () => {
   const reuse = setup()
   reuse.set(context, row, service)
-  vi.setSystemTime(Date.now() + 60001)
+  vi.setSystemTime(Date.now() + 900_001)
   expect(reuse.get(context, row)).toBeNull()
   reuse.set(context, row, service)
   vi.setSystemTime(Date.now() - 500)
@@ -70,7 +70,7 @@ it("mantém o prazo independente por anúncio e remove a entrada mais antiga aci
   for (let i = 1; i < 51; i++) expect(reuse.get(context, item(i))).toEqual(service)
   vi.advanceTimersByTime(25000)
   reuse.set(context, item(25), service)
-  vi.advanceTimersByTime(35000)
+  vi.advanceTimersByTime(875_000)
   expect(reuse.get(context, item(25))).toEqual(service)
   expect(vi.getTimerCount()).toBe(1)
   reuse.clear()
@@ -120,6 +120,8 @@ it.each([
   { sellerId: "" },
   { officialStoreId: "22" },
   { officialStoreId: null },
+  { variationId: "42" },
+  { variation_id: "42" },
   { store: row.store + "-2" },
   { ignoreShipping: true },
   { ignoreMain: true },
@@ -169,6 +171,7 @@ it.each([
   { ...service, flexConflict: true },
   { ...service, unclearMode: true },
   { ...service, sellerId: "999" },
+  { ...service, itemId: "MLB333" },
 ])("sem sinal positivo inequívoco, apaga o registro em vez de mantê-lo %#", (data) => {
   const reuse = setup()
   reuse.set(context, row, service)

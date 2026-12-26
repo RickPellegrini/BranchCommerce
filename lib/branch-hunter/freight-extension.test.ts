@@ -2322,7 +2322,14 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
           expect(requests()).toBe(3)
           expect(modes(widgets)).toEqual(expected)
         }
-        await vi.advanceTimersByTimeAsync(61000)
+        if (allPositive) {
+          await vi.advanceTimersByTimeAsync(61_000)
+          await reopen()
+          expect(requests()).toBe(2)
+          expect(modes(widgets)).toEqual(expected)
+          expect(widgets.modeProgress.textContent).toContain("2 fichas recentes")
+        }
+        await vi.advanceTimersByTimeAsync(901_000)
         await reopen()
         await vi.advanceTimersByTimeAsync(4000)
         expect(requests()).toBe(allPositive ? 4 : 5)
@@ -2401,6 +2408,27 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         )
       },
     )
+    it("completa Agência com Flex do evento do mesmo anúncio e preserva estoque e filtro após 404", async () => {
+      const { widgets, sendMessage, finish } = await openFlex((id) => {
+        const data = selectedData(id, {
+          logistic_type: "self_service",
+          seller_id: id === "MLB2" ? 42 : 41,
+        })
+        return (
+          baseOnly(id) +
+          '<script>melidata("add","event_data",' +
+          JSON.stringify(data) +
+          ");</script>"
+        )
+      })
+      sendMessage.mockResolvedValueOnce(direct("not_found", "not_found"))
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([["Agência", "Flex"], ["Coleta"]])
+      expect(values(widgets)).toEqual(["2", "3"])
+      widgets.byMode.value = "self_service"
+      widgets.byMode.onchange?.()
+      expect(modes(widgets)).toEqual([["Agência", "Flex"]])
+    })
     it("mantém as fichas públicas e o estoque em caso de 404, sem inferir inatividade", async () => {
       const { widgets, sendMessage, finish } = await openFlex((id) =>
         baseOnly(id).replace("Chegará amanhã", id === "MLB2" ? "Envios Flex" : "Chegará amanhã"),

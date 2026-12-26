@@ -60,7 +60,7 @@ it("ignora sugestões antigas por prazo e registra a Coleta confirmada", () => {
 
 it("separa fichas reaproveitadas de novas consultas e registra a origem", () => {
   const { read, report } = setup()
-  const source = "Ficha recente nesta aba (até 60 s)"
+  const source = "Ficha recente nesta aba (até 15 min)"
   report.individual("MLB12", "page_reused")
   report.update([{ ...sample, modeSource: source, flexSource: source }])
   const data = read().report
@@ -331,4 +331,30 @@ it("separa a resposta do Flex da modalidade principal sem tratar o 404 como inat
   expect(result.anuncios[0].origemDasEtiquetas.Flex).toBe("Flex por anúncio")
   expect(result.anuncios[1].fontes.flex[0]).toContain("404")
   expect(JSON.stringify(result)).not.toContain("token ou CEP")
+})
+
+it("conta o evento complementar uma vez por anúncio e mantém a origem separada da API", () => {
+  const { read, report } = setup()
+  report.update([sample, { itemId: "MLB13", modes: ["xd_drop_off"] }])
+  for (const code of [
+    "inline_seen",
+    "inline_match",
+    "inline_flex",
+    "inline_flex",
+    "selected_user_product",
+  ]) {
+    report.individual("MLB12", code)
+  }
+  report.individual("MLB13", "inline_seen")
+  report.individual("MLB13", "inline_rejected")
+  report.individual("MLB14", "inline_flex")
+  const data = read().report
+  expect(data.leituraIndividual).toMatchObject({
+    fichasComEventoAdicional: 2,
+    fichasComEventoValidado: 1,
+    fichasComFlexNoEvento: 1,
+    fichasComEventoDescartado: 1,
+    fichasComUserProduct: 1,
+  })
+  expect(data.consultaFlex.respostasAtivas).toBe(0)
 })

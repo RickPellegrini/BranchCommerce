@@ -123,7 +123,9 @@ it("deduplica anúncios elegíveis e ignora linhas incompatíveis, bloqueadas ou
     { ignoreShipping: true },
     { deliveryBlocked: true },
     { variationId: "123" },
+    { variation_id: "123" },
     { flexConflict: true },
+    { logisticsConflict: true },
     { unclearMode: true },
     { price: 0 },
     { price: -1 },
@@ -220,21 +222,82 @@ it.each(["abort", "invalid", "clear"])("descarta resposta em trânsito após %s"
   expect(test.apply).not.toHaveBeenCalled()
 })
 
-it("reaproveita ambas as respostas por 60 segundos sem estender o prazo e limpa sob demanda", async () => {
+it("reaproveita ambas as respostas por 15 minutos sem estender o prazo e limpa sob demanda", async () => {
   const test = setup((id) => (id === row(0).itemId ? "inactive" : "active"))
   await test.scan(rows(2))
   const initial = test.confirmed()
-  vi.advanceTimersByTime(59_999)
+  vi.advanceTimersByTime(899_999)
   test.apply.mockClear()
   await test.scan(rows(2))
   expect(test.request).toHaveBeenCalledTimes(1)
   expect(test.confirmed()).toEqual(initial)
   vi.advanceTimersByTime(1)
+  expect(vi.getTimerCount()).toBe(0)
   await test.scan(rows(2))
   expect(test.request).toHaveBeenCalledTimes(2)
   test.clear()
+  expect(vi.getTimerCount()).toBe(0)
   await test.scan(rows(2))
   expect(test.request).toHaveBeenCalledTimes(3)
+})
+
+it("ignora a consulta anterior se o relógio voltar ou os temporizadores ficarem suspensos", async () => {
+  const test = setup()
+  await test.scan(rows(1))
+  vi.setSystemTime(Date.now() - 1000)
+  await test.scan(rows(1))
+  expect(test.request).toHaveBeenCalledTimes(2)
+  vi.setSystemTime(Date.now() + 900_000)
+  await test.scan(rows(1))
+  expect(test.request).toHaveBeenCalledTimes(3)
+  expect(vi.getTimerCount()).toBe(1)
+})
+
+it("expira cada resposta a partir da sua leitura, respeitando a capacidade de 50", async () => {
+  const test = setup()
+  await test.scan(rows(50))
+  vi.advanceTimersByTime(1000)
+  await test.scan([row(50)])
+  expect(vi.getTimerCount()).toBe(50)
+  await test.scan([row(0), row(1)])
+  expect(test.request.mock.lastCall?.[1].candidate_ids).toBe(row(0).itemId)
+  vi.advanceTimersByTime(899_000)
+  expect(vi.getTimerCount()).toBe(2)
+  vi.advanceTimersByTime(1000)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it("não guarda estados indeterminados como inativos", async () => {
+  const test = setup((id) => (id === row(0).itemId ? "active" : "not_found"))
+  await test.scan(rows(2))
+  test.apply.mockClear()
+  await test.scan(rows(2))
+  expect(test.request.mock.lastCall?.[1].candidate_ids).toBe(row(1).itemId)
+  expect(test.confirmed()).toEqual([{ itemId: row(0).itemId, active: true }])
+})
+
+it("impede que o consumidor altere o resultado guardado e não inclui destino, estoque ou variante", async () => {
+  const test = setup()
+  const local = { variant: "variante-local", destination: "destino-local" }
+  const offer = { ...row(0), stock: "estoque-local" }
+  await test.scan([offer], local)
+  test.apply.mock.calls[0][0][0].active = false
+  await test.scan([offer], local)
+  expect(test.request).toHaveBeenCalledTimes(1)
+  expect(test.apply.mock.lastCall?.[0][0].active).toBe(true)
+  for (const spy of [test.apply, test.trace, test.request])
+    expect(JSON.stringify(spy.mock.calls)).not.toContain("-local")
+})
+
+it("uma identidade ambígua impede reuso e remove a confirmação anterior", async () => {
+  const test = setup()
+  await test.scan(rows(1))
+  test.apply.mockClear()
+  await test.scan([row(0), { ...row(0), sellerId: "111" }])
+  expect(test.apply).not.toHaveBeenCalled()
+  expect(test.request).toHaveBeenCalledTimes(1)
+  await test.scan(rows(1))
+  expect(test.request).toHaveBeenCalledTimes(2)
 })
 
 it.each([{ sellerId: "123" }, { officialStoreId: "77" }, { store: "outra" }, { price: 399 }])(
@@ -247,19 +310,21 @@ it.each([{ sellerId: "123" }, { officialStoreId: "77" }, { store: "outra" }, { p
   },
 )
 
-it.each([{ organizationId: "org-b" }, { product: "MLB999" }])(
-  "trocar de contexto invalida a consulta em voo e o cache %#",
-  async (scope) => {
-    const test = setup()
-    await test.scan(rows(1))
-    test.apply.mockClear()
-    const previous = test.scan([row(1)])
-    await test.scan(rows(1), scope)
-    await previous
-    expect(test.request).toHaveBeenCalledTimes(3)
-    expect(test.confirmed()).toEqual([{ itemId: row(0).itemId, active: true }])
-  },
-)
+it.each([
+  { organizationId: "org-b" },
+  { product: "MLB999" },
+  { destination: "outro" },
+  { variant: "nova" },
+])("trocar de contexto invalida a consulta em voo e o cache %#", async (scope) => {
+  const test = setup()
+  await test.scan(rows(1))
+  test.apply.mockClear()
+  const previous = test.scan([row(1)])
+  await test.scan(rows(1), scope)
+  await previous
+  expect(test.request).toHaveBeenCalledTimes(3)
+  expect(test.confirmed()).toEqual([{ itemId: row(0).itemId, active: true }])
+})
 
 const bridgeSource = readFileSync("extensions/branch-hunter/src/app-bridge.js", "utf8")
 const origin = "https://app.example"

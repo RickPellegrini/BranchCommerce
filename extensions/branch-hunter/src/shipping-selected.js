@@ -155,9 +155,23 @@
         : /^\s*(?:(?:window\.)?__PRELOADED_STATE__\s*=\s*)?(?=\{)/
     ).exec(text)
     if (!start) return null
+    const offset = start[0].length
+    const end = literalEnd(text, offset)
+    if (!end) return null
+    const rest = text.slice(end).trim()
+    if (rest && rest !== ";" && (!nordic || !/^;\s*(?:window\.)?_n\.ctx\.r\.assets\b/.test(rest)))
+      return null
+    if (/(?:^|;)\s*(?:window\.)?_n\.ctx\.r\s*=/.test(rest)) return null
+    const payload = JSON.parse(text.slice(offset, end))
+    if (nordic) return payload?.appProps?.pageProps?.initialState
+    if (present(payload?.initialState) && present(payload?.pageState?.initialState)) return null
+    return payload?.initialState ?? payload?.pageState?.initialState
+  }
+
+  function literalEnd(text, offset) {
     let depth = 0,
       quoted = false
-    for (let i = start[0].length; i < text.length; i++) {
+    for (let i = offset; i < text.length; i++) {
       const c = text[i]
       if (quoted && c === "\\") {
         i++
@@ -168,20 +182,108 @@
       if (c === "{" || c === "[") {
         if (++depth > 180) return null
       } else if ((c === "}" || c === "]") && --depth === 0) {
-        const rest = text.slice(i + 1).trim()
-        if (
-          rest &&
-          rest !== ";" &&
-          (!nordic || !/^;\s*(?:window\.)?_n\.ctx\.r\.assets\b/.test(rest))
-        )
-          return null
-        if (/(?:^|;)\s*(?:window\.)?_n\.ctx\.r\s*=/.test(rest)) return null
-        const payload = JSON.parse(text.slice(start[0].length, i + 1))
-        return nordic ? payload?.appProps?.pageProps?.initialState : payload?.initialState
+        return i + 1
       }
     }
     return null
   }
+
+  const unrelated =
+    '[hidden], [aria-hidden="true"], [inert], [class*="recommend" i], [data-testid*="recommend" i], .ui-pdp-other-sellers, .ui-pdp-s-table__row'
+  const executable = (el) =>
+    el.getAttribute("src") == null &&
+    /^(?:(?:text|application)\/javascript)?$/i.test(el.getAttribute("type") || "")
+
+  // Parse only literal top-level calls. Ignore quoted examples, comments, nested
+  // scopes and dynamic expressions. No eval, injected script or runtime hook.
+  function inlineCalls(text, accept) {
+    const prefix = /(?:window\.)?melidata\s*\(\s*(["'])add\1\s*,\s*(["'])event_data\2\s*,\s*(?=\{)/y
+    let start = true,
+      depth = 0
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]
+      if (/\s/.test(ch)) continue
+      if (ch === "/" && text[i + 1] === "/") {
+        i = text.indexOf("\n", i + 2)
+        if (i < 0) return
+        continue
+      }
+      if (ch === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2)
+        if (end < 0) return
+        i = end + 1
+        continue
+      }
+      // Do not try to tokenize regex or templates containing expressions.
+      if (ch === "/" || ch === "`") return
+      if (ch === "'" || ch === '"') {
+        while (++i < text.length && text[i] !== ch) if (text[i] === "\\") i++
+        start = false
+        continue
+      }
+      if (start && (ch === "m" || ch === "w")) {
+        prefix.lastIndex = i
+        if (prefix.test(text)) {
+          const end = literalEnd(text, prefix.lastIndex)
+          if (!end || !/^\s*\)\s*(?:;|$)/.test(text.slice(end))) return
+          accept(JSON.parse(text.slice(prefix.lastIndex, end)))
+          i = end - 1
+          start = false
+          continue
+        }
+      }
+      if ("({[".includes(ch)) depth++
+      if (")}]".includes(ch) && --depth < 0) return
+      start = depth === 0 && ch === ";"
+    }
+  }
+
+  function inlineEvent(scripts, row, finish) {
+    let event = null,
+      duplicates = false,
+      budget = 1_500_000
+    try {
+      for (const el of scripts) {
+        if (
+          !executable(el) ||
+          ["__PRELOADED_STATE__", "__NORDIC_RENDERING_CTX__"].includes(el.getAttribute("id"))
+        )
+          continue
+        const text = el.textContent || ""
+        if (!text.includes("event_data") || !text.includes("melidata")) continue
+        if (
+          /^\s*(?:window\.)?__PRELOADED_STATE__\s*=/.test(text.slice(0, 128)) ||
+          el.closest(unrelated)
+        )
+          continue
+        budget -= text.length
+        if (budget < 0) throw new Error()
+        inlineCalls(text, (value) => {
+          if ((value.item_id ?? value.itemId) !== row.itemId) return
+          if (event) duplicates = true
+          event = value
+        })
+      }
+      if (duplicates) throw new Error()
+      return event
+    } catch {
+      finish("inline_invalid")
+      return null
+    }
+  }
+
+  const userProductsOf = (state, events) =>
+    new Set(
+      [state, ...events]
+        .flatMap((e) => [
+          e?.user_product_id,
+          e?.userProductId,
+          e?.shipping?.user_product_id,
+          e?.shipping?.userProductId,
+        ])
+        .filter(present),
+    )
+  const validUp = (value) => typeof value === "string" && /^MLBU[1-9]\d{0,17}$/.test(value)
 
   function read(doc, product, row, sellerId, trace) {
     const finish = (status, codes = []) => {
@@ -198,181 +300,238 @@
           'script[id="__NORDIC_RENDERING_CTX__"],script[id="__PRELOADED_STATE__"]',
         ),
       ]
+      const others = doc.querySelectorAll("script:not([src])")
       if (!scripts.length) {
-        const others = doc.querySelectorAll("script:not([src])")
         if (others.length > 450) return finish("selected_format")
         for (const el of others) {
           if (
-            el.getAttribute("id") ||
-            !/^(?:text\/javascript|application\/javascript)?$/i.test(el.getAttribute("type") || "")
+            !el.getAttribute("id") &&
+            executable(el) &&
+            /^\s*(?:window\.)?__PRELOADED_STATE__\s*=/.test((el.textContent || "").slice(0, 128))
           )
-            continue
-          if (/^\s*(?:window\.)?__PRELOADED_STATE__\s*=/.test((el.textContent || "").slice(0, 128)))
             scripts.push(el)
         }
       }
-      if (!scripts.length) return finish("selected_absent")
       const script = scripts[0]
       if (
-        scripts.length !== 1 ||
-        script.getAttribute("src") != null ||
-        script.closest(
-          '[hidden], [aria-hidden="true"], [inert], [class*="recommend" i], [data-testid*="recommend" i], .ui-pdp-other-sellers, .ui-pdp-s-table__row',
-        )
+        scripts.length > 1 ||
+        (script && (script.getAttribute("src") != null || script.closest(unrelated)))
       )
         return finish("selected_format")
-      const state = primaryState(script)
+      const state = script ? primaryState(script) : {}
       if (!object(state)) return finish("selected_format")
       const components = state.components
       const events = [components?.track, state.track]
         .map((t) => t?.melidata_event?.event_data)
         .filter(present)
-      if (!events.length) return finish("selected_no_record")
-      if (components?.no_stock_status?.state === "VISIBLE") return finish("selected_mismatch")
-      const owners = new Set()
-      let hasShippingTags = false
-      const types = new Set(),
-        modes = new Set(),
-        tags = new Set()
-      if (
-        !/^MLB[1-9]\d{0,17}$/.test(row.itemId) ||
-        row.itemId === product ||
-        !matchesScope(state, row, product)
-      )
+      if (components?.no_stock_status?.state === "VISIBLE" || !matchesScope(state, row, product))
         return finish("selected_mismatch")
-      let flexBlocked = false
-      for (const data of events) {
+
+      const extra = others.length <= 450 ? inlineEvent(others, row, finish) : null
+      // A broken or unrelated secondary script must not erase a verified base.
+      const evaluate = (records, log) => classify(doc, product, row, sellerId, state, records, log)
+      if (extra) {
+        finish("inline_seen")
+        const expected =
+          sellerId ??
+          row.sellerId ??
+          state.seller_id ??
+          state.sellerId ??
+          components?.seller_summary?.seller?.id ??
+          components?.sellerSummary?.seller?.id ??
+          events.filter(object).flatMap(ownerIds)[0]
+        const up = userProductsOf(state, [...events, extra])
         if (
-          !object(data) ||
-          (data.item_id ?? data.itemId) !== row.itemId ||
-          !matchesScope(data, row, product) ||
-          mismatch(
-            true,
-            data.catalog_listing,
-            data.catalogListing,
-            data.has_stock,
-            data.hasStock,
-          ) ||
-          !available(data) ||
-          (data.status != null && data.status !== "active") ||
-          (present(data.shipping) &&
-            (!object(data.shipping) ||
-              !matchesScope(data.shipping, row, product) ||
-              !available(data.shipping)))
-        )
-          return finish("selected_mismatch")
-        flexBlocked ||= flexDenied(data) || (!!data.shipping && flexDenied(data.shipping))
-        for (const id of [
-          sellerId,
-          row.sellerId,
-          state.seller_id,
-          state.sellerId,
-          ...ownerIds(data),
-          ...(data.shipping ? ownerIds(data.shipping) : []),
-          components?.seller_summary?.seller?.id,
-          components?.sellerSummary?.seller?.id,
-        ].filter(present)) {
-          if (!validOwner(id)) return finish("selected_mismatch")
-          owners.add(String(id))
-        }
-        if (owners.size > 1) return finish("selected_seller")
-        // The event can report the Pix total while the table lists the
-        // regular total. Require both totals to be visible on this very page.
-        if (data.price != null) {
-          const price =
-            typeof data.price === "string" && /^\d+(?:\.\d{1,2})?$/.test(data.price)
-              ? Number(data.price)
-              : data.price
+          validOwner(expected) &&
+          ownerIds(extra).some((id) => String(id) === String(expected)) &&
+          (!up.size || (up.size === 1 && validUp([...up][0]))) &&
+          single(extra) &&
+          (!extra.shipping || single(extra.shipping)) &&
+          !mismatch("active", extra.item_status, extra.itemStatus) &&
+          (events.length ||
+            ((extra.catalog_product_id ?? extra.catalogProductId) === product &&
+              present(extra.price)))
+        ) {
+          let status
+          const pending = []
+          const codes = evaluate([...events, extra], (name, values = []) => {
+            status = name
+            pending.push([name, values])
+            return values
+          })
+          if (status === "selected_flex_conflict") {
+            finish("inline_rejected")
+            const original = events.length ? evaluate(events, (_, values = []) => values) : []
+            return finish(
+              status,
+              original.filter((code) => code !== "self_service" && code !== "no_flex"),
+            )
+          }
           if (
-            !Number.isFinite(price) ||
-            price <= 0 ||
-            Math.round(price * 100) / 100 !== price ||
-            (price !== row.price && !globalThis.BranchOfferPage?.hasDisplayedTotal(doc, price))
-          )
-            return finish("selected_price")
+            ["selected_ok", "selected_no_flex", "selected_empty", "selected_unknown"].includes(
+              status,
+            )
+          ) {
+            for (const [name, values] of pending) finish(name, values)
+            finish("inline_match")
+            if (
+              codes.includes("self_service") &&
+              evaluate([extra], (_, values = []) => values).includes("self_service")
+            )
+              finish("inline_flex")
+            return codes
+          }
         }
-        if (
-          disagree(data.logistic_type, data.logisticType) ||
-          disagree(data.shipping_logistic_type, data.shippingLogisticType) ||
-          disagree(data.shipping?.logistic_type, data.shipping?.logisticType)
-        )
-          return finish("selected_conflict")
-        for (const type of [
-          data.logistic_type ?? data.logisticType,
-          data.shipping_logistic_type ?? data.shippingLogisticType,
-          data.shipping?.logistic_type ?? data.shipping?.logisticType,
-        ].filter(present))
-          types.add(type)
-        for (const mode of [
-          data.shipping_mode,
-          data.shippingMode,
-          data.shipping?.mode,
-          data.shipping?.shipping_mode,
-          data.shipping?.shippingMode,
-        ].filter(present))
-          modes.add(mode)
-        for (const values of [data.shipping_tags, data.shippingTags, data.shipping?.tags].filter(
-          present,
-        )) {
-          if (
-            !Array.isArray(values) ||
-            values.length > 64 ||
-            values.some((v) => typeof v !== "string")
-          )
-            return finish("selected_format")
-          hasShippingTags = true
-          for (const tag of values) tags.add(tag)
-        }
+        finish("inline_rejected")
       }
-      // A confirmed listing can expose a dispatch channel and Flex separately.
-      // Keep rejecting conflicting base carriers, multiple modes or a negative tag.
-      const combined =
-        types.size === 2 &&
-        types.has("self_service") &&
-        (types.has("xd_drop_off") || types.has("cross_docking") || types.has("fulfillment"))
-      if (combined) types.delete("self_service")
-      const [type] = types,
-        [mode] = modes
-      const yes = combined || type === "self_service" || tags.has("self_service_in")
-      const no = tags.has("self_service_out") || tags.has("self_service_available")
-      if (
-        types.size > 1 ||
-        modes.size > 1 ||
-        (mode != null && !["me1", "me2", "custom"].includes(mode)) ||
-        (yes &&
-          (no ||
-            flexBlocked ||
-            events.some((data) => !single(data) || (data.shipping && !single(data.shipping))))) ||
-        (mode != null && mode !== "me2" && yes) ||
-        (mode === "me2" && (type === "me1" || type === "custom")) ||
-        ((mode === "me1" || mode === "custom") && baseTypes.has(type) && type !== mode) ||
-        (yes && (type === "me1" || type === "custom"))
-      )
-        return finish("selected_conflict")
-      const codes = new Set()
-      if (baseTypes.has(type)) codes.add(type)
-      if (mode === "me1" || mode === "custom") codes.add(mode)
-      if (yes) codes.add("self_service")
-      if (no) codes.add("no_flex")
-      if (tags.has("self_service_in")) finish("tags_flex")
-      else if (no) finish("tags_inactive")
-      else if (!hasShippingTags) finish("tags_absent")
-      else finish(tags.size ? "tags_other" : "tags_empty")
-      const promises = events.filter(
-        (data) => present(data.shipping_promise) || present(data.shippingPromise),
-      )
-      if (!promises.length) finish("promise_absent")
-      const conflict =
-        flexBlocked || no || (mode && mode !== "me2") || type === "me1" || type === "custom"
-      for (const data of promises) {
-        if (addressSignal(data, row, product, owners, conflict, finish)) codes.add("self_service")
-      }
-      if (codes.size === 1 && no) return finish("selected_no_flex", [...codes])
-      if (codes.size) return finish("selected_ok", [...codes])
-      return finish(types.size ? "selected_unknown" : "selected_empty")
+      if (!events.length) return finish(script ? "selected_no_record" : "selected_absent")
+      return evaluate(events, finish)
     } catch {
       return finish("selected_format")
     }
+  }
+
+  function classify(doc, product, row, sellerId, state, events, finish) {
+    const components = state.components
+    const owners = new Set()
+    let hasShippingTags = false
+    const types = new Set(),
+      modes = new Set(),
+      tags = new Set()
+    if (
+      !/^MLB[1-9]\d{0,17}$/.test(row.itemId) ||
+      row.itemId === product ||
+      !matchesScope(state, row, product)
+    )
+      return finish("selected_mismatch")
+    let flexBlocked = false
+    for (const data of events) {
+      if (
+        !object(data) ||
+        (data.item_id ?? data.itemId) !== row.itemId ||
+        !matchesScope(data, row, product) ||
+        mismatch(true, data.catalog_listing, data.catalogListing, data.has_stock, data.hasStock) ||
+        !available(data) ||
+        (data.status != null && data.status !== "active") ||
+        (present(data.shipping) &&
+          (!object(data.shipping) ||
+            !matchesScope(data.shipping, row, product) ||
+            !available(data.shipping)))
+      )
+        return finish("selected_mismatch")
+      flexBlocked ||= flexDenied(data) || (!!data.shipping && flexDenied(data.shipping))
+      for (const id of [
+        sellerId,
+        row.sellerId,
+        state.seller_id,
+        state.sellerId,
+        ...ownerIds(data),
+        ...(data.shipping ? ownerIds(data.shipping) : []),
+        components?.seller_summary?.seller?.id,
+        components?.sellerSummary?.seller?.id,
+      ].filter(present)) {
+        if (!validOwner(id)) return finish("selected_mismatch")
+        owners.add(String(id))
+      }
+      if (owners.size > 1) return finish("selected_seller")
+      // The event can report the Pix total while the table lists the
+      // regular total. Require both totals to be visible on this very page.
+      if (data.price != null) {
+        const price =
+          typeof data.price === "string" && /^\d+(?:\.\d{1,2})?$/.test(data.price)
+            ? Number(data.price)
+            : data.price
+        if (
+          !Number.isFinite(price) ||
+          price <= 0 ||
+          Math.round(price * 100) / 100 !== price ||
+          (price !== row.price && !globalThis.BranchOfferPage?.hasDisplayedTotal(doc, price))
+        )
+          return finish("selected_price")
+      }
+      if (
+        disagree(data.logistic_type, data.logisticType) ||
+        disagree(data.shipping_logistic_type, data.shippingLogisticType) ||
+        disagree(data.shipping?.logistic_type, data.shipping?.logisticType)
+      )
+        return finish("selected_conflict")
+      for (const type of [
+        data.logistic_type ?? data.logisticType,
+        data.shipping_logistic_type ?? data.shippingLogisticType,
+        data.shipping?.logistic_type ?? data.shipping?.logisticType,
+      ].filter(present))
+        types.add(type)
+      for (const mode of [
+        data.shipping_mode,
+        data.shippingMode,
+        data.shipping?.mode,
+        data.shipping?.shipping_mode,
+        data.shipping?.shippingMode,
+      ].filter(present))
+        modes.add(mode)
+      for (const values of [data.shipping_tags, data.shippingTags, data.shipping?.tags].filter(
+        present,
+      )) {
+        if (
+          !Array.isArray(values) ||
+          values.length > 64 ||
+          values.some((v) => typeof v !== "string")
+        )
+          return finish("selected_format")
+        hasShippingTags = true
+        for (const tag of values) tags.add(tag)
+      }
+    }
+    const userProducts = userProductsOf(state, events)
+    const [up] = userProducts
+    if (userProducts.size === 1 && validUp(up)) finish("selected_user_product")
+    // A confirmed listing can expose a dispatch channel and Flex separately.
+    // Keep rejecting conflicting base carriers, multiple modes or a negative tag.
+    const combined =
+      types.size === 2 &&
+      types.has("self_service") &&
+      (types.has("xd_drop_off") || types.has("cross_docking") || types.has("fulfillment"))
+    if (combined) types.delete("self_service")
+    const [type] = types,
+      [mode] = modes
+    const yes = combined || type === "self_service" || tags.has("self_service_in")
+    const no = tags.has("self_service_out") || tags.has("self_service_available")
+    if (events.length > 1 && yes && (no || flexBlocked)) return finish("selected_flex_conflict")
+    if (
+      types.size > 1 ||
+      modes.size > 1 ||
+      (mode != null && !["me1", "me2", "custom"].includes(mode)) ||
+      (yes &&
+        (no ||
+          flexBlocked ||
+          events.some((data) => !single(data) || (data.shipping && !single(data.shipping))))) ||
+      (mode != null && mode !== "me2" && yes) ||
+      (mode === "me2" && (type === "me1" || type === "custom")) ||
+      ((mode === "me1" || mode === "custom") && baseTypes.has(type) && type !== mode) ||
+      (yes && (type === "me1" || type === "custom"))
+    )
+      return finish("selected_conflict")
+    const codes = new Set()
+    if (baseTypes.has(type)) codes.add(type)
+    if (mode === "me1" || mode === "custom") codes.add(mode)
+    if (yes) codes.add("self_service")
+    if (no) codes.add("no_flex")
+    if (tags.has("self_service_in")) finish("tags_flex")
+    else if (no) finish("tags_inactive")
+    else if (!hasShippingTags) finish("tags_absent")
+    else finish(tags.size ? "tags_other" : "tags_empty")
+    const promises = events.filter(
+      (data) => present(data.shipping_promise) || present(data.shippingPromise),
+    )
+    if (!promises.length) finish("promise_absent")
+    const conflict =
+      flexBlocked || no || (mode && mode !== "me2") || type === "me1" || type === "custom"
+    for (const data of promises) {
+      if (addressSignal(data, row, product, owners, conflict, finish)) codes.add("self_service")
+    }
+    if (codes.size === 1 && no) return finish("selected_no_flex", [...codes])
+    if (codes.size) return finish("selected_ok", [...codes])
+    return finish(types.size ? "selected_unknown" : "selected_empty")
   }
   globalThis.BranchSelectedShipping = Object.freeze({ read })
 })()
