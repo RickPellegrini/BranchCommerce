@@ -147,7 +147,20 @@
   // The buy box may link to a seller profile while the seller card links
   // to a shared brand storefront. matchBox also requires an independent
   // item reference, matching price and destination for either profile.
-  function accountLink(doc, row, link, profile) {
+  function profileName(link, profile) {
+    // Check the original path as well. URL normalizes away dot segments.
+    if (!/^(?:https:)?\/\/[^/?#\\\s]+\/[^/?#\\\s]+\/?$/i.test(link.getAttribute("href")))
+      return null
+    try {
+      const slug = decodeURIComponent(
+        profile.pathname.slice(1).replace(/\/$/, "").replaceAll("+", " "),
+      ).toLowerCase()
+      return /^[\p{L}\p{N}._ -]{1,96}$/u.test(slug) && slug === normalized(link) ? slug : null
+    } catch {
+      return null
+    }
+  }
+  function accountLink(doc, row, link, profile, trace) {
     if (profile.username || profile.password || profile.search || profile.hash) return null
     const headers = [
       ...doc.querySelectorAll(".ui-seller-data .ui-seller-data-header__main-info a[href]"),
@@ -167,23 +180,17 @@
     const storefront = row.officialStoreId && row.store.startsWith(origin + "/loja/")
     const sellerPage =
       row.store.startsWith(origin + "/pagina/") && /^[1-9]\d{0,17}$/.test(row.sellerId)
+    const name = profileName(link, profile)
+    if (
+      !name ||
+      (storefront || sellerPage
+        ? name !== row.nickname?.trim().replace(/\s+/g, " ").toLowerCase()
+        : normalized(headers[0]) !== "vendido por " + name)
+    ) {
+      note(trace, row.itemId, "page_profile_name")
+      return null
+    }
     if (storefront || sellerPage) {
-      const name = row.nickname?.trim().replace(/\s+/g, " ").toLowerCase()
-      let slug
-      try {
-        slug = decodeURIComponent(
-          profile.pathname.slice(1).replace(/\/$/, "").replaceAll("+", " "),
-        ).toLowerCase()
-      } catch {
-        return null
-      }
-      if (
-        !name ||
-        !/^[\p{L}\p{N}._ -]{1,96}$/u.test(slug) ||
-        slug !== name ||
-        normalized(link) !== name
-      )
-        return null
       const key = storefront ? "official_store_id" : "seller_id"
       if (
         url.searchParams.getAll(key).length !== 1 ||
@@ -191,10 +198,8 @@
       )
         return null
     } else if (
-      !/^\/[\w.-]+\/?$/.test(profile.pathname) ||
       !/^[1-9]\d{0,17}$/.test(row.sellerId) ||
       row.store !== "https://lista.mercadolivre.com.br/_CustId_" + row.sellerId ||
-      normalized(headers[0]) !== "vendido por " + normalized(link) ||
       url.searchParams.get("seller_id") !== row.sellerId ||
       url.searchParams.getAll("seller_id").length !== 1
     )
@@ -232,7 +237,13 @@
       seller =
         card &&
         card.store === row.store &&
-        accountLink(doc, { ...card, sellerId: row.sellerId ?? card.sellerId }, sellers[0], seller)
+        accountLink(
+          doc,
+          { ...card, sellerId: row.sellerId ?? card.sellerId },
+          sellers[0],
+          seller,
+          trace,
+        )
       if (!seller) return reject("page_profile_missing")
       note(trace, row.itemId, "page_profile")
     }

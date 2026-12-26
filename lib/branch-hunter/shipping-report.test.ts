@@ -358,3 +358,40 @@ it("conta o evento complementar uma vez por anúncio e mantém a origem separada
   })
   expect(data.consultaFlex.respostasAtivas).toBe(0)
 })
+
+it("separa indício em evento descartado e simulação de um selo de Flex validado", () => {
+  const { read, report } = setup()
+  report.update([
+    { itemId: "MLB12", modes: ["xd_drop_off"] },
+    { itemId: "MLB13", modes: [] },
+  ])
+  for (const id of ["MLB12", "MLB14"])
+    for (const code of [
+      "inline_seen",
+      "inline_type_hint",
+      "inline_tag_hint",
+      "inline_option_hint",
+      "inline_quantity",
+      "inline_root_only",
+      "inline_rejected_hint",
+      "inline_rejected",
+    ]) {
+      report.individual(id, code, { buyer: "NAO_EXPORTAR", price: 12345 })
+    }
+  report.individual("MLB13", "page_profile_name")
+  report.individual("MLB13", "page_profile_missing")
+  const output = read().report
+  expect(output.leituraIndividual).toMatchObject({
+    fichasComIndicioDeFlexAntesDaValidacao: 1,
+    fichasComIndicioDeFlexEmEventoDescartado: 1,
+    fichasComEventoSemIndicioExplicito: 0,
+    fichasComFlexNaSimulacaoSemQuantidadeRaiz: 1,
+    fichasComFiltroDeQuantidadeNoEvento: 1,
+    fichasComPerfilIncompativel: 1,
+    fichasComFlexNoEvento: 0,
+  })
+  expect(output.anuncios[0].etiquetas).toEqual(["Agência"])
+  expect(output.consultaFlex.ativos).toBe(0)
+  expect(output.consultaFlex.semConfirmacao).toBe(2)
+  expect(JSON.stringify(output)).not.toMatch(/NAO_EXPORTAR|12345/)
+})

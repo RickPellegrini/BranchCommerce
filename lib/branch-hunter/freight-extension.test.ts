@@ -3007,6 +3007,61 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       expect(modes(widgets)).toEqual([["Flex"], []])
       expect(values(widgets)).toEqual(["2", "3"])
     })
+    const spacedProfile = (id: string, slug: string) =>
+      profile(id, amount(290))
+        .replace("/TESTE_1", "/" + slug)
+        .replaceAll("TESTE_1", "TESTE SHOP")
+    it("confere espaços no perfil de conta por nome, cartão, vendedor e anúncio", async () => {
+      const { widgets, finish } = await openPages(
+        (id) => spacedProfile(id, id === "MLB2" ? "TESTE+SHOP" : "teste%20shop/"),
+        link,
+        true,
+        "",
+        [],
+        "",
+        accountCard,
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([["Flex"], ["Coleta"]])
+      expect(values(widgets)).toEqual(["2", "3"])
+    })
+    it.each([
+      ["OUTRA_LOJA", "TESTE_SHOP"],
+      ["TESTE%2FSHOP", "TESTE%2520SHOP"],
+      ["TESTE%ZZSHOP", "TESTE%2BSHOP"],
+      ["outro/../TESTE+SHOP", "outro/%2e%2e/TESTE+SHOP"],
+      ["TESTE+SHOP?ref=1", "TESTE+SHOP#outro"],
+    ])("recusa endereços de perfil divergentes ou inválidos (%s, %s)", async (first, second) => {
+      const { widgets, finish } = await openPages(
+        (id) => spacedProfile(id, id === "MLB2" ? first : second),
+        link,
+        true,
+        "",
+        [],
+        "",
+        accountCard,
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], []])
+    })
+    it("recusa perfil com espaço se o nome do cartão ou do link divergir", async () => {
+      const { widgets, finish } = await openPages(
+        (id) => {
+          const html = spacedProfile(id, "TESTE+SHOP")
+          return id === "MLB2"
+            ? html.replace("Vendido por TESTE SHOP", "Vendido por OUTRA LOJA")
+            : html.replace(">TESTE SHOP</a>", ">OUTRA LOJA</a>")
+        },
+        link,
+        true,
+        "",
+        [],
+        "",
+        accountCard,
+      )
+      expect(await finish()).toHaveLength(2)
+      expect(modes(widgets)).toEqual([[], []])
+    })
     it("recusa perfil sem vínculo com o anúncio ou com divergência de vendedor", async () => {
       const { widgets, finish } = await openPages(
         (id) =>

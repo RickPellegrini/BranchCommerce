@@ -1,10 +1,12 @@
-# Branch Hunter 0.9.23
+# Branch Hunter 0.9.23.1
 
-Extraia o ZIP. Em `chrome://extensions`, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Para atualizar, substitua os arquivos na pasta já instalada, clique em **Recarregar** na extensão e atualize a página do anúncio. Confira a versão 0.9.23 no cabeçalho da calculadora.
+Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.23.1 no cabeçalho da calculadora.
+
+Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.
 
 Mantenha uma única aba da BranchCommerce aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
-## Logística na versão 0.9.23
+## Logística
 
 A leitura da ficha individual inclui o evento adicional de produto do Mercado Livre (`melidata`). A extensão confere a oferta e o vendedor antes de combinar modalidades. Uma divergência de identidade descarta o evento adicional. A leitura usa a página já recebida e mantém a verificação de estoque separada.
 

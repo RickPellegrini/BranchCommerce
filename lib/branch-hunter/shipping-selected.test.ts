@@ -599,3 +599,121 @@ it("ignora scripts de terceiros, exemplos, valores dinâmicos e dados de recomen
   ])
     expect(parse(primary + other)).toEqual(["cross_docking"])
 })
+
+it.each(["xd_drop_off", "self_service"])(
+  "distingue o sinal bruto %s antes da recusa por quantidade sem trocar o selo",
+  (type) => {
+    const primary = {
+      ...base,
+      logistic_type: "xd_drop_off",
+      quantity: 4,
+      shipping_promise: { address_options: [{ logistic_type: "xd_drop_off" }] },
+    }
+    const logged: unknown[] = []
+    const html = nordic(state(primary)) + additional({ quantity: 4, logistic_type: type })
+    const actual = parse(html, (_, code) => logged.push(code))
+    expect(actual).toEqual(["xd_drop_off"])
+    expect(parse(html)).toEqual(actual)
+    expect(logged).toEqual(
+      expect.arrayContaining([
+        "inline_seen",
+        "inline_quantity",
+        "primary_quantity",
+        "inline_rejected",
+        "tags_absent",
+        "promise_quantity",
+        "promise_other",
+        "selected_ok",
+      ]),
+    )
+    expect(logged).not.toContain("inline_flex")
+    if (type === "self_service") {
+      expect(logged).toEqual(
+        expect.arrayContaining(["inline_type_hint", "inline_rejected_hint", "inline_root_only"]),
+      )
+    } else {
+      expect(logged).toEqual(expect.arrayContaining(["inline_no_hint", "inline_same_type"]))
+      expect(logged).not.toContain("inline_rejected_hint")
+      expect(logged).not.toContain("inline_root_only")
+    }
+  },
+)
+it.each([
+  [{ seller_id: null }, "inline_owner_missing"],
+  [{ seller_id: 43 }, "inline_owner_mismatch"],
+  [{ quantity: 4, seller_id: 43 }, "inline_owner_mismatch"],
+  [{ price: 1 }, "inline_price"],
+  [{ item_quantity: 4 }, "inline_item_quantity"],
+  [{ shipping: { quantity: 4 } }, "inline_shipping_quantity"],
+  [{ item_status: "paused" }, "inline_item_inactive"],
+  [{ user_product_id: "invalid" }, "inline_up_invalid"],
+  [{ variation_id: 2 }, "inline_context"],
+  [{ shipping_tags: "self_service_in" }, "inline_format"],
+  [{ shipping_mode: "me1" }, "inline_service_conflict"],
+  [{ has_flex: false }, "inline_flex_conflict"],
+] as const)("explica a recusa em separado %#", (fields, reason) => {
+  const logs: unknown[] = []
+  const combined =
+    nordic(state(base)) +
+    additional({ ...fields, token: "NAO_EXPORTAR", buyer: { name: "NAO_EXPORTAR" } })
+  expect(parse(combined, (...trace) => logs.push(trace))).toEqual(["cross_docking"])
+  expect(logs).toContainEqual([row.itemId, reason, []])
+  expect(logs).toContainEqual([row.itemId, "inline_rejected_hint", []])
+  expect(JSON.stringify(logs)).not.toMatch(/NAO_EXPORTAR|inline_root_only|inline_match/)
+})
+it("identifica tags e opções antes de verificar o vendedor, sem usá-las como confirmação", () => {
+  const logged: unknown[] = []
+  const html =
+    nordic(state(base)) +
+    additional({
+      seller_id: 43,
+      logistic_type: "cross_docking",
+      shipping: { tags: ["self_service_in"] },
+      shippingPromise: { addressOptions: [{ logisticType: "self_service" }] },
+    })
+  expect(parse(html, (_, code) => logged.push(code))).toEqual(["cross_docking"])
+  expect(logged).toEqual(
+    expect.arrayContaining(["inline_tag_hint", "inline_option_hint", "inline_rejected_hint"]),
+  )
+  expect(logged).not.toContain("inline_flex")
+})
+it("não conta indícios de outro anúncio, recomendações ou promessas só de prazo", () => {
+  for (const secondary of [
+    additional({ item_id: "MLB4444" }),
+    "<div hidden>" + additional() + "</div>",
+    additional({
+      logistic_type: "xd_drop_off",
+      shipping_promise: { address_options: [{ method: "same_day" }] },
+      title: "self_service",
+      has_flex: true,
+    }),
+  ]) {
+    const logs: unknown[] = []
+    expect(
+      parse(nordic(state({ ...base, logistic_type: "xd_drop_off" })) + secondary, (_, code) =>
+        logs.push(code),
+      ),
+    ).toEqual(["xd_drop_off"])
+    expect(logs).not.toContain("inline_type_hint")
+    expect(logs).not.toContain("inline_option_hint")
+    expect(logs).not.toContain("inline_tag_hint")
+  }
+})
+it("permite testar a quantidade da raiz da ficha sem liberar quantidade de entrega ou de compra", () => {
+  const primary = nordic(state({ ...base, quantity: 4 }))
+  const traces: unknown[] = []
+  expect(parse(primary + additional(), (_, code) => traces.push(code))).toEqual(["cross_docking"])
+  expect(traces).toContain("inline_root_only")
+  for (const changes of [
+    { item_quantity: 3 },
+    { shipping: { quantity: 2 } },
+    { price: 42 },
+    { seller_id: 44 },
+  ]) {
+    const logs: unknown[] = []
+    expect(
+      parse(primary + additional({ quantity: 4, ...changes }), (_, code) => logs.push(code)),
+    ).toEqual(["cross_docking"])
+    expect(logs).not.toContain("inline_root_only")
+  }
+})

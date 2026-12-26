@@ -285,6 +285,67 @@
     )
   const validUp = (value) => typeof value === "string" && /^MLBU[1-9]\d{0,17}$/.test(value)
 
+  // Report only fixed categories for the exact item. These observations are
+  // never returned to the badge resolver, even when a tag looks definitive.
+  function inspectInline(extra, events, finish) {
+    const services = (e) =>
+      [
+        e.logistic_type,
+        e.logisticType,
+        e.shipping_logistic_type,
+        e.shippingLogisticType,
+        e.shipping?.logistic_type,
+        e.shipping?.logisticType,
+      ].filter(present)
+    const types = services(extra)
+    const tags = [extra.shipping_tags, extra.shippingTags, extra.shipping?.tags]
+      .filter(Array.isArray)
+      .flatMap((list) => list.slice(0, 64))
+    const options = [extra.shipping_promise, extra.shippingPromise]
+      .flatMap((p) => [p?.address_options, p?.addressOptions])
+      .filter(Array.isArray)
+      .flatMap((list) => list.slice(0, 64))
+    const direct = types.includes("self_service")
+    const tagged = tags.includes("self_service_in")
+    const delivery = options.some(
+      (v) => v?.logistic_type === "self_service" || v?.logisticType === "self_service",
+    )
+    if (direct) finish("inline_type_hint")
+    if (tagged) finish("inline_tag_hint")
+    if (delivery) finish("inline_option_hint")
+    if (!direct && !tagged && !delivery) finish("inline_no_hint")
+    const prior = new Set(events.filter(object).flatMap(services))
+    if (types.length && types.every((v) => typeof v === "string" && prior.has(v)))
+      finish("inline_same_type")
+    if (
+      [extra, extra.shipping].some(
+        (e) => e && [e.has_flex, e.hasFlex, e.flex_active, e.flexActive].includes(true),
+      )
+    )
+      finish("inline_flag_hint")
+    if (
+      tags.includes("self_service_out") ||
+      tags.includes("self_service_available") ||
+      flexDenied(extra) ||
+      (extra.shipping && flexDenied(extra.shipping))
+    )
+      finish("inline_negative_hint")
+    // A top-level quantity is not necessarily the requested delivery quantity.
+    // Distinguish it from item_quantity, shipping and the delivery promise.
+    for (const data of events.filter(object)) {
+      if (!single({ quantity: data.quantity })) finish("primary_quantity")
+      if (!single({ item_quantity: data.item_quantity, itemQuantity: data.itemQuantity }))
+        finish("primary_item_quantity")
+      if (data.shipping && !single(data.shipping)) finish("primary_shipping_quantity")
+    }
+    for (const data of [...events.filter(object), extra]) {
+      const promise = data.shipping_promise ?? data.shippingPromise
+      if (object(promise) && !single(promise))
+        finish(data === extra ? "inline_promise_quantity" : "primary_promise_quantity")
+    }
+    return direct || tagged || delivery
+  }
+
   function read(doc, product, row, sellerId, trace) {
     const finish = (status, codes = []) => {
       try {
@@ -332,6 +393,11 @@
       const evaluate = (records, log) => classify(doc, product, row, sellerId, state, records, log)
       if (extra) {
         finish("inline_seen")
+        const hint = inspectInline(extra, events, finish)
+        const rejected = () => {
+          if (hint) finish("inline_rejected_hint")
+          finish("inline_rejected")
+        }
         const expected =
           sellerId ??
           row.sellerId ??
@@ -341,17 +407,45 @@
           components?.sellerSummary?.seller?.id ??
           events.filter(object).flatMap(ownerIds)[0]
         const up = userProductsOf(state, [...events, extra])
+        const reasons = []
+        const owners = ownerIds(extra)
+        if (!validOwner(expected)) reasons.push("inline_owner_unknown")
+        else if (!owners.length) reasons.push("inline_owner_missing")
+        else if (!owners.some((id) => validOwner(id) && String(id) === String(expected)))
+          reasons.push("inline_owner_mismatch")
+        if (up.size > 1 || (up.size === 1 && !validUp([...up][0])))
+          reasons.push("inline_up_invalid")
+        if (!single({ quantity: extra.quantity })) reasons.push("inline_quantity")
+        if (!single({ item_quantity: extra.item_quantity, itemQuantity: extra.itemQuantity }))
+          reasons.push("inline_item_quantity")
+        if (extra.shipping && !single(extra.shipping)) reasons.push("inline_shipping_quantity")
+        if (mismatch("active", extra.item_status, extra.itemStatus))
+          reasons.push("inline_item_inactive")
         if (
-          validOwner(expected) &&
-          ownerIds(extra).some((id) => String(id) === String(expected)) &&
-          (!up.size || (up.size === 1 && validUp([...up][0]))) &&
-          single(extra) &&
-          (!extra.shipping || single(extra.shipping)) &&
-          !mismatch("active", extra.item_status, extra.itemStatus) &&
-          (events.length ||
-            ((extra.catalog_product_id ?? extra.catalogProductId) === product &&
-              present(extra.price)))
+          !events.length &&
+          ((extra.catalog_product_id ?? extra.catalogProductId) !== product ||
+            !present(extra.price))
+        )
+          reasons.push("inline_incomplete")
+        for (const reason of reasons) finish(reason)
+        // Counterfactual on local copies only. Keep item_quantity, shipping and
+        // promise constraints intact. Never use this result to render a badge.
+        if (
+          trace &&
+          hint &&
+          reasons.every((reason) => reason === "inline_quantity") &&
+          [...events, extra].some((data) => object(data) && !single({ quantity: data.quantity }))
         ) {
+          const omitRootCount = (data) => (object(data) ? { ...data, quantity: undefined } : data)
+          const probe = [...events, extra].map(omitRootCount)
+          const ignore = (_, values = []) => values
+          if (
+            evaluate(probe, ignore).includes("self_service") &&
+            evaluate([omitRootCount(extra)], ignore).includes("self_service")
+          )
+            finish("inline_root_only")
+        }
+        if (!reasons.length) {
           let status
           const pending = []
           const codes = evaluate([...events, extra], (name, values = []) => {
@@ -360,7 +454,8 @@
             return values
           })
           if (status === "selected_flex_conflict") {
-            finish("inline_rejected")
+            finish("inline_flex_conflict")
+            rejected()
             const original = events.length ? evaluate(events, (_, values = []) => values) : []
             return finish(
               status,
@@ -381,8 +476,16 @@
               finish("inline_flex")
             return codes
           }
+          const rejectedBy = {
+            selected_seller: "inline_owner_mismatch",
+            selected_price: "inline_price",
+            selected_mismatch: "inline_context",
+            selected_format: "inline_format",
+            selected_conflict: "inline_service_conflict",
+          }
+          finish(rejectedBy[status] ?? "inline_context")
         }
-        finish("inline_rejected")
+        rejected()
       }
       if (!events.length) return finish(script ? "selected_no_record" : "selected_absent")
       return evaluate(events, finish)
