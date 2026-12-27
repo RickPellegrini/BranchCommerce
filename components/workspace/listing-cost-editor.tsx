@@ -11,6 +11,7 @@ import type { ListingCost } from "@/lib/mercadolivre/listing-margin"
 export type CostListing = { itemId: string; sku?: string; catalogId?: string }
 export type CostInfo = {
   itemId: string
+  pending?: boolean
   current: ListingCost | null
   legacy: number | null
   reference: number | null
@@ -32,6 +33,15 @@ export function ListingCostEditor({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const save = useMutation(api.finance.saveProductCosts)
+  if (info.some((x) => x.pending))
+    return (
+      <div className="bc-product-cost" role="status">
+        <strong>Custo médio a conferir</strong>
+        <p className="bc-subtle">
+          Valide o preço da compra recebida para atualizar o custo deste anúncio.
+        </p>
+      </div>
+    )
   const current = info.map((x) => x.current?.unitCost ?? null)
   const uniform =
     current.length === listings.length && current.every((v) => v !== null && v === current[0])

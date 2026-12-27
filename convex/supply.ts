@@ -1,6 +1,13 @@
 import { paginationOptsValidator } from "convex/server"
 import { v, type Infer } from "convex/values"
-import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server"
+import { internal } from "./_generated/api"
+import {
+  internalMutation,
+  mutation,
+  query,
+  type QueryCtx,
+  type MutationCtx,
+} from "./_generated/server"
 import type { Doc, Id } from "./_generated/dataModel"
 import { requireActiveOrg, hasOrgPermission, type ActiveOrg } from "./tenant"
 import { bindFile, openTask, closeTask } from "./ops"
@@ -53,7 +60,10 @@ function date(value: string, allowFuture = false) {
   )
   return value
 }
-function scoped<T extends { organizationId: OrgId }>(org: ActiveOrg, row: T | null): T {
+function scoped<T extends { organizationId: OrgId }>(
+  org: Pick<ActiveOrg, "organizationId">,
+  row: T | null,
+): T {
   check(row?.organizationId === org.organizationId, "Registro indisponível nesta empresa.")
   return row
 }
@@ -66,7 +76,7 @@ async function access(ctx: Ctx, organizationId: OrgId, permit: (o: ActiveOrg) =>
   check(o.organizationId === organizationId && permit(o), "Função ou empresa sem acesso.")
   return o
 }
-const actor = (o: ActiveOrg) => ({ organizationId: o.organizationId, actor: o.authUserId })
+const actor = (o: CostActor) => ({ organizationId: o.organizationId, actor: o.authUserId })
 async function once(
   ctx: MutationCtx,
   org: ActiveOrg,
@@ -722,47 +732,109 @@ export function allocateFreight(rows: { quantity: number; unitCents: number }[],
   })
 }
 const physical = (p: Product) => p.quantity + p.full + p.transit + p.fullBlocked
+type CostActor = Pick<ActiveOrg, "organizationId" | "authUserId">
+type ReceiptMovement = Doc<"supplyMovements">
+const replayBatch = 16
+
+// pendingFrom points to the first unpriced receipt. unitCost is the running average
+// immediately before that checkpoint. Only receipts affect this average, and each
+// movement carries the physical base at its own timestamp, including sales in between.
 async function updateCost(
   ctx: MutationCtx,
-  o: ActiveOrg,
+  o: CostActor,
   productId: Product["_id"],
   since: number,
+  limit = replayBatch,
 ) {
   const p = scoped(o, await ctx.db.get(productId))
-  const start = Math.min(p.pendingFrom ?? since, since)
+  const start = p.pendingFrom ?? since
   const moves = await ctx.db
     .query("supplyMovements")
-    .withIndex("by_productId", (q) => q.eq("productId", p._id).gte("_creationTime", start))
-    .take(501)
-  check(moves.length <= 500, "Valide os custos pendentes antes de continuar.")
+    .withIndex("by_productId_and_kind", (q) =>
+      q.eq("productId", p._id).eq("kind", "receipt").gte("_creationTime", start),
+    )
+    .take(limit + 1)
   let cost = p.unitCost
   let pendingFrom: number | undefined
-  for (const m of moves) {
-    if (m.kind !== "receipt" || !m.lineId || m.base === undefined || m.after <= m.before) continue
+  for (const m of moves.slice(0, limit)) {
+    if (m.after <= m.before) continue
+    check(
+      m.organizationId === o.organizationId && m.lineId && m.base !== undefined,
+      "Confira o histórico de recebimentos do produto.",
+    )
     const row = scoped(o, await ctx.db.get(m.lineId))
+    check(row.productId === productId, "A linha recebida pertence a outro produto.")
+    const versions = await ctx.db
+      .query("supplyCostVersions")
+      .withIndex("by_movementId", (q) => q.eq("movementId", m._id))
+      .take(201)
+    check(versions.length <= 200, "Confira os vínculos do recebimento.")
     if (
       row.allocatedFreight === undefined ||
       row.unitCents === undefined ||
       (cost === undefined && m.base > 0)
     ) {
       pendingFrom = m._creationTime
+      if (!versions.length) await publishCost(ctx, o, p, undefined, m)
       break
     }
     const added = m.after - m.before
+    const units = row.pending + row.received + row.damaged
+    check(units > 0, "Confira a quantidade recebida.")
     cost =
-      (m.base * (cost ?? 0) +
-        (added *
-          (row.unitCents + row.allocatedFreight / (row.pending + row.received + row.damaged))) /
-          100) /
+      (m.base * (cost ?? 0) + (added * (row.unitCents + row.allocatedFreight / units)) / 100) /
       (m.base + added)
+    // Keep the original instant and original listings, even after an unlink.
+    // Receipts booked before pending versions existed are covered too.
+    if (!versions.length) await publishCost(ctx, o, p, cost, m)
+    for (const v of versions) {
+      check(
+        v.organizationId === o.organizationId && v.productId === p._id,
+        "Confira o vínculo do custo com o recebimento.",
+      )
+      if (v.pending)
+        await ctx.db.patch(v._id, { unitCost: cost, pending: false, actor: o.authUserId })
+    }
   }
-  const pendingCost = pendingFrom !== undefined
-  await ctx.db.patch(p._id, { unitCost: cost, pendingFrom, pendingCost, updatedAt: Date.now() })
-  if (cost !== undefined && !pendingCost && cost !== p.unitCost) {
-    await publishCost(ctx, o, p, cost)
+  if (pendingFrom === undefined && moves.length > limit) {
+    pendingFrom = moves[limit]._creationTime
+    await ctx.scheduler.runAfter(0, internal.supply.resumeCosts, {
+      organizationId: o.organizationId,
+      actor: o.authUserId,
+      productId,
+      start: pendingFrom,
+    })
   }
+  await ctx.db.patch(p._id, {
+    unitCost: cost,
+    pendingFrom,
+    pendingCost: pendingFrom !== undefined,
+    updatedAt: Date.now(),
+  })
 }
-async function publishCost(ctx: MutationCtx, o: ActiveOrg, p: Product, unitCost: number) {
+
+export const resumeCosts = internalMutation({
+  args: { ...orgArg, actor: v.string(), productId: v.id("supplyInventory"), start: v.number() },
+  handler: async (ctx, args) => {
+    const product = await ctx.db.get(args.productId)
+    if (product?.organizationId !== args.organizationId || product.pendingFrom !== args.start)
+      return
+    await updateCost(
+      ctx,
+      { organizationId: args.organizationId, authUserId: args.actor },
+      args.productId,
+      args.start,
+    )
+  },
+})
+
+async function publishCost(
+  ctx: MutationCtx,
+  o: CostActor,
+  p: Product,
+  unitCost: number | undefined,
+  movement?: ReceiptMovement,
+) {
   const links = await ctx.db
     .query("fullLinks")
     .withIndex("by_productId", (q) => q.eq("productId", p._id))
@@ -770,40 +842,49 @@ async function publishCost(ctx: MutationCtx, o: ActiveOrg, p: Product, unitCost:
   check(links.length <= 100, "Revise os vínculos do produto.")
   const visited = new Set<string>()
   for (const link of links) {
-    if (link.organizationId !== o.organizationId || link.variationId || visited.has(link.itemId))
-      continue
-    visited.add(link.itemId)
+    const key = link.itemId + ":" + link.variationId
+    if (link.organizationId !== o.organizationId || link.issue || visited.has(key)) continue
+    if (movement && link._creationTime > movement._creationTime) continue
+    visited.add(key)
     await syncLinkedCost(
       ctx,
       o,
-      { ...p, unitCost, pendingCost: false },
+      { ...p, unitCost, pendingCost: unitCost === undefined },
       link.itemId,
       link.variationId,
+      false,
+      movement,
     )
   }
 }
+
 export async function syncLinkedCost(
   ctx: MutationCtx,
-  o: ActiveOrg,
+  o: CostActor,
   p: Product,
   itemId: string,
   variationId: string,
   detached = false,
+  movement?: ReceiptMovement,
 ) {
+  const pending = !detached && !!p.pendingCost
+  const movementId = movement?._id ?? (pending ? p.lastReceiptId : undefined)
   if (
-    variationId ||
     p.organizationId !== o.organizationId ||
-    (!detached && (p.unitCost === undefined || p.pendingCost))
+    (!detached && (p.unitCost === undefined || pending) && !movementId)
   )
     return
   await ctx.db.insert("supplyCostVersions", {
     ...actor(o),
     productId: p._id,
     itemId,
+    variationId: variationId || undefined,
+    movementId,
     detached,
+    pending,
     sku: p.sku,
-    unitCost: Math.round((p.unitCost ?? 0) * 100) / 100,
-    effectiveAt: Date.now(),
+    unitCost: p.unitCost ?? 0,
+    effectiveAt: movement?._creationTime ?? Date.now(),
   })
 }
 
@@ -892,7 +973,12 @@ export const pricePurchase = mutation({
         confirmedBy: o.authUserId,
         version: p.version + 1,
       })
-      for (const [id, start] of starts) await updateCost(ctx, o, id, start)
+      for (const [id, start] of starts) {
+        const product = scoped(o, await ctx.db.get(id))
+        if (product.pendingFrom !== undefined) {
+          await updateCost(ctx, o, id, start, Math.max(1, Math.floor(replayBatch / starts.size)))
+        }
+      }
       return p._id
     })
   },
@@ -1038,11 +1124,16 @@ export const receive = mutation({
         await ctx.db.patch(product._id, {
           quantity: after,
           blocked: product.blocked + entry.damaged,
+          ...(entry.good ? { lastReceiptId: movement } : {}),
           version: product.version + 1,
           updatedAt: Date.now(),
         })
-        if (entry.good > 0)
-          await updateCost(ctx, o, product._id, (await ctx.db.get(movement))!._creationTime)
+        if (entry.good > 0) {
+          const received = scoped(o, await ctx.db.get(movement))
+          if (product.pendingFrom !== undefined)
+            await publishCost(ctx, o, product, undefined, received)
+          else await updateCost(ctx, o, product._id, received._creationTime)
+        }
       }
       await ctx.db.patch(p._id, {
         version: p.version + 1,

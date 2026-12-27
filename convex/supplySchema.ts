@@ -36,6 +36,7 @@ export const supplyTables = {
     unitCost: v.optional(n),
     pendingCost: v.optional(v.boolean()),
     pendingFrom: v.optional(n),
+    lastReceiptId: v.optional(v.id("supplyMovements")),
     updatedAt: n,
   })
     .index("by_organizationId", ["organizationId"])
@@ -159,6 +160,7 @@ export const supplyTables = {
     version: v.optional(n),
   })
     .index("by_productId", ["productId"])
+    .index("by_productId_and_kind", ["productId", "kind"])
     .index("by_lineId", ["lineId"]),
   supplyCostVersions: defineTable({
     ...actor,
@@ -168,7 +170,17 @@ export const supplyTables = {
     unitCost: n,
     effectiveAt: n,
     detached: v.optional(v.boolean()),
+    pending: v.optional(v.boolean()),
+    variationId: optional,
+    movementId: v.optional(v.id("supplyMovements")),
   })
+    .index("by_movementId", ["movementId"])
+    .index("by_organizationId_and_itemId_and_variationId_and_effectiveAt", [
+      "organizationId",
+      "itemId",
+      "variationId",
+      "effectiveAt",
+    ])
     .index("by_organizationId_and_itemId", ["organizationId", "itemId"])
     .index("by_organizationId", ["organizationId"]),
   supplyRequests: defineTable({

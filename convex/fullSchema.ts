@@ -103,6 +103,28 @@ export const fullTables = {
       "sellerId",
       "inventoryId",
     ]),
+  fullCountReviews: defineTable({
+    organizationId,
+    sellerId,
+    productId,
+    taskId: v.id("opsTasks"),
+    recordedBy: v.string(),
+    recordedAt: v.number(),
+    reported: v.number(),
+    officialAvailable: v.number(),
+    officialUnavailable: v.number(),
+    note: v.string(),
+    open: v.boolean(),
+    resolutionNote: v.optional(v.string()),
+    revisedCount: v.optional(v.number()),
+    resolvedBy: v.optional(v.string()),
+    resolvedAt: v.optional(v.number()),
+  }).index("by_organizationId_and_sellerId_and_open_and_productId", [
+    "organizationId",
+    "sellerId",
+    "open",
+    "productId",
+  ]),
   fullConfig: defineTable({
     organizationId,
     sellerId,
@@ -112,9 +134,12 @@ export const fullTables = {
     busyUntil: v.optional(v.number()),
     cursor: v.optional(v.number()),
     lastSync: v.optional(v.number()),
+    lastSuccessAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
+    lastWarning: v.optional(v.string()),
     historyAt: v.optional(v.number()),
     rotation: v.optional(v.number()),
+    reservationCursor: v.optional(v.object({ after: v.string(), through: v.string() })),
     updatedAt: v.number(),
   })
     .index("by_organizationId", ["organizationId"])
@@ -130,6 +155,10 @@ export const fullTables = {
     observed: v.number(),
     changed: v.number(),
     kind: orderKind,
+    returnLimit: v.optional(v.number()),
+    returnedQuantity: v.optional(v.number()),
+    mismatch: v.optional(v.boolean()),
+    needsReview: v.optional(v.boolean()),
     state: v.union(
       v.literal("shadow"),
       v.literal("reserved"),
@@ -145,12 +174,23 @@ export const fullTables = {
     actor: v.optional(v.string()),
   })
     .index("by_organizationId_and_sellerId_and_orderId", ["organizationId", "sellerId", "orderId"])
+    .index("by_organizationId_and_sellerId_and_needsReview", [
+      "organizationId",
+      "sellerId",
+      "needsReview",
+    ])
     .index("by_organizationId_and_sellerId_and_observed", [
       "organizationId",
       "sellerId",
       "observed",
     ])
-    .index("by_organizationId_and_sellerId_and_state", ["organizationId", "sellerId", "state"]),
+    .index("by_organizationId_and_sellerId_and_state", ["organizationId", "sellerId", "state"])
+    .index("by_organizationId_and_sellerId_and_state_and_orderId", [
+      "organizationId",
+      "sellerId",
+      "state",
+      "orderId",
+    ]),
   fullInbox: defineTable({
     organizationId,
     sellerId,

@@ -1,5 +1,11 @@
 import { v } from "convex/values"
-import { requireIntegrationServerKey, workspaceMlAccount } from "./integrationAccess"
+import {
+  requireIntegrationServerKey,
+  workspaceMlAccount,
+  claimRefresh,
+  finishRefresh,
+  refreshGuard,
+} from "./integrationAccess"
 
 import { mutation, query } from "./_generated/server"
 import type { Id } from "./_generated/dataModel"
@@ -111,7 +117,8 @@ export const upsertConnection = mutation({
         scope: args.scope,
         expiresIn: args.expiresIn,
         expiresAt: args.expiresAt,
-        updatedAt: now,
+        updatedAt: Math.max(now, existing.updatedAt + 1),
+        refreshLease: undefined,
       })
       return existing._id
     }
@@ -133,37 +140,56 @@ export const upsertConnection = mutation({
   },
 })
 
+const serverRefresh = {
+  ...refreshGuard,
+  organizationId: v.id("organizations"),
+  serverKey: v.string(),
+}
+async function refreshAccount(
+  ctx: MutationCtx,
+  a: { serverKey: string; organizationId: Id<"organizations"> },
+) {
+  requireIntegrationServerKey(a.serverKey)
+  const scope = await resolveIntegrationScope(ctx, "marketplace:view", a.organizationId)
+  return workspaceMlAccount(ctx, scope.organizationId)
+}
+export const beginTokenRefresh = mutation({
+  args: serverRefresh,
+  handler: async (ctx, a) => claimRefresh(ctx, await refreshAccount(ctx, a), a),
+})
+export const releaseTokenRefresh = mutation({
+  args: serverRefresh,
+  handler: async (ctx, a) => finishRefresh(ctx, await refreshAccount(ctx, a), a),
+})
 export const updateTokens = mutation({
   args: {
-    accountId: v.optional(v.id("mercadoLivreAccounts")),
+    ...serverRefresh,
+    // Older in-flight clients must never overwrite a rotated credential.
     appUserId: v.optional(v.string()),
-    organizationId: v.optional(v.id("organizations")),
-    serverKey: v.optional(v.string()),
+    expiresAt: v.optional(v.number()),
+    mlUserId: v.optional(v.string()),
+    updatedAt: v.optional(v.number()),
+    refreshId: v.optional(v.string()),
     accessToken: v.string(),
     refreshToken: v.string(),
     tokenType: v.optional(v.string()),
     scope: v.optional(v.string()),
     expiresIn: v.number(),
-    expiresAt: v.number(),
   },
-  handler: async (ctx, args) => {
-    requireIntegrationServerKey(args.serverKey)
-    const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
-    const existing = await workspaceMlAccount(ctx, scope.organizationId)
-
-    if (!existing || !args.accountId || existing._id !== args.accountId) {
-      throw new Error("Conta do Mercado Livre nao conectada.")
-    }
-
-    await ctx.db.patch(existing._id, {
-      accessToken: args.accessToken,
-      refreshToken: args.refreshToken,
-      tokenType: args.tokenType,
-      scope: args.scope,
-      expiresIn: args.expiresIn,
-      expiresAt: args.expiresAt,
-      updatedAt: Date.now(),
-    })
+  handler: async (ctx, a) => {
+    const account = await refreshAccount(ctx, a)
+    if (!account) throw new Error("Conta do Mercado Livre nao conectada.")
+    const { mlUserId, updatedAt, refreshId } = a
+    if (!mlUserId || updatedAt === undefined || !refreshId)
+      throw new Error(
+        "Atualização da integração em andamento. Atualize a página e tente novamente.",
+      )
+    return finishRefresh(
+      ctx,
+      account,
+      { accountId: a.accountId, mlUserId, updatedAt, refreshId },
+      a,
+    )
   },
 })
 

@@ -203,12 +203,19 @@ it("avisa os administradores de falhas de estoque sem divulgar dados do vendedor
   }
   for (const role of ["finance", "stock", "purchasing", "operator", "viewer"] as const) {
     const user = await member(role)
-    expect((await user.query(api.homeAgenda.list, args)).stockSyncIssue).toBeUndefined()
+    const hidden = await user.query(api.homeAgenda.list, args)
+    expect(hidden.stockSyncIssue).toBeUndefined()
+    expect(hidden.stockSyncWatch).toBeUndefined()
   }
   await db.run((ctx) => ctx.db.patch(config, { liveAt: 1 }))
   expect((await owner.query(api.homeAgenda.list, args)).stockSyncIssue).toEqual({
     simulation: false,
   })
   await db.run((ctx) => ctx.db.patch(config, { lastError: undefined }))
+  // A stale worker can stop updating both the timestamp and error field.
+  const stale = await owner.query(api.homeAgenda.list, args)
+  expect(stale.stockSyncIssue).toEqual({ simulation: false })
+  expect(stale.stockSyncWatch).toEqual({ since: 1, simulation: false })
+  await db.run((ctx) => ctx.db.patch(config, { lastSuccessAt: Date.now() }))
   expect((await owner.query(api.homeAgenda.list, args)).stockSyncIssue).toBeUndefined()
 })

@@ -49,11 +49,12 @@ async function requestToken(
     },
     body,
     cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
   })
 
   if (!response.ok) {
-    const errorPayload = await response.text()
-    throw new Error(`Falha no OAuth Mercado Livre: ${errorPayload}`)
+    throw new Error(`O Mercado Livre recusou a autorização (HTTP ${response.status}).`)
   }
 
   return (await response.json()) as MlTokenResponse

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 // Generated test fixtures only. All records belong to a disposable synthetic database.
 import { convexTest } from "convex-test"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { api } from "./_generated/api"
 import { salesPage, summarizeSales } from "../lib/mercadolivre/workspace-sales-summary"
 import { summarizeCompleted } from "../lib/mercadolivre/completed-sales"
@@ -693,4 +693,122 @@ it("conferência de caixa 100 → 95 → 96 é imediata, auditada e não altera 
   expect(history).toHaveLength(3)
   expect(history[0]).toMatchObject({ before: 95, after: 96, corrects: movement })
   expect(await get()).toMatchObject({ quantity: 96 })
+})
+
+describe("Histórico do custo médio", () => {
+  async function costFixture() {
+    const x = await fixture()
+    const { owner, t, scope, productId, stock, file, finance } = x
+    const listing = { itemId: "MLB9000", sku: "TEST-A" }
+    await owner.run(async (ctx) => {
+      await ctx.db.patch(productId, { quantity: 1, unitCost: 10 })
+      const org = await requireActiveOrg(ctx)
+      for (const variationId of ["", "332"]) {
+        await ctx.db.insert("fullLinks", {
+          ...scope,
+          productId,
+          sellerId: "12345",
+          itemId: listing.itemId,
+          variationId,
+          createdBy: org.authUserId,
+          verifiedAt: Date.now(),
+        })
+        await syncLinkedCost(ctx, org, (await ctx.db.get(productId))!, listing.itemId, variationId)
+      }
+    })
+    const read = async () =>
+      (await owner.query(api.finance.getListingCosts, { ...scope, listings: [listing] })).results[0]
+    const purchase = async (id: string, n = 1) => {
+      const receiptId = (await stock.mutation(api.supply.receive, {
+        ...scope,
+        requestId: "delivery-" + id,
+        direct: {
+          date: when,
+          channel: "Teste",
+          number: id,
+          items: Array.from({ length: n }, () => ({ productId, quantity: 1 })),
+        },
+        date: when,
+        invoiceNumber: id,
+        fileId: await file(),
+        items: Array.from({ length: n }, () => ({ good: 1, damaged: 0 })),
+      })) as Id<"supplyReceipts">
+      const { purchaseId, lines } = (await t.run((ctx) => ctx.db.get(receiptId)))!
+      return (price: number) =>
+        finance.mutation(api.supply.pricePurchase, {
+          ...scope,
+          requestId: "price-" + id,
+          purchaseId,
+          version: 2,
+          method: "paid",
+          freightCents: 0,
+          prices: lines.map((l) => ({ lineId: l.lineId, unitCents: price * 100 })),
+        })
+    }
+    return { ...x, listing, read, purchase }
+  }
+  it("suspende custo na chegada, recompõe a média desde o recebimento e ignora 500 movimentos de saída", async () => {
+    const { t, scope, owner, productId, get, read, purchase, listing } = await costFixture()
+    const confirm = await purchase("500")
+    const history = async () => (await owner.query(api.finance.getProductCostHistory, scope))!
+    const pending = (await history()).filter((x) => "pending" in x && x.pending)
+    expect(pending).toHaveLength(2)
+    expect(await read()).toMatchObject({ current: null, pending: true })
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 500; i++)
+        await ctx.db.insert("supplyMovements", {
+          ...scope,
+          actor: "test",
+          productId,
+          kind: "ml",
+          reason: "Reserva",
+          before: 2,
+          after: 2,
+        })
+    })
+    await confirm(30)
+    expect(await get()).toMatchObject({ quantity: 2, pendingCost: false, unitCost: 20 })
+    expect(await read()).toMatchObject({ current: { unitCost: 20 }, pending: false })
+    const resolved = await history()
+    for (const v of pending) expect(resolved).toContainEqual({ ...v, pending: false, unitCost: 20 })
+    await owner.mutation(api.finance.saveProductCosts, {
+      ...scope,
+      listings: [listing],
+      validFrom: "2024-01-01",
+      unitCost: 3,
+      shareReference: false,
+      packaging: 0.7,
+    })
+    expect(await read()).toMatchObject({ current: { unitCost: 20, packaging: 0.7 } })
+  })
+  it("recompõe duas médias, na ordem dos recebimentos, mesmo com conferência em ordem inversa", async () => {
+    const { owner, scope, get, purchase, read } = await costFixture()
+    const first = await purchase("A")
+    const second = await purchase("B")
+    await second(50)
+    expect(await get()).toMatchObject({ quantity: 3, pendingCost: true })
+    expect(await read()).toMatchObject({ current: null, pending: true })
+    await first(30)
+    expect(await get()).toMatchObject({ unitCost: 30, pendingCost: false })
+    const resolved = (await owner.query(api.finance.getProductCostHistory, scope))!
+    expect(
+      resolved.filter((v) => !("variationId" in v) || !v.variationId).map((v) => v.unitCost),
+    ).toEqual([30, 20, 10])
+    expect(await read()).toMatchObject({ current: { unitCost: 30 }, pending: false })
+  })
+  it("retoma em lotes, preserva casas decimais da média e não registra a despesa novamente", async () => {
+    vi.useFakeTimers()
+    try {
+      const { t, get, purchase } = await costFixture()
+      const confirm = await purchase("lote", 19)
+      await confirm(13)
+      await t.finishAllScheduledFunctions(vi.runAllTimers)
+      const product = await get()
+      expect(product).toMatchObject({ quantity: 20, pendingCost: false })
+      expect(product.unitCost).toBeCloseTo(12.85)
+      expect(await t.run((ctx) => ctx.db.query("bills").take(2))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

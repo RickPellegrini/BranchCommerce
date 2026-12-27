@@ -378,11 +378,223 @@ it("processes shipped exactly once and requires evidence after cancellation", as
   expect(await stock()).toMatchObject({ reserved: 0, quantity: 94, version: 3 })
   const row = await t.run((ctx) => ctx.db.query("fullOrderLines").unique())
   const confirm = () =>
-    owner.mutation(api.fullChanges.physicalReturn, { organizationId, proof, id: row!._id })
+    owner.mutation(api.fullChanges.physicalReturn, {
+      organizationId,
+      proof,
+      id: row!._id,
+      quantity: 6,
+      changed: row!.changed,
+      taskId: row!.taskId!,
+    })
   await confirm()
   await expect(confirm()).rejects.toThrow()
   await record("sent", 4)
   expect(await stock()).toMatchObject({ reserved: 0, quantity: 100, version: 4 })
+})
+async function reviewFixture() {
+  const fixture = await automation(true)
+  const { t, owner, organizationId, id, lease, created, proof, productId } = fixture
+  const dashboard = () => owner.query(api.full.dashboard, { organizationId })
+  const pending = async () => {
+    const review = (await dashboard()).reviews[0]
+    expect(review.taskId).toBeTruthy()
+    return {
+      organizationId,
+      id: review._id,
+      changed: review.changed,
+      taskId: review.taskId!,
+      proof,
+    }
+  }
+  const alternate = { itemId: "MLB12346", variationId: "21", quantity: 6 }
+  await t.run((ctx) =>
+    ctx.db.insert("fullLinks", {
+      organizationId,
+      productId,
+      sellerId,
+      itemId: alternate.itemId,
+      variationId: alternate.variationId,
+      createdBy: "owner",
+      verifiedAt: Date.now(),
+    }),
+  )
+  const replace = (seq: number, items = [alternate]) =>
+    t.mutation(internal.fullChanges.order, {
+      id,
+      lease,
+      created,
+      orderId: "100",
+      kind: "sent",
+      changed: created + seq,
+      lines: items,
+    })
+  return { ...fixture, pending, dashboard, alternate, replace }
+}
+it.each(["dispatch", "release"] as const)(
+  "requires evidence to %s a held line after its listing changes",
+  async (action) => {
+    const { stock, record, pending, owner, dashboard, replace, t, label } = await reviewFixture()
+    await record("reserve", 1)
+    await replace(2)
+    const old = await pending()
+    await replace(3)
+    expect(await stock()).toMatchObject({ quantity: 100, reserved: 6 })
+    expect((await dashboard()).recent).toHaveLength(1)
+    expect(await t.run((ctx) => ctx.db.query("opsTasks").take(2))).toHaveLength(1)
+    await expect(owner.mutation(api.fullChanges.reviewOrder, { ...old, action })).rejects.toThrow(
+      /mudou/,
+    )
+    const args = await pending()
+    await expect(
+      owner.mutation(api.fullChanges.reviewOrder, { ...args, action, proof: label }),
+    ).rejects.toThrow()
+    await expect(
+      owner.mutation(api.fullChanges.reviewOrder, { ...args, action: "keep" }),
+    ).rejects.toThrow()
+    const settle = () => owner.mutation(api.fullChanges.reviewOrder, { ...args, action })
+    await settle()
+    await expect(settle()).rejects.toThrow()
+    await replace(4)
+    expect((await dashboard()).reviews).toHaveLength(0)
+    expect(await stock()).toMatchObject({ quantity: action === "dispatch" ? 94 : 100, reserved: 0 })
+    expect(await t.run((ctx) => ctx.db.get(args.taskId))).toMatchObject({ status: "closed" })
+    expect(
+      await t.run((ctx) => ctx.db.query("supplyMovements").order("desc").first()),
+    ).toMatchObject({ fileId: args.proof })
+  },
+)
+it("blocks replacement, variation change and extra lines even when both listings share a SKU", async () => {
+  const { stock, record, replace, alternate, dashboard, pending, owner } = await reviewFixture()
+  await record("sent", 2)
+  await replace(1)
+  expect((await dashboard()).reviews).toHaveLength(0)
+  await replace(3)
+  await replace(4, [{ ...alternate, itemId }])
+  await replace(5, [{ ...alternate, itemId, variationId }, alternate])
+  const args = await pending()
+  await expect(
+    owner.mutation(api.fullChanges.reviewOrder, { ...args, action: "dispatch" }),
+  ).rejects.toThrow()
+  const keep = () => owner.mutation(api.fullChanges.reviewOrder, { ...args, action: "keep" })
+  await keep()
+  await expect(keep()).rejects.toThrow()
+  await replace(6)
+  expect((await dashboard()).recent).toHaveLength(1)
+  expect((await dashboard()).reviews).toHaveLength(0)
+  expect(await stock()).toMatchObject({ quantity: 94, reserved: 0 })
+})
+it.each(["sent", "reserve"] as const)(
+  "handles a partial return after %s and releases only that reservation",
+  async (first) => {
+    const { stock, record, owner, pending, dashboard, t, productId } = await reviewFixture()
+    await t.run((ctx) => ctx.db.patch(productId, { reserved: 10 }))
+    await record(first, 1)
+    await record("return", 2, "100", 1)
+    await record("return", 2, "100", 1)
+    await record("reserve", 1)
+    await record("sent", 3)
+    await record("return", 4)
+    expect(await stock()).toMatchObject({ quantity: 94, reserved: 10 })
+    expect((await dashboard()).reviews[0]).toMatchObject({
+      quantity: 6,
+      returnLimit: 1,
+      state: "sent",
+    })
+    const args = await pending()
+    const act = (quantity: number) =>
+      owner.mutation(api.fullChanges.physicalReturn, { ...args, quantity })
+    for (const n of [-1, 0, 0.5, 2, 6]) await expect(act(n)).rejects.toThrow()
+    await act(1)
+    await expect(act(1)).rejects.toThrow()
+    await record("return", 5)
+    await record("sent", 6)
+    expect(await stock()).toMatchObject({ quantity: 95, reserved: 10 })
+    expect((await dashboard()).recent[0]).toMatchObject({ state: "returned", returnedQuantity: 1 })
+    expect((await dashboard()).reviews).toHaveLength(0)
+  },
+)
+it("retains an older return after the recent list rotates, enforces access and the physical count", async () => {
+  const { stock, record, owner, pending, dashboard, t, organizationId } = await reviewFixture()
+  await record("sent", 1)
+  await record("return", 2)
+  for (let i = 0; i < 51; i++) await record("full", 3, String(200 + i))
+  expect((await dashboard()).recent.some((r) => r.orderId === "100")).toBe(false)
+  const args = { ...(await pending()), quantity: 2 }
+  const other = t.withIdentity({ subject: "other", issuer: "https://full.test" })
+  const different = await other.mutation(api.organizations.createOwned, { name: "Other" })
+  await expect(other.mutation(api.fullChanges.physicalReturn, args)).rejects.toThrow()
+  await expect(
+    other.mutation(api.fullChanges.physicalReturn, { ...args, organizationId: different }),
+  ).rejects.toThrow()
+  const member = await t.run((ctx) =>
+    ctx.db
+      .query("organizationMembers")
+      .withIndex("by_organization_and_auth_user", (q) => q.eq("organizationId", organizationId))
+      .first(),
+  )
+  await t.run((ctx) => ctx.db.patch(member!._id, { role: "stock" }))
+  await expect(owner.mutation(api.fullChanges.physicalReturn, args)).rejects.toThrow()
+  expect((await dashboard()).reviews).toHaveLength(0)
+  await t.run((ctx) => ctx.db.patch(member!._id, { role: "owner" }))
+  await owner.mutation(api.fullChanges.physicalReturn, args)
+  expect(await stock()).toMatchObject({ quantity: 96 })
+})
+it("never debits a changed listing after switching out of simulation", async () => {
+  const { t, id, record, replace, stock, dashboard, created } = await reviewFixture()
+  await t.run((ctx) => ctx.db.patch(id, { liveAt: undefined }))
+  await record("reserve", 1)
+  await t.run((ctx) => ctx.db.patch(id, { liveAt: created - 1 }))
+  await replace(2)
+  expect(await stock()).toMatchObject({ quantity: 100, reserved: 0 })
+  expect((await dashboard()).reviews).toHaveLength(0)
+  expect((await dashboard()).recent[0].state).toBe("shadow")
+})
+it("lets an administrator close a damaged return without crediting units", async () => {
+  const { stock, record, pending, owner, dashboard } = await reviewFixture()
+  await record("sent", 1)
+  await record("return", 2)
+  const args = { ...(await pending()), noRestock: true }
+  await expect(
+    owner.mutation(api.fullChanges.physicalReturn, { ...args, quantity: 1 }),
+  ).rejects.toThrow()
+  await owner.mutation(api.fullChanges.physicalReturn, { ...args, quantity: 0 })
+  await record("return", 3)
+  expect((await dashboard()).reviews).toHaveLength(0)
+  expect((await dashboard()).recent[0]).toMatchObject({ returnedQuantity: 0, state: "returned" })
+  expect(await stock()).toMatchObject({ quantity: 94, reserved: 0 })
+})
+it("retains a tighter return limit even when another item appears in the same snapshot", async () => {
+  const { record, id, lease, created, alternate, pending, t, owner, stock } = await reviewFixture()
+  await record("sent", 1)
+  await record("return", 2)
+  await t.mutation(internal.fullChanges.order, {
+    id,
+    lease,
+    created,
+    changed: created + 3,
+    orderId: "100",
+    kind: "return",
+    lines: [{ itemId, variationId, quantity: 1 }, alternate],
+  })
+  const args = await pending()
+  await expect(
+    owner.mutation(api.fullChanges.physicalReturn, { ...args, quantity: 6 }),
+  ).rejects.toThrow()
+  await owner.mutation(api.fullChanges.physicalReturn, { ...args, quantity: 1 })
+  expect(await stock()).toMatchObject({ quantity: 95, reserved: 0 })
+})
+it("never debits the warehouse on a change to Full, even by manual review", async () => {
+  const { stock, record, pending, owner, dashboard } = await reviewFixture()
+  await record("reserve", 1)
+  await record("full", 2)
+  const args = await pending()
+  await expect(
+    owner.mutation(api.fullChanges.reviewOrder, { ...args, action: "dispatch" }),
+  ).rejects.toThrow()
+  await owner.mutation(api.fullChanges.reviewOrder, { ...args, action: "release" })
+  await record("full", 3)
+  expect((await dashboard()).reviews).toHaveLength(0)
+  expect(await stock()).toMatchObject({ quantity: 100, reserved: 0 })
 })
 it("handles cancellation before shipment and prevents negative balances", async () => {
   const { record, stock } = await automation(true)
@@ -783,4 +995,289 @@ it("uses each physical inventory once when premium and classic share the same pr
     productId,
     sku: "TESTSKU 127",
   })
+})
+
+it.each([
+  ["bloqueados diferentes", { unavailable: 4 }],
+  ["vínculo inválido", { issue: "Outra conta", verifiedAt: undefined }],
+  ["bloqueados não informados", { unavailable: undefined }],
+  ["consulta antiga", { checkedAt: Date.now() - 86400000 }],
+])("suspende sugestões e a ativação com %s", async (_, change) => {
+  const { owner, t, organizationId, id } = await automation(false)
+  await t.run(async (ctx) => {
+    const link = await ctx.db.query("fullLinks").unique()
+    const now = Date.now()
+    await ctx.db.patch(link!._id, {
+      inventoryId: "INV",
+      checkedAt: now + 100,
+      available: 0,
+      unavailable: 0,
+      suggested: 5,
+      ...change,
+    })
+    await ctx.db.patch(id, { busyUntil: undefined, lastSync: now, lastSuccessAt: now })
+  })
+  const view = (await owner.query(api.full.dashboard, { organizationId })).products[0]
+  expect(view.needsReview).toBe(true)
+  expect(view.transferQty).toBeNull()
+  expect(view.buy).toBeNull()
+  expect(view.suggest).toBeNull()
+  expect(await owner.query(api.full.alerts, { organizationId })).toEqual([])
+  await expect(
+    owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed: true }),
+  ).rejects.toThrow(/vínculos|saldo Full/)
+})
+it("não libera a baixa com uma primeira tentativa ainda pendente nem após dois ciclos sem sucesso", async () => {
+  const { owner, t, id, organizationId } = await automation(false)
+  const enable = () =>
+    owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed: true })
+  const pending = await t.run(async (ctx) => {
+    const now = Date.now()
+    await ctx.db.patch(id, { busyUntil: undefined, lastSync: now, lastSuccessAt: now })
+    return ctx.db.insert("fullInbox", {
+      sellerId,
+      organizationId,
+      resource: "/orders/501",
+      attempts: 0,
+      version: 1,
+    })
+  })
+  await expect(enable()).rejects.toThrow(/notificações/)
+  await t.run(async (ctx) => {
+    await ctx.db.delete(pending)
+    await ctx.db.patch(id, { lastSync: Date.now() - 1800000, lastSuccessAt: Date.now() - 1800000 })
+  })
+  await expect(enable()).rejects.toThrow(/simulação/)
+})
+it("concilia uma vez os anúncios do mesmo inventário e preserva o depósito", async () => {
+  const { owner, t, id, productId, organizationId, stock } = await automation(false)
+  await t.run(async (ctx) => {
+    const link = await ctx.db.query("fullLinks").unique()
+    const snapshot = {
+      inventoryId: "INV",
+      checkedAt: Date.now() + 100,
+      available: 1,
+      unavailable: 0,
+      verifiedAt: Date.now(),
+    }
+    await ctx.db.patch(link!._id, snapshot)
+    await ctx.db.insert("fullLinks", {
+      organizationId,
+      productId,
+      itemId: "MLB12346",
+      variationId,
+      sellerId,
+      createdBy: "owner",
+      ...snapshot,
+    })
+    await ctx.db.patch(id, { busyUntil: undefined })
+  })
+  const req = { organizationId, productId, version: 1, available: 1, unavailable: 0 }
+  const first = (await owner.query(api.full.dashboard, { organizationId })).products[0]
+  expect(first.review).toMatchObject({
+    canReconcile: true,
+    totals: { available: 1, unavailable: 0, inventories: 1 },
+  })
+  await owner.mutation(api.full.reconcileFull, req)
+  await expect(owner.mutation(api.full.reconcileFull, { ...req, version: 2 })).rejects.toThrow()
+  expect(await stock()).toMatchObject({ quantity: 100, full: 1, fullBlocked: 0, version: 2 })
+  expect((await owner.query(api.full.dashboard, { organizationId })).products[0].needsReview).toBe(
+    false,
+  )
+})
+
+it.each([
+  [10, 8],
+  [3, 1],
+])(
+  "separa o saldo do ML de %i da contagem informada de %i até a conclusão",
+  async (officialAvailable, reported) => {
+    const { owner, t, id, organizationId, productId, stock } = await automation(false)
+    await t.run(async (ctx) => {
+      const link = await ctx.db.query("fullLinks").unique()
+      const now = Date.now()
+      await ctx.db.patch(link!._id, {
+        checkedAt: now + 100,
+        available: officialAvailable,
+        unavailable: 0,
+        inventoryId: "INV",
+        suggested: 20,
+      })
+      await ctx.db.patch(id, { busyUntil: undefined, lastSync: now, lastSuccessAt: now })
+    })
+    const common = { organizationId, productId, version: 1 }
+    const data = {
+      ...common,
+      reported,
+      officialAvailable,
+      officialUnavailable: 0,
+      note: "Conferência manual no Full",
+    }
+    const view = async () => (await owner.query(api.full.dashboard, { organizationId })).products[0]
+    await expect(t.mutation(api.full.reportFullCount, data)).rejects.toThrow()
+    await expect(
+      owner.mutation(api.full.reportFullCount, { ...data, officialAvailable: 12 }),
+    ).rejects.toThrow(/mudaram/)
+    await owner.mutation(api.full.reportFullCount, data)
+    await expect(owner.mutation(api.full.reportFullCount, data)).rejects.toThrow(/mudou/)
+    const first = await view()
+    expect(first.countReview).toMatchObject({ reported, officialAvailable, open: true })
+    expect(first).toMatchObject({ needsReview: true, buy: null, suggest: null, transferQty: null })
+    const review = first.countReview!
+    expect(await t.run((ctx) => ctx.db.get(review.taskId))).toMatchObject({
+      status: "open",
+      area: "stock",
+      kind: "discrepancy",
+    })
+    await expect(
+      owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed: true }),
+    ).rejects.toThrow(/contagens/)
+    await expect(
+      owner.mutation(api.full.reconcileFull, {
+        ...common,
+        available: officialAvailable,
+        unavailable: 0,
+      }),
+    ).rejects.toThrow(/conferência/)
+    expect(await stock()).toMatchObject({ quantity: 100, full: 0, version: 1 })
+    await owner.mutation(api.full.reportFullCount, {
+      ...data,
+      previous: review._id,
+      reported: officialAvailable,
+      note: "Verificado no painel do vendedor",
+    })
+    expect(await t.run((ctx) => ctx.db.get(review.taskId))).toMatchObject({ status: "closed" })
+    expect(await t.run((ctx) => ctx.db.get(review._id))).toMatchObject({
+      open: false,
+      reported,
+      revisedCount: officialAvailable,
+    })
+    expect((await view()).countReview).toBeNull()
+    expect(await stock()).toMatchObject({ quantity: 100, full: 0, version: 1 })
+  },
+)
+it("mostra o vínculo atual sem reprocessar a simulação nem editar a evidência histórica", async () => {
+  const { owner, t, organizationId, record, stock, productId } = await automation(false)
+  const link = await t.run((ctx) => ctx.db.query("fullLinks").unique())
+  await t.run((ctx) => ctx.db.patch(link!._id, { verifiedAt: undefined }))
+  await record("full", 1)
+  const recent = async () => (await owner.query(api.full.dashboard, { organizationId })).recent[0]
+  expect((await recent()).reason).toMatch(/sem vínculo/)
+  await t.run((ctx) => ctx.db.patch(link!._id, { verifiedAt: Date.now() }))
+  expect((await recent()).reason).toBeUndefined()
+  expect(await recent()).toMatchObject({ state: "shadow", productId })
+  expect((await t.run((ctx) => ctx.db.query("fullOrderLines").unique()))?.reason).toMatch(
+    /sem vínculo/,
+  )
+  expect(await stock()).toMatchObject({ quantity: 100, full: 0, version: 1 })
+})
+it("aceita a confirmação válida em ambiente simulado após conciliação e ciclo sem erros", async () => {
+  vi.useFakeTimers()
+  try {
+    const { owner, t, organizationId, id, stock } = await automation(false)
+    await t.run(async (ctx) => {
+      const link = await ctx.db.query("fullLinks").unique()
+      const now = Date.now()
+      await ctx.db.patch(link!._id, {
+        checkedAt: now,
+        available: 0,
+        unavailable: 0,
+        inventoryId: "INV",
+      })
+      await ctx.db.patch(id, { busyUntil: undefined, lastSync: now, lastSuccessAt: now })
+    })
+    await owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed: true })
+    expect((await t.run((ctx) => ctx.db.get(id)))?.liveAt).toBe(Date.now())
+    expect(await stock()).toMatchObject({ quantity: 100, full: 0, version: 1 })
+  } finally {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  }
+})
+it("permite arquivar com histórico uma conferência quando o anúncio sai do ar", async () => {
+  const { owner, organizationId, t, id, lease, productId, stock } = await automation(false)
+  const link = await t.run((ctx) => ctx.db.query("fullLinks").unique())
+  const base = { id, lease, linkId: link!._id }
+  await t.mutation(internal.fullChanges.verifyLink, {
+    ...base,
+    inventoryId: "INV",
+    available: 1,
+    unavailable: 0,
+  })
+  await owner.mutation(api.full.reportFullCount, {
+    organizationId,
+    productId,
+    reported: 2,
+    version: 1,
+    officialAvailable: 1,
+    officialUnavailable: 0,
+    note: "Conferência inicial",
+  })
+  const review = await t.run((ctx) => ctx.db.query("fullCountReviews").unique())
+  await expect(
+    owner.mutation(api.ops.decide, {
+      organizationId,
+      id: review!.taskId,
+      version: 1,
+      action: "resolve",
+      reason: "Conferido",
+    }),
+  ).rejects.toThrow(/sincronização/)
+  expect(await t.run((ctx) => ctx.db.get(review!.taskId))).toMatchObject({ status: "open" })
+  const archive = () =>
+    owner.mutation(api.full.archiveCountReview, {
+      organizationId,
+      id: review!._id,
+      note: "Anúncio encerrado",
+    })
+  await expect(archive()).rejects.toThrow(/Revise/)
+  await t.mutation(internal.fullChanges.verifyLink, { ...base, issue: "Anúncio encerrado" })
+  await archive()
+  await expect(archive()).rejects.toThrow()
+  expect(await t.run((ctx) => ctx.db.get(review!.taskId))).toMatchObject({ status: "closed" })
+  expect(await stock()).toMatchObject({ full: 0, quantity: 100, version: 1 })
+})
+it("preserva o último vínculo com saldo e a identidade do inventário em caso de erro", async () => {
+  const { owner, organizationId, t, id, lease, productId } = await automation(false)
+  const link = await t.run((ctx) => ctx.db.query("fullLinks").unique())
+  const base = { id, lease, linkId: link!._id }
+  await t.mutation(internal.fullChanges.verifyLink, {
+    ...base,
+    inventoryId: "I1",
+    available: 1,
+    unavailable: 0,
+  })
+  await t.run((ctx) => ctx.db.patch(productId, { full: 1 }))
+  await t.mutation(internal.fullChanges.verifyLink, { ...base, issue: "Repetir consulta" })
+  expect(await t.run((ctx) => ctx.db.get(link!._id))).toMatchObject({ inventoryId: "I1" })
+  await t.mutation(internal.fullChanges.verifyLink, {
+    ...base,
+    inventoryId: "I2",
+    available: 1,
+    unavailable: 0,
+  })
+  expect(await t.run((ctx) => ctx.db.get(link!._id))).toMatchObject({
+    inventoryId: "I1",
+    issue: expect.stringMatching(/mudou/),
+  })
+  await owner.mutation(api.full.configure, { organizationId, mode: "pause" })
+  const remove = () => owner.mutation(api.full.unlink, { organizationId, id: link!._id })
+  await expect(remove()).rejects.toThrow(/vínculo do inventário/)
+  await t.run((ctx) =>
+    ctx.db.insert("fullLinks", {
+      organizationId,
+      productId,
+      sellerId,
+      itemId: "MLB77777",
+      variationId: "",
+      inventoryId: "I1",
+      createdBy: "owner",
+      verifiedAt: Date.now(),
+      checkedAt: Date.now(),
+      available: 1,
+      unavailable: 0,
+    }),
+  )
+  await remove()
+  expect((await t.run((ctx) => ctx.db.query("fullLinks").unique()))?.inventoryId).toBe("I1")
 })

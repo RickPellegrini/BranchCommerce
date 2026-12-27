@@ -25,6 +25,7 @@ import type { StockMatch } from "@/lib/mercadolivre/stock-links"
 import { ProductImage } from "./product-image"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Section, PageHeader } from "./primitives"
+import { useStockSyncStale } from "./use-stock-sync-stale"
 import { useFullRead } from "./use-full-read"
 import "./full-workspace.css"
 
@@ -975,6 +976,118 @@ function StockPreview({
   )
 }
 
+function OrderReview({
+  row,
+  organizationId,
+  busy,
+  run,
+  data,
+}: Props & { row: Model["reviews"][number] }) {
+  const confirmReturn = useMutation(api.fullChanges.physicalReturn)
+  const review = useMutation(api.fullChanges.reviewOrder)
+  const product = data.products.find((p) => p.productId === row.productId)
+  const limit = row.returnLimit && Math.min(row.quantity, row.returnLimit)
+  const held = row.state === "reserved"
+  const [noRestock, setNoRestock] = useState(false)
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const form = new FormData(e.currentTarget)
+    const file = form.get("evidence")
+    const taskId = row.taskId
+    if (!(file instanceof File) || !taskId) return
+    const action = held ? s(form, "action") : limit ? "return" : "keep"
+    if (action !== "dispatch" && action !== "release" && action !== "return" && action !== "keep")
+      return
+    const quantity = noRestock ? 0 : n(form, "quantity")
+    const message = {
+      dispatch: "Confirmar que saíram " + row.quantity + " un. e descontar do depósito?",
+      release: "Liberar a reserva de " + row.quantity + " un. sem dar baixa?",
+      keep: "Conferiu que a baixa original está correta? O saldo ficará igual.",
+      return: noRestock
+        ? "Nenhuma unidade voltará ao saldo disponível. Encerrar a conferência?"
+        : "Encerrar esta conferência e devolver ao estoque " + quantity + " un. em boas condições?",
+    }[action]
+    if (!confirm(message)) return
+    run(async () => {
+      const args = {
+        organizationId,
+        id: row._id,
+        changed: row.changed,
+        taskId,
+        proof: await uploadOpsFile(organizationId, file, "evidence"),
+      }
+      if (action === "return") await confirmReturn({ ...args, quantity, noRestock })
+      else await review({ ...args, action })
+    }, "Conferência registrada com comprovante.")
+  }
+  return (
+    <article className="fl-shipment">
+      <strong>
+        Pedido {row.orderId} · {product?.sku ?? row.itemId}
+      </strong>
+      <p>
+        {[product?.name, row.itemId, row.variationId].filter(Boolean).join(" · ")} · {row.quantity}{" "}
+        un. {held ? "reservadas" : "despachadas"}
+      </p>
+      <p className="fl-attention">{row.reason}</p>
+      {!!limit && (
+        <p>
+          Confira todos os volumes antes de encerrar. Registre apenas as unidades que voltaram em
+          condições de venda.
+        </p>
+      )}
+      <form className="fl-fields" onSubmit={submit}>
+        {held ? (
+          <label>
+            O que ocorreu com a reserva original?
+            <select required name="action" defaultValue="">
+              <option value="" disabled>
+                Selecione
+              </option>
+              <option value="release">Não saiu do depósito · liberar reserva</option>
+              {row.kind !== "full" && row.kind !== "cancel" && (
+                <option value="dispatch">Saiu do depósito · dar baixa de {row.quantity} un.</option>
+              )}
+            </select>
+          </label>
+        ) : limit ? (
+          <div className="fl-stack">
+            <label>
+              Unidades devolvidas (até {limit})
+              <input
+                name="quantity"
+                type="number"
+                min={1}
+                step={1}
+                max={limit}
+                disabled={noRestock}
+                required
+              />
+            </label>
+            <label className="bc-row">
+              <input
+                type="checkbox"
+                checked={noRestock}
+                onChange={(e) => setNoRestock(e.target.checked)}
+              />
+              Encerrar sem reposição
+            </label>
+          </div>
+        ) : (
+          <p>Confirme apenas se a baixa original estiver correta. O saldo ficará igual.</p>
+        )}
+        <label>
+          Comprovante da conferência
+          <input required type="file" name="evidence" accept={accept} />
+        </label>
+        <Button disabled={busy}>
+          {held ? "Confirmar decisão" : limit ? "Confirmar devolução" : "Manter baixa original"}
+        </Button>
+      </form>
+    </article>
+  )
+}
+
 function Automation({ organizationId: o, data, busy, run }: Props) {
   const [search, find] = useState("")
   const [selected, setSelected] = useState("")
@@ -983,11 +1096,15 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
   const change = useMutation(api.full.configure),
     link = useMutation(api.full.link),
     unlink = useMutation(api.full.unlink)
-  const returned = useMutation(api.fullChanges.physicalReturn),
-    reconcile = useMutation(api.full.reconcileFull)
+  const reconcile = useMutation(api.full.reconcileFull)
+  const reportCount = useMutation(api.full.reportFullCount)
+  const archiveCount = useMutation(api.full.archiveCountReview)
   const cfg = data.cfg
   const active = cfg?.enabled,
     live = active && cfg?.liveAt
+  const stale = useStockSyncStale(
+    active ? (cfg.lastSuccessAt ?? cfg.lastSync ?? cfg.updatedAt) : undefined,
+  )
   const stateNames = {
     reserved: "Reservado",
     shadow: "Simulação",
@@ -1016,7 +1133,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           ? "Em simulação"
           : "Pausada"
   const linkCount = data.products.reduce((n, p) => n + (p.links?.length ?? 0), 0)
-  const errors = data.failed.length > 0 || !!cfg?.lastError
+  const errors = data.failed.length > 0 || !!cfg?.lastError || !!cfg?.lastWarning || stale
   return (
     <>
       <PageHeader
@@ -1133,7 +1250,15 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                 : "Aguardando a primeira consulta"}
             </p>
           </div>
+          {cfg?.lastSuccessAt && <p>Última sincronização completa em {stamp(cfg.lastSuccessAt)}</p>}
+          {stale && (
+            <p className="fl-attention" role="alert">
+              Sem sincronização completa há pelo menos 30 minutos. Confira a conexão antes de
+              alterar o estoque.
+            </p>
+          )}
           {cfg?.lastError && <p className="fl-attention">{cfg.lastError}</p>}
+          {cfg?.lastWarning && <p className="fl-attention">{cfg.lastWarning}</p>}
           {active && !live && !!cfg.lastError && !!data.sellerId && !data.accountConflict && (
             <StockPreview
               key={o + ":" + data.sellerId + ":" + cfg.lastSync}
@@ -1191,7 +1316,8 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                     disabled={
                       busy ||
                       !data.sellerId ||
-                      !cfg.lastSync ||
+                      !cfg.lastSuccessAt ||
+                      stale ||
                       !!cfg.lastError ||
                       data.failed.length > 0
                     }
@@ -1225,12 +1351,16 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           )}
         </div>
       </details>
-      <details className="bc-panel fl-fold">
+      <details
+        id="conferencias-full"
+        className="bc-panel fl-fold"
+        open={data.products.some((p) => !!p.countReview)}
+      >
         <summary>
           <span className="bc-section-icon">
             <Warehouse size={17} />
           </span>
-          Sugestões de reposição
+          Saldos Full e sugestões de reposição
           <ChevronDown size={17} />
         </summary>
         <p>
@@ -1279,13 +1409,17 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                   ))}
                 </div>
                 <p>
-                  {p.needsReview
-                    ? "Concilie o saldo do Full antes de repor. Verifique se há unidades em trânsito."
-                    : p.buy === null
-                      ? "Sem histórico suficiente para sugerir compra. Confira os vínculos e períodos sem estoque."
-                      : p.buy
-                        ? "Sugestão de compra · " + p.buy + " un."
-                        : "O saldo e as entradas previstas cobrem a meta."}{" "}
+                  {p.countReview
+                    ? "Contagem em conferência · " +
+                      p.countReview.reported +
+                      " un. informadas. Sugestões suspensas."
+                    : p.needsReview
+                      ? p.review?.reason || "Confira o saldo do Full antes de repor."
+                      : p.buy === null
+                        ? "Sem histórico suficiente para sugerir compra. Confira os vínculos e períodos sem estoque."
+                        : p.buy
+                          ? "Sugestão de compra · " + p.buy + " un."
+                          : "O saldo e as entradas previstas cobrem a meta."}{" "}
                   {p.transferQty ? "Separe " + p.transferQty + " un. para repor o Full." : ""}
                 </p>
                 {!!p.plan?.unconfirmed && (
@@ -1297,7 +1431,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                   </p>
                 )}
                 {p.plan?.late && <p>Há remessas de fornecedor após o período da meta.</p>}
-                <details>
+                <details open={!!p.countReview}>
                   <summary>{p.links?.length || 0} anúncios · conferir estoque Full</summary>
                   {p.links?.map((l) => (
                     <div className="fl-line" key={l._id}>
@@ -1325,48 +1459,202 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                           ? "Nesta semana"
                           : l.deadline === "NEXT_WEEK"
                             ? "Na próxima semana"
-                            : l.deadline}
+                            : l.deadline === "NOT_REPLENISHMENT_NEEDED"
+                              ? "Sem necessidade de reposição"
+                              : ""}
                         {l.checkedAt && " · Consulta em " + stamp(l.checkedAt)}
                       </p>
                     </div>
                   ))}
-                  {p.links?.some((l) => l.available !== undefined) && (
-                    <form
-                      className="fl-fields"
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        const fd = new FormData(e.currentTarget)
-                        if (confirm("Atualizar apenas o saldo Full para os totais oficiais?"))
-                          run(() =>
-                            reconcile({
-                              organizationId: o,
-                              productId: p.productId,
-                              version: p.version,
-                              available: n(fd, "available"),
-                              unavailable: n(fd, "unavailable"),
-                            }),
+                  {p.countReview && !p.review?.totals && (
+                    <details key={p.countReview._id}>
+                      <summary>
+                        Conferência pendente · {p.countReview.reported} un. informadas
+                      </summary>
+                      <p>{p.countReview.note}</p>
+                      <p>
+                        Sincronize para revisar os dados. Se o anúncio deixou de existir, arquive a
+                        conferência com uma justificativa. Os saldos serão mantidos.
+                      </p>
+                      <form
+                        className="fl-fields"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          const id = p.countReview?._id
+                          const note = s(new FormData(e.currentTarget), "reason")
+                          if (!id || !confirm("Arquivar a conferência sem conciliar os saldos?"))
+                            return
+                          run(
+                            () => archiveCount({ organizationId: o, id, note }),
+                            "Conferência arquivada. Saldos preservados.",
                           )
-                      }}
-                    >
-                      <label>
-                        Disponível no ML
-                        <input name="available" type="number" required min={0} />
-                      </label>
-                      <label>
-                        Bloqueado no ML
-                        <input name="unavailable" type="number" required min={0} />
-                      </label>
-                      <Button disabled={busy || p.transit > 0} variant="outline">
-                        Conferir totais
-                      </Button>
-                      <p>Conte cada inventário uma vez. Finalize o trânsito antes de conciliar.</p>
-                    </form>
+                        }}
+                      >
+                        <label>
+                          Motivo do arquivamento
+                          <input name="reason" required minLength={4} maxLength={350} />
+                        </label>
+                        <Button disabled={busy} variant="outline" type="submit">
+                          Arquivar conferência
+                        </Button>
+                      </form>
+                    </details>
+                  )}
+                  {p.review?.totals && (
+                    <div className="fl-stack">
+                      <p>
+                        <strong>Saldo do Full</strong> ·{" "}
+                        {p.review.totals.inventories === 1
+                          ? "1 inventário"
+                          : p.review.totals.inventories + " inventários"}{" "}
+                        · Cada inventário conta uma vez.
+                      </p>
+                      <p>
+                        Na empresa · {p.full} disponíveis · {p.blocked} bloqueadas
+                        <br />
+                        No Mercado Livre · {p.review.totals.available} disponíveis ·{" "}
+                        {p.review.totals.unavailable} bloqueadas
+                      </p>
+                      {p.countReview && (
+                        <p className="fl-attention">
+                          Em conferência desde {stamp(p.countReview.recordedAt)} ·{" "}
+                          {p.countReview.reported} un. informadas. {p.countReview.note}
+                        </p>
+                      )}
+                      <details key={p.countReview?._id ?? "new"}>
+                        <summary>
+                          {p.countReview ? "Revisar contagem" : "A contagem é diferente?"}
+                        </summary>
+                        <form
+                          className="fl-fields"
+                          onSubmit={(e) => {
+                            e.preventDefault()
+                            const form = new FormData(e.currentTarget)
+                            const reported = n(form, "count"),
+                              note = s(form, "reason")
+                            const totals = p.review?.totals
+                            if (!totals) return
+                            const close = reported === totals.available
+                            if (
+                              !confirm(
+                                close
+                                  ? "Encerrar a conferência com a quantidade informada pelo Mercado Livre? Os saldos serão mantidos."
+                                  : `Registrar ${reported} un. para conferência? Os saldos do depósito e do Full serão mantidos.`,
+                              )
+                            )
+                              return
+                            run(
+                              () =>
+                                reportCount({
+                                  organizationId: o,
+                                  productId: p.productId,
+                                  version: p.version,
+                                  reported,
+                                  note,
+                                  officialAvailable: totals.available,
+                                  officialUnavailable: totals.unavailable,
+                                  previous: p.countReview?._id,
+                                }),
+                              close
+                                ? "Conferência encerrada. Saldos preservados."
+                                : "Contagem pendente registrada. Saldos preservados.",
+                            )
+                          }}
+                        >
+                          <label>
+                            Disponíveis na sua conferência
+                            <input
+                              name="count"
+                              type="number"
+                              min={0}
+                              max={1000000}
+                              step={1}
+                              required
+                            />
+                          </label>
+                          <label>
+                            Motivo ou origem da contagem
+                            <input name="reason" required minLength={4} maxLength={350} />
+                          </label>
+                          <Button disabled={busy} type="submit" variant="outline">
+                            {p.countReview ? "Confirmar revisão" : "Registrar divergência"}
+                          </Button>
+                          <p>
+                            A contagem fica separada dos saldos até a conferência. Para encerrar,
+                            confirme a quantidade atual do Mercado Livre.
+                          </p>
+                        </form>
+                      </details>
+                      {p.review.canReconcile && !p.countReview && (
+                        <div className="bc-row">
+                          <Button
+                            variant="outline"
+                            disabled={busy || !!p.transit}
+                            onClick={() => {
+                              const totals = p.review?.totals
+                              if (!totals || !p.review?.canReconcile) return
+                              if (
+                                confirm(
+                                  `Atualizar o Full de ${p.sku} para ${totals.available} disponíveis e ${totals.unavailable} bloqueadas? O saldo do depósito será mantido.`,
+                                )
+                              )
+                                run(
+                                  () =>
+                                    reconcile({
+                                      organizationId: o,
+                                      productId: p.productId,
+                                      version: p.version,
+                                      available: totals.available,
+                                      unavailable: totals.unavailable,
+                                    }),
+                                  "Saldo Full conciliado. Depósito preservado.",
+                                )
+                            }}
+                          >
+                            Conciliar saldo Full
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </details>
               </article>
             ))}
         </div>
       </details>
+      {!!data.reviews?.length && (
+        <details className="bc-panel fl-fold" open>
+          <summary>
+            <span className="bc-section-icon">
+              <PackageCheck size={17} />
+            </span>
+            Conferir pedidos
+            <span className="fl-badge fl-attention">
+              {data.reviews.length}
+              {data.moreReviews ? "+" : ""}
+            </span>
+            <ChevronDown size={17} />
+          </summary>
+          <div className="fl-stack">
+            {data.moreReviews && (
+              <p>
+                Mostrando as 50 primeiras conferências. As próximas entram à medida que você
+                concluir as anteriores.
+              </p>
+            )}
+            {data.reviews.map((row) => (
+              <OrderReview
+                key={[row._id, row.taskId, row.changed, row.returnLimit].join(":")}
+                row={row}
+                data={data}
+                organizationId={o}
+                busy={busy}
+                run={run}
+              />
+            ))}
+          </div>
+        </details>
+      )}
       <details className="bc-panel fl-fold">
         <summary>
           <span className="bc-section-icon">
@@ -1389,36 +1677,27 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                 {r.itemId} {r.variationId} · {r.quantity} un.
               </span>
               <span className="fl-badge">
-                {stateNames[r.state]} {r.state === "shadow" && " · " + kindNames[r.kind]}
+                {r.returnedQuantity === 0 ? "Sem reposição" : stateNames[r.state]}{" "}
+                {r.state === "shadow" && " · " + kindNames[r.kind]}
               </span>
               <p>{stamp(r.observed)}</p>
             </div>
+            {r.state === "shadow" && r.productId && !r.reason && (
+              <p>
+                Vínculo atual ·{" "}
+                {data.products.find((p) => p.productId === r.productId)?.sku ?? r.itemId}
+              </p>
+            )}
             {r.reason && <p className="fl-attention">{r.reason}</p>}
-            {r.state === "sent" && ["return", "cancel"].includes(r.kind) && (
-              <form
-                className="fl-fields"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const file = new FormData(e.currentTarget).get("evidence")
-                  if (
-                    file instanceof File &&
-                    confirm("Conferiu a devolução física integral e em boas condições?")
-                  )
-                    run(async () =>
-                      returned({
-                        organizationId: o,
-                        id: r._id,
-                        proof: await uploadOpsFile(o, file, "evidence"),
-                      }),
-                    )
-                }}
-              >
-                <label>
-                  Comprovante da devolução
-                  <input required type="file" name="evidence" accept={accept} />
-                </label>
-                <Button disabled={busy}>Confirmar retorno integral</Button>
-              </form>
+            {r.returnedQuantity !== undefined && (
+              <p>
+                Retorno conferido · {r.returnedQuantity} de {r.quantity} un. repostas
+              </p>
+            )}
+            {r.proof && (
+              <OpsFileLink organizationId={o} id={r.proof}>
+                Baixar comprovante
+              </OpsFileLink>
             )}
           </div>
         ))}

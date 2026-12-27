@@ -35,6 +35,8 @@ type TaskInput = Pick<
 const org = v.id("organizations")
 const taskId = v.id("opsTasks")
 const manager = (role: OrganizationRole) => role === "admin" || role === "owner"
+const stockSyncTask = (t: Task) =>
+  t.area === "stock" && (t.ref.startsWith("full-count:") || t.ref.startsWith("ml-sync:"))
 const approval = (task: Task) => ["payment", "full", "reimbursement"].includes(task.kind)
 const validDate = (s: string) =>
   /^20\d\d-\d\d-\d\d$/.test(s) &&
@@ -166,6 +168,8 @@ export const decide = mutation({
     if (!t || !visible(who, t)) throw accessError()
     if (t.version !== args.version || t.status !== "open")
       throw new Error("Esta pendência mudou. Confira a última decisão.")
+    if (args.action === "resolve" && stockSyncTask(t))
+      throw Error("Conclua esta pendência na sincronização de estoque.")
     const reason = args.reason?.trim()
     if (
       (reason?.length ?? 0) > 600 ||
@@ -272,6 +276,9 @@ function present(t: Task, who: ActiveOrg) {
     author: manager(who.role) ? t.author : "team",
     assignee: manager(who.role) ? t.assignee : undefined,
     ...(money ? { amountCents: t.amountCents, files: t.files, detail: t.detail } : {}),
+    ...(manager(who.role) && stockSyncTask(t)
+      ? { stockSync: t.ref.startsWith("full-count:") ? "count" : "inbox" }
+      : {}),
     canApprove:
       manager(who.role) &&
       !(t.kind === "reimbursement" && [t.author, t.beneficiary].includes(who.authUserId)),

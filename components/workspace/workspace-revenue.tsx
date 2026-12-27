@@ -93,26 +93,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
-  const { validDays, breakdown, known, missingCosts, total, profit, margin } = statement
-  const chartDays = validDays.map((d) => {
-    const input = costs?.find((c) => c.period === d.date)
-    const charges = d.fees != null && d.freight != null ? d.fees + d.freight : null
-    const auto = summary?.productCosts?.dailyTotals[d.date]
-    const values = [
-      charges,
-      auto?.merchandise ?? input?.merchandise,
-      auto?.packaging,
-      auto?.flex,
-      auto?.taxes ?? input?.taxes,
-      input?.other,
-    ]
-    const cost = values.every((v) => v != null)
-      ? values.reduce<number>((a, b) => a + (b ?? 0), 0)
-      : d.completed === 0 && !input
-        ? 0
-        : null
-    return { ...d, charges, cost, profit: cost != null && d.gross != null ? d.gross - cost : null }
-  })
+  const { chartDays, breakdown, known, missingCosts, total, profit, margin } = statement
   const peak = Math.max(
     1,
     ...chartDays.flatMap((d) => [d.cost ?? d.charges ?? 0, Math.abs(d.profit ?? 0)]),
@@ -235,6 +216,18 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>
       ) : (
         <div className="space-y-5">
+          {statement.conflicts.length > 0 && (
+            <p className="bc-alert warn" role="status">
+              Revise os totais mensais e os lançamentos diários de {statement.conflicts.join(", ")}.
+              O resultado ficará pendente até a conciliação.
+            </p>
+          )}
+          {!!summary.productCosts?.pendingDays?.length && (
+            <p className="bc-alert warn" role="status">
+              Há vendas com preço de compra pendente. Confira o valor dos recebimentos para
+              atualizar o custo médio e recarregue os resultados.
+            </p>
+          )}
           <div className={home ? "bc-home-result" : "bc-revenue-kpis"}>
             {stats.map((stat, index) => (
               <div

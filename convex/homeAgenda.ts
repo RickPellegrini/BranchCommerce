@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values"
 import { query, type QueryCtx } from "./_generated/server"
 import { hasOrgPermission, requireActiveOrg, type ActiveOrg } from "./tenant"
+import { stockSyncStale } from "../lib/mercadolivre/sync-health"
 import { earlier } from "../lib/mercadolivre/full-planning"
 
 const limit = 5
@@ -133,11 +134,21 @@ export const list = query({
         .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
         .take(2)
       const current = settings[0]
-      if (settings.length > 1 || (current?.enabled && current.lastError)) {
+      const watch =
+        current?.enabled && settings.length === 1
+          ? {
+              simulation: !current.liveAt,
+              since: current.lastSuccessAt ?? current.lastSync ?? current.updatedAt,
+            }
+          : undefined
+      if (settings.length > 1 || watch) {
+        const issue =
+          settings.length > 1 || !!current?.lastError || stockSyncStale(watch?.since, Date.now())
         return {
           full,
           receipts,
-          stockSyncIssue: { simulation: settings.length === 1 && !current.liveAt },
+          stockSyncWatch: watch,
+          stockSyncIssue: issue ? { simulation: watch?.simulation ?? false } : undefined,
         }
       }
     }

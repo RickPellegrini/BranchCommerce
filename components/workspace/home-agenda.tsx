@@ -18,6 +18,7 @@ import { routes } from "@/lib/tenant/navigation"
 import { brDate, billTypes } from "@/lib/finance/payment-calendar"
 import { useBusinessDay, formatReais, PayableNotice } from "./payable-notice"
 import { dayGap, upcomingRows } from "./payment-view"
+import { useStockSyncStale } from "./use-stock-sync-stale"
 import { CompanyAvatar } from "./company-logo"
 import "./home-agenda.css"
 
@@ -130,17 +131,23 @@ function BillGroup({ organizationId, today }: { organizationId: Org; today: stri
 
 function Operations({ organizationId, today }: { organizationId: Org; today: string }) {
   const data = useQuery(api.homeAgenda.list, { organizationId, today })
+  const stale = useStockSyncStale(data?.stockSyncWatch?.since)
+  const syncIssue = data?.stockSyncIssue ?? (stale ? data?.stockSyncWatch : undefined)
   if (!data) return <p role="status">Consultando a operação…</p>
   const { full, receipts } = data
   return (
     <>
-      {data.stockSyncIssue && (
+      {syncIssue && (
         <Link className="ha-sync-warning" href={routes.automation}>
           <TriangleAlert size={19} aria-hidden />
           <div>
-            <strong>Falha na sincronização de estoque</strong>
+            <strong>
+              {stale
+                ? "Estoque sem sincronização completa há pelo menos 30 minutos"
+                : "Falha na sincronização de estoque"}
+            </strong>
             <p>
-              {data.stockSyncIssue.simulation
+              {syncIssue.simulation
                 ? "A simulação não foi concluída. A baixa automática continua desligada."
                 : "Confira os pedidos e o saldo do depósito antes de ajustar o estoque."}
             </p>

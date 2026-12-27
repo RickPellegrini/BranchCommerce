@@ -5,7 +5,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { hasOrgPermission, requireActiveOrg } from "./tenant"
 import { bindFile, closeTask, openTask, requireApproved } from "./ops"
 import { recordSupplyMovement, storeReserved, syncLinkedCost } from "./supply"
-import { localDay, replenish, transfer } from "../lib/mercadolivre/full-planning"
+import { localDay, replenish, transfer, reviewFullBalance } from "../lib/mercadolivre/full-planning"
 import { fullAccount } from "./fullAccount"
 import { requireIntegrationServerKey } from "./integrationAccess"
 
@@ -409,6 +409,15 @@ async function syncConfig(ctx: Ctx, organizationId: Org) {
     .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
     .unique()
 }
+function countReviews(ctx: Ctx, org: Org, sellerId: string, productId?: Product["_id"]) {
+  return ctx.db
+    .query("fullCountReviews")
+    .withIndex("by_organizationId_and_sellerId_and_open_and_productId", (q) => {
+      const scope = q.eq("organizationId", org).eq("sellerId", sellerId).eq("open", true)
+      return productId ? scope.eq("productId", productId) : scope
+    })
+}
+
 export const configure = mutation({
   args: {
     ...scoped,
@@ -446,18 +455,31 @@ export const configure = mutation({
         !old?.enabled ||
         old.liveAt ||
         !old.lastSync ||
-        now - old.lastSync > 3600000 ||
-        old.lastError ||
+        now - old.lastSync >= 1800000 ||
         !a.confirmed
       )
         throw Error("Confira uma simulação recente e confirme o saldo de abertura.")
       const failed = await ctx.db
         .query("fullInbox")
         .withIndex("by_organizationId_and_sellerId_and_attempts", (q) =>
-          q.eq("organizationId", org).eq("sellerId", sellerId).gte("attempts", 5),
+          q.eq("organizationId", org).eq("sellerId", sellerId),
         )
         .first()
-      if (failed) throw Error("Reprocesse as notificações com falha antes de ativar.")
+      if (failed) throw Error("Aguarde o processamento das notificações pendentes antes de ativar.")
+      if (
+        old.lastError ||
+        !old.lastSuccessAt ||
+        old.lastSuccessAt < old.lastSync ||
+        now - old.lastSuccessAt >= 1800000
+      )
+        throw Error("Conclua uma simulação sem falhas antes de ativar.")
+      const unresolved = await ctx.db
+        .query("fullOrderLines")
+        .withIndex("by_organizationId_and_sellerId_and_needsReview", (q) =>
+          q.eq("organizationId", org).eq("sellerId", sellerId).eq("needsReview", true),
+        )
+        .first()
+      if (unresolved) throw Error("Resolva as conferências de pedidos antes de ativar.")
       const links = await ctx.db
         .query("fullLinks")
         .withIndex("by_organizationId_and_sellerId", (q) =>
@@ -466,6 +488,17 @@ export const configure = mutation({
         .take(501)
       if (!links.length || links.length > 500 || links.some((l) => !l.verifiedAt || l.issue))
         throw Error("Confirme os vínculos dos anúncios antes da ativação.")
+      if (await countReviews(ctx, org, sellerId).first())
+        throw Error("Confira as contagens em aberto no Full.")
+      const grouped = new Map<Product["_id"], Doc<"fullLinks">[]>()
+      for (const link of links) {
+        grouped.set(link.productId, [...(grouped.get(link.productId) ?? []), link])
+      }
+      for (const [productId, linked] of grouped) {
+        const p = await product(ctx, org, productId)
+        if (reviewFullBalance(linked, p, now).reason)
+          throw Error("Confira o saldo Full de " + p.sku + " antes de ativar.")
+      }
     }
     const next = {
       organizationId: org,
@@ -475,6 +508,9 @@ export const configure = mutation({
       updatedAt: now,
       liveAt: a.mode === "live" ? now : undefined,
       lastSync: undefined,
+      lastSuccessAt: undefined,
+      lastWarning: undefined,
+      lastError: undefined,
     }
     const id = old ? old._id : await ctx.db.insert("fullConfig", next)
     if (old) await ctx.db.patch(id, next)
@@ -584,6 +620,8 @@ export const unlink = mutation({
     const l = await ctx.db.get(a.id)
     if (!l || l.organizationId !== a.organizationId) throw Error("Vínculo indisponível.")
     const cfg = await syncConfig(ctx, a.organizationId)
+    if (await countReviews(ctx, l.organizationId, l.sellerId, l.productId).first())
+      throw Error("Resolva a contagem antes de remover o vínculo.")
     if (cfg?.enabled || (cfg?.busyUntil ?? 0) > Date.now())
       throw Error("Pause a sincronização para alterar o vínculo.")
     const rows = await ctx.db
@@ -594,15 +632,33 @@ export const unlink = mutation({
       .take(501)
     if (rows.length > 500 || rows.some((r) => r.productId === l.productId))
       throw Error("Concilie os pedidos reservados.")
+    const current = await product(ctx, a.organizationId, l.productId)
+    if (current.full || current.fullBlocked || current.transit) {
+      const others = await ctx.db
+        .query("fullLinks")
+        .withIndex("by_productId", (q) => q.eq("productId", l.productId))
+        .take(101)
+      // An alias can be safely removed if another verified ad still covers its inventory.
+      const remaining = others.filter(
+        (x) =>
+          x._id !== l._id && x.organizationId === a.organizationId && x.sellerId === l.sellerId,
+      )
+      const sameInventory = remaining.some(
+        (x) => !!x.inventoryId && x.inventoryId === l.inventoryId && x.verifiedAt && !x.issue,
+      )
+      const check = reviewFullBalance(remaining, current, Date.now())
+      if (
+        others.length > 100 ||
+        !check.totals ||
+        check.reason ||
+        (!sameInventory && (!!l.inventoryId || !l.verifiedAt || !!l.issue))
+      )
+        throw Error(
+          "Mantenha o vínculo do inventário enquanto houver saldo Full ou remessas em trânsito.",
+        )
+    }
     await ctx.db.delete(l._id)
-    await syncLinkedCost(
-      ctx,
-      actor,
-      await product(ctx, a.organizationId, l.productId),
-      l.itemId,
-      l.variationId,
-      true,
-    )
+    await syncLinkedCost(ctx, actor, current, l.itemId, l.variationId, true)
     const demand = await ctx.db
       .query("fullDemand")
       .withIndex("by_productId", (q) => q.eq("productId", l.productId))
@@ -617,6 +673,8 @@ async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
     .withIndex("by_organizationId", (q) => q.eq("organizationId", org))
     .take(500)
   const today = localDay(Date.now())
+  const openCounts = await countReviews(ctx, org, sellerId).take(501)
+  const countsByProduct = new Map(openCounts.map((r) => [r.productId, r]))
   return await Promise.all(
     products.map(async (p) => {
       const demand = await ctx.db
@@ -631,27 +689,14 @@ async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
         await ctx.db
           .query("fullLinks")
           .withIndex("by_productId", (q) => q.eq("productId", p._id))
-          .take(51)
+          .take(101)
       ).filter((l) => l.sellerId === sellerId && l.organizationId === org)
       const available = p.quantity - p.reserved - (await storeReserved(ctx, p))
-      const official = new Map<string, number>()
-      let stale = links.length > 50
-      for (const l of links) {
-        if (!l.inventoryId) continue
-        if (
-          l.available === undefined ||
-          !l.checkedAt ||
-          Date.now() - l.checkedAt > 86400000 ||
-          (official.has(l.inventoryId) && official.get(l.inventoryId) !== l.available)
-        )
-          stale = true
-        else official.set(l.inventoryId, l.available)
-      }
-      const needsReview =
-        stale ||
-        ((p.full > 0 || official.size > 0) &&
-          (official.size === 0 ||
-            [...official.values()].reduce((total, x) => total + x, 0) !== p.full))
+      const review = reviewFullBalance(links, p, Date.now())
+      const countReview =
+        countsByProduct.get(p._id) ??
+        (openCounts.length > 500 ? await countReviews(ctx, org, sellerId, p._id).unique() : null)
+      const needsReview = !!review.reason || !!countReview
       const units =
         !needsReview &&
         demand?.organizationId === org &&
@@ -672,11 +717,13 @@ async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
         available,
         days: p.coverageDays,
       })
-      const suggestions = links.flatMap((l) =>
-        l.suggested !== undefined && l.checkedAt && Date.now() - l.checkedAt < 86400000
-          ? [l.suggested]
-          : [],
-      )
+      const suggestions = needsReview
+        ? []
+        : links.flatMap((l) =>
+            l.suggested !== undefined && l.checkedAt && Date.now() - l.checkedAt < 86400000
+              ? [l.suggested]
+              : [],
+          )
       const suggest = suggestions.length ? Math.max(...suggestions) : null
       const transferQty =
         needsReview || suggest === null || p.transit > 0
@@ -695,7 +742,7 @@ async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
         days: p.coverageDays,
         transferQty,
         buy: admin ? plan.buy : null,
-        ...(admin ? { plan, units, suggest, links, needsReview } : {}),
+        ...(admin ? { plan, units, suggest, links, needsReview, review, countReview } : {}),
       }
     }),
   )
@@ -761,6 +808,15 @@ export const dashboard = query({
           .order("desc")
           .take(50)
       : []
+    const reviews =
+      admin && sellerId
+        ? await ctx.db
+            .query("fullOrderLines")
+            .withIndex("by_organizationId_and_sellerId_and_needsReview", (q) =>
+              q.eq("organizationId", org).eq("sellerId", sellerId).eq("needsReview", true),
+            )
+            .take(51)
+        : []
     const failed = admin
       ? await ctx.db
           .query("fullInbox")
@@ -770,6 +826,26 @@ export const dashboard = query({
           .take(25)
       : []
     const products = await forecast(ctx, org, sellerId, admin)
+    // Project the current link on historical simulations without replaying a sale
+    // or mutating the original evidence. Live orders retain their original SKU.
+    const verified = new Map(
+      products.flatMap((p) =>
+        (p.links ?? [])
+          .filter((link) => link.verifiedAt && !link.issue)
+          .map((link) => [link.itemId + ":" + link.variationId, p] as const),
+      ),
+    )
+    const visibleRecent = recent.map((row) => {
+      if (
+        row.state !== "shadow" ||
+        row.mismatch ||
+        (row.reason && row.reason !== "Variação sem vínculo confirmado.")
+      )
+        return row
+      const linked = verified.get(row.itemId + ":" + row.variationId)
+      if (!linked) return { ...row, reason: "Variação sem vínculo confirmado." }
+      return { ...row, productId: linked.productId, reason: undefined }
+    })
     return {
       admin,
       sellerId,
@@ -777,7 +853,9 @@ export const dashboard = query({
       shipments,
       more: rows.length > 100,
       products,
-      recent,
+      recent: visibleRecent,
+      reviews: reviews.slice(0, 50),
+      moreReviews: reviews.length > 50,
       failed,
       cfg: admin ? cfg : null,
     }
@@ -812,6 +890,124 @@ export const history = query({
     }
   },
 })
+// A reported count is evidence for review, never an automatic stock update.
+// The seller, link snapshot and previous review must still match at commit time.
+export const reportFullCount = mutation({
+  args: {
+    ...scoped,
+    productId: v.id("supplyInventory"),
+    version: v.number(),
+    reported: v.number(),
+    officialAvailable: v.number(),
+    officialUnavailable: v.number(),
+    note: v.string(),
+    previous: v.optional(v.id("fullCountReviews")),
+  },
+  handler: async (ctx, a) => {
+    const org = a.organizationId,
+      who = await access(ctx, org, true),
+      sellerId = await seller(ctx, org)
+    const p = await product(ctx, org, a.productId)
+    const note = a.note.trim()
+    if (
+      !sellerId ||
+      p.version !== a.version ||
+      !count(a.reported, 0) ||
+      note.length < 4 ||
+      note.length > 350
+    )
+      throw Error("Confira a contagem e o motivo.")
+    const links = await ctx.db
+      .query("fullLinks")
+      .withIndex("by_productId", (q) => q.eq("productId", p._id))
+      .take(101)
+    const { totals } = reviewFullBalance(links, p, Date.now())
+    if (
+      !totals ||
+      links.some((l) => l.sellerId !== sellerId || l.organizationId !== org) ||
+      totals.available !== a.officialAvailable ||
+      totals.unavailable !== a.officialUnavailable
+    )
+      throw Error("Os dados do Full mudaram. Atualize a consulta.")
+    const open = await countReviews(ctx, org, sellerId, p._id).unique()
+    if (open?._id !== a.previous) throw Error("A conferência mudou. Atualize a página.")
+    if (open) {
+      await closeTask(ctx, who, open.taskId)
+      await ctx.db.patch(open._id, {
+        open: false,
+        resolvedAt: Date.now(),
+        resolvedBy: who.authUserId,
+        resolutionNote: note,
+        revisedCount: a.reported,
+      })
+    }
+    if (a.reported === totals.available) {
+      if (!open) throw Error("A contagem coincide com o saldo do Mercado Livre.")
+      return
+    }
+    const taskId = await openTask(ctx, who, {
+      area: "stock",
+      kind: "discrepancy",
+      ref: "full-count:" + p._id,
+      title: "Conferir saldo Full · " + p.sku,
+      detail:
+        "Contagem informada de " +
+        a.reported +
+        " un. O Mercado Livre informa " +
+        totals.available +
+        " disponíveis e " +
+        totals.unavailable +
+        " bloqueadas. Confira em Estoque, Sincronização. " +
+        note,
+    })
+    await ctx.db.insert("fullCountReviews", {
+      organizationId: org,
+      sellerId,
+      productId: p._id,
+      taskId,
+      recordedBy: who.authUserId,
+      recordedAt: Date.now(),
+      reported: a.reported,
+      officialAvailable: totals.available,
+      officialUnavailable: totals.unavailable,
+      note,
+      open: true,
+    })
+  },
+})
+
+// A delisted item may no longer have a usable snapshot. Archive only the
+// specified open review with an audit note. This does not reconcile stock.
+export const archiveCountReview = mutation({
+  args: { ...scoped, id: v.id("fullCountReviews"), note: v.string() },
+  handler: async (ctx, a) => {
+    const who = await access(ctx, a.organizationId, true)
+    const review = await ctx.db.get(a.id)
+    const note = a.note.trim()
+    if (
+      !review?.open ||
+      review.organizationId !== a.organizationId ||
+      review.sellerId !== (await seller(ctx, a.organizationId))
+    )
+      throw Error("Conferência indisponível.")
+    if (note.length < 4 || note.length > 350) throw Error("Registre o motivo do arquivamento.")
+    const item = await product(ctx, a.organizationId, review.productId)
+    const links = await ctx.db
+      .query("fullLinks")
+      .withIndex("by_productId", (q) => q.eq("productId", item._id))
+      .take(101)
+    if (reviewFullBalance(links, item, Date.now()).totals)
+      throw Error("O saldo já está disponível. Revise a contagem.")
+    await closeTask(ctx, who, review.taskId)
+    await ctx.db.patch(review._id, {
+      open: false,
+      resolvedBy: who.authUserId,
+      resolvedAt: Date.now(),
+      resolutionNote: "Arquivada sem conciliação · " + note,
+    })
+  },
+})
+
 export const reconcileFull = mutation({
   args: {
     ...scoped,
@@ -832,34 +1028,14 @@ export const reconcileFull = mutation({
       .withIndex("by_productId", (q) => q.eq("productId", p._id))
       .take(101)
     if (!sellerId || links.length > 100 || !links.length) throw Error("Confira os vínculos.")
-    const seen = new Map<string, [number, number]>()
-    for (const l of links) {
-      if (
-        l.organizationId !== org ||
-        l.sellerId !== sellerId ||
-        l.issue ||
-        !l.verifiedAt ||
-        !l.checkedAt ||
-        l.checkedAt <= p.updatedAt ||
-        Date.now() - l.checkedAt >= 3600000
-      )
-        throw Error("Sincronize o estoque Full novamente.")
-      if (!l.inventoryId) continue
-      const previous = seen.get(l.inventoryId)
-      if (
-        l.available === undefined ||
-        l.unavailable === undefined ||
-        (previous && (previous[0] !== l.available || previous[1] !== l.unavailable))
-      )
-        throw Error("Saldos oficiais incompletos ou conflitantes.")
-      seen.set(l.inventoryId, [l.available, l.unavailable])
-    }
-    const values = [...seen.values()]
-    if (
-      !seen.size ||
-      a.available !== values.reduce((n, l) => n + l[0], 0) ||
-      a.unavailable !== values.reduce((n, l) => n + l[1], 0)
-    )
+    if (links.some((l) => l.organizationId !== org || l.sellerId !== sellerId))
+      throw Error("Confira os vínculos.")
+    const review = reviewFullBalance(links, p, Date.now())
+    const open = await countReviews(ctx, org, sellerId, p._id).unique()
+    if (open) throw Error("Resolva a contagem em conferência antes de alterar o saldo.")
+    if (!review.totals || !review.canReconcile)
+      throw Error(review.reason || "O saldo já está conciliado.")
+    if (a.available !== review.totals.available || a.unavailable !== review.totals.unavailable)
       throw Error("Os totais não coincidem com a última consulta do Full.")
     await ctx.db.patch(p._id, {
       full: a.available,

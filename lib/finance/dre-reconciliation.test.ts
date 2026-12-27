@@ -146,3 +146,155 @@ describe("DRE e caixa", () => {
     expect(csv).toContain('"Vendas";200,00;"Caixa";"Fora da DRE"')
   })
 })
+
+describe("Cálculo comum da DRE e do gráfico diário", () => {
+  function mixed() {
+    const sales = summarizeSales(
+      month,
+      [1, 2].map((day) => ({
+        id: String(day),
+        status: "paid",
+        shipping: { id: String(day) },
+        date_created: month + "-0" + day + "T15:00:00Z",
+        currency_id: "BRL",
+        total_amount: 200,
+        order_items: [{ quantity: 1, unit_price: 200, sale_fee: 0, item: { id: "MLB100" + day } }],
+      })),
+      true,
+    )
+    const financial = summarizeCompleted(
+      sales,
+      new Map(
+        ["1", "2"].map((id) => [id, { status: "delivered", cost: 0, logisticType: "fulfillment" }]),
+      ),
+    )
+    const productCosts = summarizeProductCosts(
+      sales,
+      financial,
+      [{ itemId: "MLB1001", unitCost: 100, validFrom: month + "-01", taxRate: 0 }],
+      [{ validFrom: month + "-01", packaging: 0, taxRate: null, flexCost: null }],
+    )
+    return { ...summary(), ...sales, financial, productCosts }
+  }
+  const costs = [
+    { period: month + "-01", merchandise: 0, taxes: 0, other: 0 },
+    { period: month + "-02", merchandise: 50, taxes: 0, other: 0 },
+  ]
+  it("usa os custos automáticos disponíveis em cada dia e o total manual só nos dias sem cobertura", () => {
+    const result = salesStatement(mixed(), month, costs)
+    expect(result.profit).toBe(250)
+    expect(result.chartDays.slice(0, 2).map((d) => d.profit)).toEqual([100, 150])
+    expect(result.breakdown[0].value).toBe(150)
+    expect(result.chartDays.reduce((n, d) => n + (d.profit ?? 0), 0)).toBe(result.profit)
+    expect(result.conflicts).toEqual([])
+  })
+  it("soma impostos mistos e despesas em centavos e suspende um fechamento mensal conflitante", () => {
+    const input = [
+      { ...costs[0], taxes: 20, other: 0.1 },
+      { ...costs[1], taxes: 3.45, other: 0.2 },
+    ]
+    const result = salesStatement(mixed(), month, input)
+    expect(result.total).toBe(153.75)
+    expect(result.profit).toBe(246.25)
+    expect(result.chartDays.slice(0, 2).map((d) => d.profit)).toEqual([99.9, 146.35])
+    const all = [...input, { period: month, merchandise: 50, taxes: 3.45, other: 0.3 }]
+    expect(salesStatement(mixed(), month, all)).toMatchObject({
+      profit: null,
+      conflicts: ["Mercadorias"],
+    })
+    all[2].merchandise = 150
+    expect(salesStatement(mixed(), month, all)).toMatchObject({ profit: 246.25, conflicts: [] })
+    expect(salesStatement(mixed(), month, input.slice(0, 1)).profit).toBeNull()
+  })
+  it("não deixa um zero manual ocultar um recebimento pendente", () => {
+    const data = mixed()
+    data.productCosts.pendingDays = [month + "-02"]
+    const result = salesStatement(data, month, costs)
+    expect(result.chartDays[1].profit).toBeNull()
+    expect(result.breakdown[0]).toMatchObject({ value: null, source: "Recebimento a conferir" })
+    expect(result.profit).toBeNull()
+  })
+})
+
+describe("Custos parciais dentro de um dia", () => {
+  const date = month + "-01"
+  const zero = { period: date, merchandise: 0, taxes: 0, other: 0 }
+  function partial(group: "orders" | "items" | "days") {
+    const items = ["MLB1001", "MLB1002"].map((id) => ({
+      quantity: 1,
+      unit_price: 200,
+      sale_fee: 0,
+      item: { id },
+    }))
+    const orders =
+      group === "orders" ? items.map((item) => [item]) : group === "days" ? [items, items] : [items]
+    const sales = summarizeSales(
+      month,
+      orders.map((lines, i) => ({
+        id: i + 1,
+        status: "paid",
+        shipping: { id: i + 1 },
+        date_created: (group === "days" && i > 0 ? month + "-02" : date) + "T12:00:00Z",
+        currency_id: "BRL",
+        total_amount: 200 * lines.length,
+        order_items: lines,
+      })),
+      true,
+    )
+    const financial = summarizeCompleted(
+      sales,
+      new Map(
+        ["1", "2"].map((id) => [id, { status: "delivered", cost: 0, logisticType: "fulfillment" }]),
+      ),
+    )
+    const productCosts = summarizeProductCosts(
+      sales,
+      financial,
+      [{ itemId: "MLB1001", unitCost: 100, validFrom: date, taxRate: 4 }],
+      [{ validFrom: date, packaging: 0, taxRate: null, flexCost: null }],
+    )
+    return { ...summary(), ...sales, financial, productCosts }
+  }
+  it.each(["orders", "items"] as const)(
+    "impede reduzir valores conhecidos de pedidos e itens no mesmo dia (%s)",
+    (group) => {
+      const data = partial(group)
+      expect(data.productCosts.dailyTotals[date]).toMatchObject({
+        merchandise: null,
+        taxes: null,
+        merchandiseFloor: 100,
+        taxesFloor: 8,
+      })
+      for (const period of [date, month]) {
+        const result = salesStatement(data, month, [{ ...zero, period }])
+        expect(result).toMatchObject({
+          profit: null,
+          conflicts: ["Mercadorias", "Impostos"],
+          missingCosts: [{ label: "Mercadorias" }, { label: "Impostos" }],
+        })
+        expect(result.chartDays[0].profit).toBeNull()
+        expect(
+          salesStatement(data, month, [{ ...zero, period, merchandise: 100, taxes: 8 }]),
+        ).toMatchObject({
+          profit: 292,
+          conflicts: [],
+        })
+      }
+    },
+  )
+  it("preserva o maior total diário junto ao piso do dia sem complemento no fechamento do mês", () => {
+    const data = partial("days")
+    const first = { ...zero, merchandise: 125, taxes: 10 }
+    const monthly = { ...zero, period: month, merchandise: 224.99, taxes: 17.99 }
+    expect(salesStatement(data, month, [first, monthly])).toMatchObject({
+      profit: null,
+      conflicts: ["Mercadorias", "Impostos"],
+    })
+    expect(
+      salesStatement(data, month, [first, { ...monthly, merchandise: 225, taxes: 18 }]),
+    ).toMatchObject({
+      profit: 557,
+      conflicts: [],
+    })
+  })
+})

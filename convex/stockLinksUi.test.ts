@@ -5,14 +5,45 @@ import { afterEach, it, expect, vi } from "vitest"
 import { FullWorkspace } from "../components/workspace/full-workspace"
 import { allowedPage, routes } from "../lib/tenant/navigation"
 import type { Id } from "./_generated/dataModel"
-const state = vi.hoisted(() => ({ admin: true, mutate: vi.fn() }))
+const state = vi.hoisted(() => ({
+  admin: true,
+  mutate: vi.fn(),
+  count: null as number | null,
+  reviews: [] as object[],
+}))
 vi.mock("convex/react", () => ({
   useQueries: () => ({
     result: {
       admin: state.admin,
       sellerId: "42",
-      products: [{ sku: "SKU-TEST", productId: "id1", name: "Produto", links: [], available: 2 }],
+      products: [
+        {
+          sku: "SKU-TEST",
+          productId: "id1",
+          name: "Produto",
+          links: [],
+          available: 2,
+          ...(state.count === null
+            ? {}
+            : {
+                full: 0,
+                blocked: 0,
+                version: 1,
+                review: {
+                  canReconcile: true,
+                  totals: { available: 10, unavailable: 0, inventories: 1 },
+                },
+                countReview: {
+                  _id: "c1",
+                  reported: state.count,
+                  note: "Conferência manual",
+                  recordedAt: Date.now(),
+                },
+              }),
+        },
+      ],
       recent: [],
+      reviews: state.reviews,
       failed: [],
     },
   }),
@@ -30,7 +61,65 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   state.admin = true
+  state.count = null
+  state.reviews = []
   state.mutate.mockReset()
+})
+it("limita a devolução ao menor total confirmado e pede uma contagem física sem preenchimento automático", () => {
+  state.reviews = [
+    {
+      _id: "a",
+      productId: "id1",
+      orderId: "333",
+      itemId: "MLB1",
+      quantity: 6,
+      state: "sent",
+      returnLimit: 1,
+      changed: 100,
+      taskId: "t",
+    },
+  ]
+  open()
+  expect(screen.getByText("Conferir pedidos").closest("details")?.open).toBe(true)
+  const quantity = screen.getByRole("spinbutton", {
+    name: /Unidades devolvidas/,
+  }) as HTMLInputElement
+  expect(quantity.value).toBe("")
+  expect(quantity.required).toBe(true)
+  expect(quantity.max).toBe("1")
+  expect((screen.getByLabelText("Comprovante da conferência") as HTMLInputElement).required).toBe(
+    true,
+  )
+  fireEvent.change(quantity, { target: { value: "6" } })
+  expect(quantity.validity.rangeOverflow).toBe(true)
+  fireEvent.click(screen.getByRole("button", { name: "Confirmar devolução" }))
+  expect(state.mutate).not.toHaveBeenCalled()
+})
+it("não escolhe automaticamente entre a liberação da reserva e o despacho", () => {
+  state.reviews = [
+    {
+      _id: "a",
+      productId: "id1",
+      orderId: "333",
+      itemId: "MLB1",
+      quantity: 6,
+      state: "reserved",
+      mismatch: true,
+      changed: 100,
+      taskId: "t",
+    },
+  ]
+  open()
+  const decision = screen.getByRole("combobox", { name: /reserva original/ }) as HTMLSelectElement
+  expect(decision.required).toBe(true)
+  expect(decision.value).toBe("")
+  expect(Array.from(decision.options, (option) => option.value)).toEqual([
+    "",
+    "release",
+    "dispatch",
+  ])
+  expect(screen.queryByRole("button", { name: "Confirmar devolução" })).toBeNull()
+  expect(state.mutate).not.toHaveBeenCalled()
 })
 it("permite apenas a administradores abrir a sincronização", () => {
   expect(routes.automation).toBe("/reposicao")
@@ -52,7 +141,9 @@ it("prioriza a busca por SKU e mantém o histórico e ações manuais recolhidos
   open()
   expect(screen.getByRole("heading", { name: "Sincronização de estoque" })).toBeTruthy()
   expect(screen.getByText("Pausada").closest("details")?.open).toBe(false)
-  expect(screen.getByText("Sugestões de reposição").closest("details")?.open).toBe(false)
+  expect(screen.getByText("Saldos Full e sugestões de reposição").closest("details")?.open).toBe(
+    false,
+  )
   expect(screen.getByText("Histórico de vendas e simulações").closest("details")?.open).toBe(false)
   fireEvent.change(screen.getByRole("combobox", { name: "Produto do estoque" }), {
     target: { value: "id1" },
@@ -62,5 +153,18 @@ it("prioriza a busca por SKU e mantém o histórico e ações manuais recolhidos
   fireEvent.click(screen.getByRole("button", { name: "Buscar por SKU" }))
   expect(await screen.findByText(/Nenhuma correspondência exata para SKU-TEST/)).toBeTruthy()
   expect(read).toHaveBeenCalledOnce()
+  expect(state.mutate).not.toHaveBeenCalled()
+})
+
+it("mantém a quantidade contestada visível sem oferecer conciliação nem disparar ajustes", () => {
+  state.count = 8
+  open()
+  expect(screen.getByText("Saldos Full e sugestões de reposição").closest("details")?.open).toBe(
+    true,
+  )
+  expect(screen.getByText(/No Mercado Livre · 10 disponíveis/).closest("details")?.open).toBe(true)
+  expect(screen.getByText(/8 un. informadas. Conferência manual/)).toBeTruthy()
+  expect(screen.getByText("Revisar contagem")).toBeTruthy()
+  expect(screen.queryByText(/Conciliar saldo Full/)).toBeNull()
   expect(state.mutate).not.toHaveBeenCalled()
 })

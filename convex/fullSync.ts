@@ -5,6 +5,7 @@ import { internal } from "./_generated/api"
 import { internalAction, type ActionCtx } from "./_generated/server"
 import type { Doc, Id } from "./_generated/dataModel"
 import { decryptToken, encryptToken, isEncrypted } from "../lib/crypto/token-cipher"
+import { withRefreshLease } from "../lib/mercadolivre/refresh-lease"
 import { earlier, localDay } from "../lib/mercadolivre/full-planning"
 import {
   identifier,
@@ -65,45 +66,58 @@ async function accessToken(ctx: ActionCtx, lease: Lease, account: Doc<"mercadoLi
     throw new SyncIssue(
       "Falta configurar o ID ou o segredo do aplicativo do Mercado Livre no Convex.",
     )
-  const response = await fetch(apiRoot + "/oauth/token", {
-    method: "POST",
-    body: new URLSearchParams({
-      client_id,
-      client_secret,
-      grant_type: "refresh_token",
-      refresh_token: secret(account.refreshToken),
-    }),
-    redirect: "error",
-    signal: AbortSignal.timeout(10000),
-  })
-  if (response.status === 400 || response.status === 401)
-    throw new SyncIssue(
-      "HTTP " +
-        response.status +
-        " · Renovação recusada. Confira o aplicativo e reconecte o Mercado Livre.",
-    )
-  checkResponse(response)
-  const data = object(await response.json())
-  if (
-    identifier(data.user_id) !== account.mlUserId ||
-    !units(data.expires_in) ||
-    typeof data.access_token !== "string" ||
-    !data.access_token ||
-    typeof data.refresh_token !== "string" ||
-    !data.refresh_token
+  return withRefreshLease(
+    account,
+    (guard) => ctx.runMutation(internal.fullChanges.beginRefresh, { ...lease, ...guard }),
+    (newer) => secret(newer.accessToken),
+    async (guard) => {
+      const response = await fetch(apiRoot + "/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id,
+          client_secret,
+          grant_type: "refresh_token",
+          refresh_token: secret(account.refreshToken),
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      })
+      if (response.status === 400 || response.status === 401)
+        throw new SyncIssue(
+          "HTTP " +
+            response.status +
+            " · Renovação recusada. Confira o aplicativo e reconecte o Mercado Livre.",
+        )
+      checkResponse(response)
+      const data = object(await response.json())
+      if (
+        identifier(data.user_id) !== account.mlUserId ||
+        !units(data.expires_in) ||
+        typeof data.access_token !== "string" ||
+        !data.access_token ||
+        typeof data.refresh_token !== "string" ||
+        !data.refresh_token
+      )
+        throw new SyncIssue("O Mercado Livre não confirmou a conta e as novas credenciais.")
+      const accepted = await ctx.runMutation(internal.fullChanges.refresh, {
+        ...guard,
+        organizationId: account.organizationId,
+        credentials: {
+          expiresIn: Number(data.expires_in),
+          accessToken: encryptToken(data.access_token),
+          refreshToken: encryptToken(data.refresh_token),
+        },
+      })
+      if (!accepted)
+        throw new SyncIssue("A conexão mudou durante a renovação. Aguarde outra sincronização.")
+      return data.access_token
+    },
+    (guard) =>
+      ctx.runMutation(internal.fullChanges.refresh, {
+        ...guard,
+        organizationId: account.organizationId,
+      }),
   )
-    throw new SyncIssue("O Mercado Livre não confirmou a conta e as novas credenciais.")
-  const accepted = await ctx.runMutation(internal.fullChanges.refresh, {
-    ...lease,
-    accountId: account._id,
-    updatedAt: account.updatedAt,
-    expiresIn: Number(data.expires_in),
-    accessToken: encryptToken(data.access_token),
-    refreshToken: encryptToken(data.refresh_token),
-  })
-  if (!accepted)
-    throw new SyncIssue("A conexão mudou durante a renovação. Aguarde outra sincronização.")
-  return data.access_token
 }
 async function validateLink(ctx: ActionCtx, lease: Lease, link: Doc<"fullLinks">, load: Load) {
   const item = await load("/items/" + link.itemId)
@@ -119,29 +133,46 @@ async function validateLink(ctx: ActionCtx, lease: Lease, link: Doc<"fullLinks">
       ...ref,
       issue: "Confira a conta, o anúncio e a variação.",
     })
-    return false
+    return { error: "Há vínculos pendentes. Confira a conta e as variações." }
   }
   const inventoryId = identifier(selected.inventory_id) || undefined
   const userProductId = identifier(selected.user_product_id) || undefined
-  const stock = inventoryId
-    ? await load("/inventories/" + inventoryId + "/stock/fulfillment").catch(() => null)
-    : null
-  const available =
-    stock && (!stock.inventory_id || stock.inventory_id === inventoryId)
-      ? units(stock.available_quantity)
-      : undefined
-  const unavailable =
-    available === undefined
-      ? undefined
-      : units(stock?.not_available_quantity ?? stock?.unavailable_quantity)
-  const advice = userProductId
-    ? await load(
+  if (selected.inventory_id != null && !inventoryId)
+    throw new SyncIssue("O inventário informado não pôde ser confirmado.")
+  let error: string | undefined, warning: string | undefined
+  let available: number | undefined, unavailable: number | undefined
+  let advice: Record<string, unknown> | undefined
+  if (inventoryId) {
+    try {
+      const stock = await load("/inventories/" + inventoryId + "/stock/fulfillment")
+      if (stock.inventory_id != null && stock.inventory_id !== inventoryId)
+        throw new SyncIssue("O inventário retornado não corresponde ao anúncio.")
+      available = units(stock.available_quantity)
+      unavailable = units(stock.not_available_quantity ?? stock.unavailable_quantity)
+      if (available === undefined || unavailable === undefined)
+        throw new SyncIssue("Faltam saldos de unidades livres ou bloqueadas.")
+    } catch (cause) {
+      error = diagnostic("Saldo Full", cause)
+      available = unavailable = undefined
+      if (cause instanceof SyncIssue && (cause.status === 429 || cause.status === 401)) throw cause
+    }
+  }
+  if (userProductId) {
+    try {
+      advice = await load(
         "/marketplace/fbm/user-products/" + userProductId + "/replenishment?country=BR",
-      ).catch(() => null)
-    : null
+      )
+      if (advice.user_product_id != null && identifier(advice.user_product_id) !== userProductId)
+        throw new SyncIssue("A recomendação não corresponde ao produto.")
+    } catch (cause) {
+      advice = undefined
+      warning = diagnostic("Sugestão de reposição Full", cause)
+      if (cause instanceof SyncIssue && (cause.status === 429 || cause.status === 401)) throw cause
+    }
+  }
   const recommendation = object(advice?.recommendation)
   const suggested = object(recommendation.suggested_quantity)
-  await ctx.runMutation(internal.fullChanges.verifyLink, {
+  const verified = await ctx.runMutation(internal.fullChanges.verifyLink, {
     ...ref,
     inventoryId,
     userProductId,
@@ -150,7 +181,8 @@ async function validateLink(ctx: ActionCtx, lease: Lease, link: Doc<"fullLinks">
     suggested: suggested.type === "exact" ? units(suggested.value) : undefined,
     deadline: identifier(recommendation.replenishment_deadline) || undefined,
   })
-  return true
+  if (!verified) return { error: "Confira o vínculo do inventário com o produto." }
+  return { inventoryId, error, warning }
 }
 async function demand(ctx: ActionCtx, lease: Lease, seller: string, load: Load, today: string) {
   const { rows, complete } = await scan(
@@ -184,6 +216,69 @@ async function operation(ctx: ActionCtx, lease: Lease, seller: string, data: unk
   const entry = operationPayload(data, seller)
   if (entry) await ctx.runMutation(internal.fullChanges.operation, { ...lease, ...entry })
 }
+// The operations endpoint uses a short-lived scroll, not an offset. Keep the
+// cursor opaque (URLSearchParams encodes it), and verify coverage before success.
+async function operations(
+  ctx: ActionCtx,
+  lease: Lease,
+  seller: string,
+  load: Load,
+  today: string,
+  inventories: Set<string>,
+) {
+  if (!inventories.size) return
+  const params = new URLSearchParams({
+    seller_id: seller,
+    inventory_id: [...inventories].join(","),
+    date_from: earlier(today, 2),
+    date_to: today,
+    limit: "100",
+  })
+  const seen = new Set<string>()
+  let total: number | undefined
+  const partial = () =>
+    new SyncIssue("Consulta de operações Full incompleta. Confira a sincronização.")
+  for (let page = 0; page < 50; page++) {
+    const data = await load("/stock/fulfillment/operations/search?" + params.toString())
+    const paging = object(data.paging)
+    const expected = units(paging.total ?? data.total)
+    if (
+      !Array.isArray(data.results) ||
+      (total !== undefined && expected !== undefined && expected !== total)
+    )
+      throw partial()
+    total ??= expected
+    if (!data.results.length) {
+      if (total !== undefined && seen.size !== total) throw partial()
+      return
+    }
+    for (const raw of data.results) {
+      const row = object(raw)
+      const id = identifier(row.id ?? row.operation_id)
+      if (
+        !id ||
+        seen.has(id) ||
+        (row.seller_id != null && identifier(row.seller_id) !== seller) ||
+        !inventories.has(identifier(row.inventory_id))
+      )
+        throw partial()
+      seen.add(id)
+      await operation(ctx, lease, seller, row)
+    }
+    if (total !== undefined && seen.size >= total) {
+      if (seen.size !== total) throw partial()
+      return
+    }
+    const next = data.scroll ?? paging.scroll
+    if (typeof next !== "string" || !next) {
+      if (total !== undefined || data.results.length >= (units(paging.limit) ?? 100))
+        throw partial()
+      return
+    }
+    params.set("scroll", next)
+  }
+  throw partial()
+}
 export const sync = internalAction({
   args: { id: v.id("fullConfig") },
   handler: async (ctx, a): Promise<void> => {
@@ -193,13 +288,19 @@ export const sync = internalAction({
     const lease = { ...a, lease: work.lease }
     const seller = c.sellerId
     const completed: Array<{ id: Id<"fullInbox">; version: number; success: boolean }> = []
-    let error: string | undefined, cursor: number | undefined, rotation: number | undefined
+    const attempts = new Map<string, boolean>()
+    const failedOrders = new Set<string>()
+    const issues = new Map<string, string>()
+    const report = (stage: string, reason: string) => {
+      if (!issues.has(stage)) issues.set(stage, reason)
+    }
+    let warning: string | undefined, cursor: number | undefined, rotation: number | undefined
     const start = Date.now(),
       today = localDay(start)
     let stage =
       account.expiresAt <= start + 300000 ? "Renovação do acesso" : "Credencial do Mercado Livre"
     try {
-      const load = loader(await accessToken(ctx, lease, account))
+      const load = loader(await accessToken(ctx, lease, account), AbortSignal.timeout(245000))
       stage = "Conta do Mercado Livre"
       const me = await load("/users/me")
       if (identifier(me.id) !== seller)
@@ -207,34 +308,77 @@ export const sync = internalAction({
       stage = "Vínculos dos anúncios"
       const offset = (c.rotation ?? 0) % Math.max(1, links.length)
       const batch = [...links.slice(offset), ...links.slice(0, offset)].slice(0, 10)
+      const inventories = new Set<string>()
       for (const l of batch) {
         try {
-          const valid = await validateLink(ctx, lease, l, load)
-          if (!valid) error ??= "Há vínculos pendentes. Confira a conta e as variações."
+          const result = await validateLink(ctx, lease, l, load)
+          if (result.inventoryId) inventories.add(result.inventoryId)
+          if (result.error) report(stage, result.error)
+          warning ??= result.warning
         } catch (cause) {
-          error ??= diagnostic(stage, cause)
+          await ctx.runMutation(internal.fullChanges.verifyLink, {
+            ...lease,
+            linkId: l._id,
+            issue: "Não foi possível confirmar o anúncio. Aguarde a próxima consulta.",
+          })
+          if (cause instanceof SyncIssue && (cause.status === 429 || cause.status === 401))
+            throw cause
+          report(stage, diagnostic(stage, cause))
         }
       }
       rotation = offset + batch.length
-      const done = new Set<string>()
+      // Deduplicate by order for the whole cycle (webhooks, reservations and
+      // polling). Queue each individual failure, including siblings in a pack.
+      let transient = false
       const apply = async (id: string) => {
-        if (!/^\d+$/.test(id)) throw Error("Pedido inválido.")
-        if (done.has(id)) return
-        await saveOrder(ctx, lease, seller, load, id)
-        done.add(id)
+        if (!/^\d{1,24}$/.test(id)) throw new SyncIssue("Pedido inválido.")
+        if (attempts.has(id)) return attempts.get(id)!
+        try {
+          await saveOrder(ctx, lease, seller, load, id)
+          attempts.set(id, true)
+          return true
+        } catch (cause) {
+          const status = cause instanceof SyncIssue ? cause.status : undefined
+          if (status === 401 || status === 429 || Date.now() > lease.lease - 30000) throw cause
+          if (!status || status >= 500) transient = true
+          report(stage, diagnostic(stage, cause))
+          failedOrders.add(id)
+          attempts.set(id, false)
+          return false
+        }
+      }
+      const applyBatch = async (ids: string[]) => {
+        const fresh = ids.filter((id) => !attempts.has(id))
+        const queued =
+          work.checkQueue && fresh.length
+            ? new Set<string>(
+                await ctx.runQuery(internal.fullChanges.queuedOrders, {
+                  ...lease,
+                  orderIds: fresh,
+                }),
+              )
+            : new Set<string>()
+        for (const id of fresh) if (!queued.has(id)) await apply(id)
       }
       stage = "Notificações do Mercado Livre"
       for (const row of inbox) {
         let success = false
         try {
-          if (row.resource.startsWith("/orders/")) await apply(row.resource.split("/")[2])
+          if (row.resource.startsWith("/orders/")) success = await apply(row.resource.split("/")[2])
           else if (row.resource.startsWith("/shipments/")) {
             const orders = shipmentOrders(await load.association(row.resource + "/orders"), seller)
-            for (const orderId of orders) await apply(orderId)
-          } else await operation(ctx, lease, seller, await load(row.resource))
-          success = true
+            await applyBatch([...orders])
+            // Failed children have their own durable retry, so the shipment
+            // itself can be acknowledged in the same transaction.
+            success = true
+          } else {
+            await operation(ctx, lease, seller, await load(row.resource))
+            success = true
+          }
         } catch (cause) {
-          error ??= diagnostic(stage, cause)
+          if (cause instanceof SyncIssue && (cause.status === 429 || cause.status === 401))
+            throw cause
+          report(stage, diagnostic(stage, cause))
         }
         completed.push({ id: row._id, version: row.version, success })
       }
@@ -255,46 +399,55 @@ export const sync = internalAction({
         )
         if (block.complete) {
           stage = "Conferência de pedidos"
-          for (const row of block.rows) await apply(identifier(row.id))
-          cursor = until
+          await applyBatch(block.rows.map((row) => identifier(row.id)))
+          if (
+            !transient ||
+            !block.rows.length ||
+            block.rows.some((row) => attempts.get(identifier(row.id)))
+          )
+            cursor = until
           break
         }
         const narrower = Math.floor((from + until) / 2)
         if (narrower <= (c.cursor ?? from)) break
         until = narrower
       }
-      if (!cursor) error ??= "Consulta parcial de pedidos. Confira o volume antes de ativar."
-      else if (cursor < start) error ??= "Há pedidos em processamento. Aguarde a próxima consulta."
+      if (!cursor) report(stage, "Consulta parcial de pedidos. Confira o volume antes de ativar.")
+      else if (cursor < start)
+        report(stage, "Há pedidos em processamento. Aguarde a próxima consulta.")
       stage = "Histórico de vendas"
       if (
         links.length &&
         (!c.historyAt || today !== localDay(c.historyAt) || start - c.historyAt >= 21600000)
       ) {
-        if (!(await demand(ctx, lease, seller, load, today)))
-          error ??= "Histórico de vendas incompleto. Recomendações suspensas."
+        try {
+          if (!(await demand(ctx, lease, seller, load, today)))
+            report(stage, "Histórico de vendas incompleto. Recomendações suspensas.")
+        } catch (cause) {
+          // Do not keep showing yesterday's (or an older same-day) demand as
+          // complete when a required refresh fails.
+          await ctx.runMutation(internal.fullChanges.demand, {
+            ...lease,
+            periodEnd: today,
+            complete: false,
+            lines: [],
+          })
+          if (cause instanceof SyncIssue && (cause.status === 429 || cause.status === 401))
+            throw cause
+          report(stage, diagnostic(stage, cause))
+        }
       }
       stage = "Operações Full"
-      const numbers = batch.map((l) => l.inventoryId).filter(Boolean)
-      if (numbers.length) {
-        const params = new URLSearchParams({
-          seller_id: seller,
-          inventory_id: [...new Set(numbers)].join(","),
-          date_from: earlier(today, 2),
-          date_to: today,
-        })
-        const ops = await load("/stock/fulfillment/operations/search?" + params.toString()).catch(
-          () => null,
-        )
-        if (ops && Array.isArray(ops.results))
-          for (const op of ops.results.slice(0, 100)) await operation(ctx, lease, seller, op)
-      }
+      await operations(ctx, lease, seller, load, today, inventories)
     } catch (cause) {
-      error = diagnostic(stage, cause)
+      report(stage, diagnostic(stage, cause))
     }
     await ctx.runMutation(internal.fullChanges.finish, {
       ...lease,
       completed,
-      error,
+      failedOrders: [...failedOrders],
+      warning,
+      error: [...issues.values()].join(" • ") || undefined,
       cursor,
       rotation,
     })

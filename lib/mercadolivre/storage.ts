@@ -4,6 +4,7 @@ import { getStoreServerKey } from "@/lib/store/server-key"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { getMercadoLivreConfig } from "@/lib/mercadolivre/config"
+import { withRefreshLease } from "./refresh-lease"
 import { refreshMlAccessToken } from "@/lib/mercadolivre/oauth"
 import type { MlTokenResponse } from "@/lib/mercadolivre/types"
 import { encryptToken, decryptToken, isEncrypted } from "@/lib/crypto/token-cipher"
@@ -65,26 +66,6 @@ export async function upsertMlConnection(params: {
   })
 }
 
-export async function updateMlTokens(params: {
-  appUserId: string
-  organizationId: Id<"organizations">
-  accountId: Id<"mercadoLivreAccounts">
-  accessToken: string
-  refreshToken: string
-  tokenType?: string
-  scope?: string
-  expiresIn: number
-  expiresAt: number
-}) {
-  const client = await getConvexHttpClient({ requireAuth: true })
-  await client.mutation(api.mercadolivre.updateTokens, {
-    ...params,
-    serverKey: getStoreServerKey(),
-    accessToken: safeEncrypt(params.accessToken),
-    refreshToken: safeEncrypt(params.refreshToken),
-  })
-}
-
 export async function disconnectMlConnection(
   appUserId: string,
   organizationId?: Id<"organizations">,
@@ -103,30 +84,47 @@ function decryptConnection<T extends { accessToken: string; refreshToken: string
 }
 
 async function refreshConnection(connection: Exclude<MlConnection, null>) {
-  const refreshed = await refreshMlAccessToken(connection.refreshToken)
-  const expiresAt = Date.now() + refreshed.expires_in * 1000
-
-  await updateMlTokens({
-    appUserId: connection.appUserId,
-    organizationId: connection.organizationId,
-    accountId: connection._id,
-    accessToken: refreshed.access_token,
-    refreshToken: refreshed.refresh_token,
-    tokenType: refreshed.token_type,
-    scope: refreshed.scope,
-    expiresIn: refreshed.expires_in,
-    expiresAt,
-  })
-
-  return {
-    ...connection,
-    accessToken: refreshed.access_token,
-    refreshToken: refreshed.refresh_token,
-    tokenType: refreshed.token_type,
-    scope: refreshed.scope,
-    expiresIn: refreshed.expires_in,
-    expiresAt,
-  }
+  const client = await getConvexHttpClient({ requireAuth: true })
+  const scope = { organizationId: connection.organizationId, serverKey: getStoreServerKey() }
+  return withRefreshLease(
+    connection,
+    (guard) => client.mutation(api.mercadolivre.beginTokenRefresh, { ...guard, ...scope }),
+    (newer) => decryptConnection(newer),
+    async (guard) => {
+      const refreshed = await refreshMlAccessToken(connection.refreshToken)
+      if (
+        String(refreshed.user_id) !== guard.mlUserId ||
+        !Number.isSafeInteger(refreshed.expires_in) ||
+        refreshed.expires_in <= 0 ||
+        typeof refreshed.access_token !== "string" ||
+        !refreshed.access_token ||
+        typeof refreshed.refresh_token !== "string" ||
+        !refreshed.refresh_token
+      )
+        throw new Error("O Mercado Livre não confirmou a conta e as novas credenciais.")
+      const accepted = await client.mutation(api.mercadolivre.updateTokens, {
+        ...guard,
+        ...scope,
+        accessToken: encryptToken(refreshed.access_token),
+        refreshToken: encryptToken(refreshed.refresh_token),
+        tokenType: refreshed.token_type,
+        scope: refreshed.scope,
+        expiresIn: refreshed.expires_in,
+      })
+      if (!accepted) throw new Error("A conexão mudou durante a renovação. Tente novamente.")
+      return {
+        ...connection,
+        accessToken: refreshed.access_token,
+        refreshToken: refreshed.refresh_token,
+        tokenType: refreshed.token_type,
+        scope: refreshed.scope,
+        expiresIn: refreshed.expires_in,
+        expiresAt: Date.now() + refreshed.expires_in * 1000,
+        refreshLease: undefined,
+      }
+    },
+    (guard) => client.mutation(api.mercadolivre.releaseTokenRefresh, { ...guard, ...scope }),
+  )
 }
 
 const REFRESH_THRESHOLD_MS = 600_000

@@ -1,12 +1,23 @@
 import { v } from "convex/values"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
-import { internalMutation, internalQuery, mutation, type MutationCtx } from "./_generated/server"
+import {
+  internalMutation,
+  internalQuery,
+  mutation,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server"
 import { demandLine, orderKind } from "./fullSchema"
 import { openTask, bindFile, closeTask } from "./ops"
 import { storeReserved, recordSupplyMovement } from "./supply"
 import { requireOrgPermission } from "./tenant"
-import { requireIntegrationServerKey } from "./integrationAccess"
+import {
+  requireIntegrationServerKey,
+  refreshGuard,
+  claimRefresh,
+  finishRefresh,
+} from "./integrationAccess"
 import { localDay } from "../lib/mercadolivre/full-planning"
 import { fullAccount } from "./fullAccount"
 
@@ -62,7 +73,9 @@ export const notice = mutation({
           .eq("resource", a.resource),
       )
       .unique()
-    if (old) await ctx.db.patch(old._id, { version: old.version + 1, attempts: 0 })
+    // Repeated notifications must not bypass manual review after five failures.
+    if (old && old.attempts >= 5) return
+    if (old) await ctx.db.patch(old._id, { version: old.version + 1 })
     else
       await ctx.db.insert("fullInbox", {
         organizationId: cfg.organizationId,
@@ -75,6 +88,85 @@ export const notice = mutation({
       await ctx.scheduler.runAfter(5000, internal.fullSync.sync, { id: cfg._id })
   },
 })
+async function queuedOrder(
+  ctx: Pick<QueryCtx, "db">,
+  { organizationId, sellerId }: Config,
+  orderId: string,
+) {
+  return ctx.db
+    .query("fullInbox")
+    .withIndex("by_organizationId_and_sellerId_and_resource", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("sellerId", sellerId)
+        .eq("resource", "/orders/" + orderId),
+    )
+    .unique()
+}
+
+// Page by distinct, stable order ID, never by line count or last event time.
+// Fix the upper bound per sweep so a stream of new orders cannot delay wrap.
+// Advance before HTTP, including failures. Only the inbox retries a queued order.
+async function reservationBatch(ctx: MutationCtx, c: Config) {
+  const index = "by_organizationId_and_sellerId_and_state_and_orderId"
+  const last = async () =>
+    (
+      await ctx.db
+        .query("fullOrderLines")
+        .withIndex(index, (q) =>
+          q
+            .eq("organizationId", c.organizationId)
+            .eq("sellerId", c.sellerId)
+            .eq("state", "reserved"),
+        )
+        .order("desc")
+        .first()
+    )?.orderId
+  const selected: string[] = []
+  let after = c.reservationCursor?.after ?? ""
+  let through = c.reservationCursor?.through ?? (await last())
+  for (let scanned = 0; through && scanned < 40 && selected.length < 10; scanned++) {
+    const until: string = through
+    const row = await ctx.db
+      .query("fullOrderLines")
+      .withIndex(index, (q) =>
+        q
+          .eq("organizationId", c.organizationId)
+          .eq("sellerId", c.sellerId)
+          .eq("state", "reserved")
+          .gt("orderId", after)
+          .lte("orderId", until),
+      )
+      .first()
+    if (!row) {
+      // The rest of the previous sweep may have shipped since our last run.
+      if (!scanned && after) {
+        after = ""
+        through = await last()
+        continue
+      }
+      through = undefined
+      break
+    }
+    after = row.orderId
+    if (!(await queuedOrder(ctx, c, after))) selected.push(after)
+    if (after === through) through = undefined
+  }
+  return { reserved: selected, reservationCursor: through ? { after, through } : undefined }
+}
+
+// A polling overlap or a shipment notification may mention orders already
+// queued for retry. Never resurrect exhausted entries in those paths either.
+export const queuedOrders = internalQuery({
+  args: { ...leaseArgs, orderIds: v.array(v.string()) },
+  handler: async (ctx, a) => {
+    const c = await ctx.db.get(a.id)
+    if (!c?.enabled || c.busyUntil !== a.lease || a.lease <= Date.now() || a.orderIds.length > 100)
+      throw Error("Sincronização expirada.")
+    const existing = await Promise.all(a.orderIds.map((id) => queuedOrder(ctx, c, id)))
+    return a.orderIds.filter((_, i) => !!existing[i])
+  },
+})
 export const start = internalMutation({
   args: { id },
   handler: async (ctx, a) => {
@@ -82,7 +174,8 @@ export const start = internalMutation({
     if (!live || (live.c.busyUntil ?? 0) > Date.now()) return null
     const { c, account } = live
     const lease = Date.now() + 300000
-    await ctx.db.patch(c._id, { busyUntil: lease })
+    const { reserved, reservationCursor } = await reservationBatch(ctx, c)
+    await ctx.db.patch(c._id, { busyUntil: lease, reservationCursor })
     const inbox = await ctx.db
       .query("fullInbox")
       .withIndex("by_organizationId_and_sellerId_and_attempts", (q) =>
@@ -95,52 +188,55 @@ export const start = internalMutation({
         q.eq("organizationId", c.organizationId).eq("sellerId", c.sellerId),
       )
       .take(500)
-    const reserved = await ctx.db
-      .query("fullOrderLines")
-      .withIndex("by_organizationId_and_sellerId_and_state", (q) =>
-        q.eq("organizationId", c.organizationId).eq("sellerId", c.sellerId).eq("state", "reserved"),
+    const backlog = await ctx.db
+      .query("fullInbox")
+      .withIndex("by_organizationId_and_sellerId_and_attempts", (q) =>
+        q.eq("organizationId", c.organizationId).eq("sellerId", c.sellerId).gte("attempts", 5),
       )
-      .take(500)
+      .first()
     return {
       c,
       account,
       inbox,
       links,
       lease,
-      reserved: reserved
-        .sort((x, y) => x.observed - y.observed)
-        .slice(0, 10)
-        .map((r) => r.orderId),
+      reserved,
+      checkQueue: !!backlog || inbox.length === 12,
     }
   },
 })
-export const refresh = internalMutation({
-  args: {
-    ...leaseArgs,
-    accountId: v.id("mercadoLivreAccounts"),
-    updatedAt: v.number(),
-    accessToken: v.string(),
-    refreshToken: v.string(),
-    expiresIn: v.number(),
-  },
+export const beginRefresh = internalMutation({
+  args: { ...leaseArgs, ...refreshGuard },
   handler: async (ctx, a) => {
     const work = await active(ctx, a.id, a.lease)
-    if (!work || work.account._id !== a.accountId || work.account.updatedAt !== a.updatedAt)
-      return false
-    await ctx.db.patch(a.accountId, {
-      accessToken: a.accessToken,
-      refreshToken: a.refreshToken,
-      expiresIn: a.expiresIn,
-      expiresAt: Date.now() + a.expiresIn * 1000,
-      updatedAt: Date.now(),
-    })
-    return true
+    return claimRefresh(ctx, work?.account ?? null, a)
+  },
+})
+// Pausing stock updates during the provider request must not discard the
+// rotated token. Disconnection, relinking or a new lease still fences it out.
+export const refresh = internalMutation({
+  args: {
+    ...refreshGuard,
+    organizationId: v.id("organizations"),
+    credentials: v.optional(
+      v.object({
+        accessToken: v.string(),
+        refreshToken: v.string(),
+        expiresIn: v.number(),
+      }),
+    ),
+  },
+  handler: async (ctx, a) => {
+    const { account } = await fullAccount(ctx, { organizationId: a.organizationId })
+    return finishRefresh(ctx, account, a, a.credentials)
   },
 })
 export const finish = internalMutation({
   args: {
     ...leaseArgs,
     error: v.optional(v.string()),
+    warning: v.optional(v.string()),
+    failedOrders: v.optional(v.array(v.string())),
     cursor: v.optional(v.number()),
     rotation: v.optional(v.number()),
     completed: v.array(
@@ -173,9 +269,36 @@ export const finish = internalMutation({
         await ctx.db.patch(row._id, { attempts: row.attempts + 1, taskId })
       }
     }
+    // Persist polling failures and the checkpoint in one transaction. A new
+    // webhook or an exhausted retry must not have its version/attempts reset.
+    const { organizationId, sellerId } = work.c
+    for (const orderId of new Set(a.failedOrders)) {
+      if (!/^\d{1,24}$/.test(orderId)) throw Error("Pedido inválido.")
+      const resource = "/orders/" + orderId
+      const existing = await queuedOrder(ctx, work.c, orderId)
+      if (!existing)
+        await ctx.db.insert("fullInbox", {
+          organizationId,
+          sellerId,
+          resource,
+          attempts: 1,
+          version: 1,
+        })
+    }
+    const pending = await ctx.db
+      .query("fullInbox")
+      .withIndex("by_organizationId_and_sellerId_and_attempts", (q) =>
+        q.eq("organizationId", organizationId).eq("sellerId", sellerId),
+      )
+      .first()
+    const error =
+      a.error ??
+      (pending ? "Ainda há notificações pendentes. Confira o reprocessamento." : undefined)
     await ctx.db.patch(a.id, {
       lastSync: Date.now(),
-      lastError: a.error,
+      lastSuccessAt: error ? work.c.lastSuccessAt : Date.now(),
+      lastWarning: a.warning,
+      lastError: error,
       busyUntil: undefined,
       cursor: a.cursor ?? work.c.cursor,
       rotation: a.rotation ?? work.c.rotation,
@@ -218,9 +341,14 @@ export const verifyLink = internalMutation({
       if (related.length > 100 || related.some((x) => x.productId !== link.productId))
         issue = "Inventário já ligado a outra variação."
     }
+    if (link.inventoryId && link.inventoryId !== a.inventoryId && !issue) {
+      const p = await ctx.db.get(link.productId)
+      if (p && (p.full || p.fullBlocked || p.transit))
+        issue = "O inventário do anúncio mudou. Confira o saldo Full antes de alterar o vínculo."
+    }
     await ctx.db.patch(link._id, {
       issue,
-      inventoryId: a.inventoryId,
+      inventoryId: issue ? link.inventoryId : a.inventoryId,
       userProductId: a.userProductId,
       checkedAt: Date.now(),
       verifiedAt: issue ? undefined : (link.verifiedAt ?? Date.now()),
@@ -229,6 +357,7 @@ export const verifyLink = internalMutation({
       suggested: a.suggested,
       deadline: a.deadline,
     })
+    return !issue
   },
 })
 export const operation = internalMutation({
@@ -333,6 +462,34 @@ export const demand = internalMutation({
     await ctx.db.patch(a.id, { historyAt: a.complete ? Date.now() : undefined })
   },
 })
+const lineKey = (row: Pick<Line, "itemId" | "variationId">) => row.itemId + ":" + row.variationId
+async function orderTask(
+  ctx: MutationCtx,
+  config: Config,
+  orderId: string,
+  line: Pick<Line, "itemId" | "variationId" | "quantity">,
+  previous: Line | undefined,
+  reason: string | undefined,
+) {
+  const who = { organizationId: config.organizationId, authUserId: actor }
+  if (previous?.taskId) {
+    if (reason && previous.reason === reason) return previous.taskId
+    await closeTask(ctx, who, previous.taskId)
+  }
+  if (!reason) return
+  return openTask(ctx, who, {
+    kind: "discrepancy",
+    ref: "ml:" + config.sellerId + ":" + orderId + ":" + lineKey(line),
+    title: "Pedido ML · " + orderId,
+    area: "stock",
+    detail:
+      [line.itemId, line.variationId].filter(Boolean).join(" / ") +
+      " × " +
+      line.quantity +
+      " · " +
+      reason,
+  })
+}
 export const order = internalMutation({
   args: {
     ...leaseArgs,
@@ -361,18 +518,77 @@ export const order = internalMutation({
         q.eq("organizationId", organizationId).eq("sellerId", sellerId).eq("orderId", a.orderId),
       )
       .take(101)
-    if (
-      oldRows.length > 100 ||
-      new Set(a.lines.map((l) => l.itemId + ":" + l.variationId)).size !== a.lines.length
-    )
-      throw Error("Pedido ambíguo.")
-    for (const line of a.lines) {
+    const incoming = new Map(a.lines.map((l) => [lineKey(l), l]))
+    if (oldRows.length > 100 || incoming.size !== a.lines.length) throw Error("Pedido ambíguo.")
+    for (const line of a.lines)
       if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0 || line.quantity > 1000000)
         throw Error("Quantidade inválida.")
+    if (oldRows.some((r) => r.changed > a.changed || (!liveAt && r.state !== "shadow"))) return
+    // Each read is a complete order snapshot. Never treat a replacement listing,
+    // changed variation or an added line as a second shipment of the same order.
+    // Keep the original reservation until an administrator verifies what left.
+    const returning = a.kind === "return" || a.kind === "cancel"
+    const mismatch =
+      oldRows.length > 0 &&
+      (oldRows.length !== incoming.size ||
+        oldRows.some((row) => {
+          const next = incoming.get(lineKey(row))
+          return (
+            !next ||
+            row.created !== a.created ||
+            (next.quantity !== row.quantity &&
+              !(
+                returning &&
+                next.quantity < row.quantity &&
+                (row.state === "sent" || (row.state === "reserved" && a.kind === "return"))
+              ))
+          )
+        }))
+    if (mismatch) {
+      const reported = a.lines
+        .slice(0, 3)
+        .map(
+          (item) =>
+            [item.itemId, item.variationId].filter(Boolean).join(" / ") + " × " + item.quantity,
+        )
+      const reason =
+        "Os dados do pedido mudaram. Confira a separação original. O ML informou " +
+        reported.join(", ") +
+        (a.lines.length > 3 ? " e outros itens." : ".")
+      for (const row of oldRows) {
+        if (
+          row.state === "returned" ||
+          (row.mismatch && row.proof && !row.needsReview && row.kind === a.kind)
+        )
+          continue
+        const live = row.state !== "shadow" && !!liveAt
+        const review = live && (row.state === "reserved" || row.state === "sent")
+        const taskId = live ? await orderTask(ctx, work.c, a.orderId, row, row, reason) : row.taskId
+        const sameLine = incoming.get(lineKey(row))
+        await ctx.db.patch(row._id, {
+          observed: Date.now(),
+          changed: a.changed,
+          reason,
+          taskId,
+          // Never replace the limit and proof requirement of an existing return.
+          kind: row.returnLimit ? row.kind : a.kind,
+          returnLimit:
+            row.returnLimit && returning && sameLine
+              ? Math.min(row.returnLimit, sameLine.quantity)
+              : row.returnLimit,
+          mismatch: row.returnLimit ? undefined : true,
+          needsReview: review || undefined,
+        })
+      }
+      return
+    }
+    for (const line of a.lines) {
       const prev = oldRows.find(
         (r) => r.itemId === line.itemId && r.variationId === line.variationId,
       )
-      if (prev && (prev.changed > a.changed || prev.state === "returned")) continue
+      if (prev?.state === "returned") continue
+      // Replaying a dispatch cannot erase a pending physical return.
+      if (prev?.state === "sent" && prev.returnLimit && !returning) continue
       const link = await ctx.db
         .query("fullLinks")
         .withIndex("by_organizationId_and_sellerId_and_itemId_and_variationId", (q) =>
@@ -387,21 +603,20 @@ export const order = internalMutation({
       const p = productId ? await ctx.db.get(productId) : null
       let state: Line["state"] = prev?.state ?? "pending"
       let reason: string | undefined
-      let taskId = prev?.taskId
-      const changed = prev && (prev.quantity !== line.quantity || prev.created !== a.created)
+      let returnLimit = prev?.returnLimit
       const eligible =
         !!liveAt &&
         (a.created >= liveAt || prev?.state === "reserved" || prev?.state === "sent") &&
         prev?.state !== "shadow"
       const valid = !!p && p.organizationId === organizationId
-      if (changed) reason = "Dados divergentes no mesmo pedido. Confira a separação."
-      else if (!eligible) {
+      if (!eligible) {
         if (!prev || prev.state === "shadow") state = "shadow"
         if (!link?.verifiedAt || !valid) reason = "Variação sem vínculo confirmado."
       } else if (prev?.state === "sent") {
-        if (a.kind === "cancel" || a.kind === "return")
+        if (returning) {
+          returnLimit = Math.min(returnLimit ?? prev.quantity, line.quantity)
           reason = "Conferir o retorno físico antes de recompor o depósito."
-        else if (a.kind === "review") reason = "Confira a entrega."
+        } else if (a.kind === "review") reason = "Confira a entrega."
       } else if (prev?.state === "canceled") {
         if (a.kind === "sent") reason = "Despacho após cancelamento. Confira o saldo."
       } else if (prev?.state === "full" && a.kind !== "full" && a.kind !== "cancel")
@@ -430,7 +645,7 @@ export const order = internalMutation({
           state = "canceled"
         } else if (prev?.state === "reserved") reason = "Conferir a reserva e o tipo de envio."
         else state = a.kind === "full" ? "full" : "canceled"
-      } else if (a.kind === "return" || a.kind === "review")
+      } else if ((a.kind === "return" && prev?.state !== "reserved") || a.kind === "review")
         reason = "Conferir a logística e o retorno físico."
       else if (
         !valid ||
@@ -441,16 +656,20 @@ export const order = internalMutation({
       )
         reason = "Confira o vínculo do anúncio e da variação."
       else {
-        const held = prev?.state === "reserved" ? line.quantity : 0
+        // A return requires evidence of dispatch in movement(). When the
+        // intermediate notification was skipped, settle the original reservation
+        // once and wait for physical proof before adding back any units.
+        const held = prev?.state === "reserved" ? prev.quantity : 0
+        const quantity = held || line.quantity
         const available = p.quantity - p.reserved + held - (await storeReserved(ctx, p))
-        if (p.reserved < held || available < line.quantity)
+        if (p.reserved < held || available < quantity)
           reason = "Saldo livre insuficiente para o pedido."
-        else if (a.kind === "sent" || !held) {
-          const sent = a.kind === "sent"
-          const after = p.quantity - (sent ? line.quantity : 0)
+        else if (a.kind === "sent" || a.kind === "return" || !held) {
+          const sent = a.kind === "sent" || a.kind === "return"
+          const after = p.quantity - (sent ? quantity : 0)
           await ctx.db.patch(p._id, {
             quantity: after,
-            reserved: p.reserved + (sent ? -held : line.quantity),
+            reserved: p.reserved + (sent ? -held : quantity),
             updatedAt: Date.now(),
             version: p.version + 1,
           })
@@ -464,20 +683,15 @@ export const order = internalMutation({
             kind: "ml",
           })
           state = sent ? "sent" : "reserved"
+          if (a.kind === "return") {
+            returnLimit = line.quantity
+            reason = "Conferir o retorno físico antes de recompor o depósito."
+          }
         }
       }
-      if (reason && eligible && !taskId)
-        taskId = await openTask(
-          ctx,
-          { organizationId, authUserId: actor },
-          {
-            kind: "discrepancy",
-            ref: "ml:" + sellerId + ":" + a.orderId + ":" + line.itemId + ":" + line.variationId,
-            title: "Pedido ML · " + a.orderId,
-            area: "stock",
-            detail: line.itemId + " × " + line.quantity + " · " + reason,
-          },
-        )
+      const taskId = eligible
+        ? await orderTask(ctx, work.c, a.orderId, line, prev, reason)
+        : prev?.taskId
       const data = {
         organizationId,
         sellerId,
@@ -490,6 +704,11 @@ export const order = internalMutation({
         observed: Date.now(),
         changed: a.changed,
         kind: a.kind,
+        mismatch: undefined,
+        returnLimit,
+        needsReview:
+          (eligible && !!reason && (state === "reserved" || (state === "sent" && !!returnLimit))) ||
+          undefined,
         state,
         reason,
         taskId,
@@ -499,46 +718,147 @@ export const order = internalMutation({
     }
   },
 })
+
+const reviewArgs = {
+  organizationId: v.id("organizations"),
+  id: v.id("fullOrderLines"),
+  proof: v.id("opsFiles"),
+  changed: v.number(),
+  taskId: v.id("opsTasks"),
+}
+
+async function reviewLine(
+  ctx: MutationCtx,
+  a: Pick<Line, "organizationId" | "changed"> & { id: Line["_id"]; taskId: Id<"opsTasks"> },
+) {
+  const org = await requireOrgPermission(ctx, "integrations:manage", a.organizationId)
+  const row = await ctx.db.get(a.id)
+  if (
+    !row ||
+    row.organizationId !== org.organizationId ||
+    !row.productId ||
+    !row.needsReview ||
+    row.taskId !== a.taskId ||
+    row.changed !== a.changed
+  )
+    throw Error("Esta conferência mudou ou já foi concluída. Atualize o pedido.")
+  const { account } = await fullAccount(ctx, { organizationId: org.organizationId })
+  if (!account || account.mlUserId !== row.sellerId)
+    throw Error("Confira a conta do Mercado Livre.")
+  const p = await ctx.db.get(row.productId)
+  if (!p || p.organizationId !== org.organizationId) throw Error("Produto indisponível.")
+  return { org, row, p }
+}
+async function settle(
+  ctx: MutationCtx,
+  { org, row, p }: Awaited<ReturnType<typeof reviewLine>>,
+  proof: Id<"opsFiles">,
+  state: "sent" | "returned" | "canceled",
+  reason: string,
+  returnedQuantity?: number,
+) {
+  const held = row.state === "reserved" ? row.quantity : 0
+  const after = p.quantity + (returnedQuantity ?? 0) - (state === "sent" ? held : 0)
+  if (
+    p.reserved < held ||
+    !Number.isSafeInteger(after) ||
+    after < 0 ||
+    (state === "sent" && held && after < p.reserved - held + (await storeReserved(ctx, p)))
+  )
+    throw Error("Saldo ou reserva insuficiente. Confira o estoque.")
+  await bindFile(
+    ctx,
+    org,
+    proof,
+    (state === "returned" ? "ml-return:" : "ml-check:") + row._id,
+    undefined,
+    "evidence",
+  )
+  await ctx.db.patch(p._id, {
+    quantity: after,
+    reserved: p.reserved - held,
+    updatedAt: Date.now(),
+    version: p.version + 1,
+  })
+  const movement = await recordSupplyMovement(ctx, {
+    organizationId: org.organizationId,
+    productId: p._id,
+    before: p.quantity,
+    after,
+    reason: reason + " · " + row.orderId + " · " + row.itemId,
+    actor: org.authUserId,
+    kind: "ml",
+  })
+  await ctx.db.patch(movement, { fileId: proof })
+  await ctx.db.patch(row._id, {
+    state,
+    actor: org.authUserId,
+    proof,
+    returnedQuantity,
+    observed: Date.now(),
+    needsReview: undefined,
+    taskId: undefined,
+    reason: undefined,
+  })
+  if (row.taskId) await closeTask(ctx, org, row.taskId)
+}
 export const physicalReturn = mutation({
-  args: {
-    organizationId: v.id("organizations"),
-    id: v.id("fullOrderLines"),
-    proof: v.id("opsFiles"),
-  },
+  args: { ...reviewArgs, quantity: v.number(), noRestock: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
-    const org = await requireOrgPermission(ctx, "integrations:manage")
-    if (org.organizationId !== a.organizationId) throw Error("A empresa ativa mudou.")
-    const row = await ctx.db.get(a.id)
+    const check = await reviewLine(ctx, a)
+    const { row } = check
     if (
-      !row ||
-      row.organizationId !== a.organizationId ||
       row.state !== "sent" ||
-      !row.productId ||
+      row.mismatch ||
+      !row.returnLimit ||
       !["return", "cancel"].includes(row.kind)
     )
       throw Error("Retorno indisponível.")
-    const p = await ctx.db.get(row.productId)
-    const f = await ctx.db.get(a.proof)
-    if (!p || p.organizationId !== a.organizationId || f?.kind !== "evidence")
-      throw Error("Confira o produto e a prova.")
-    await bindFile(ctx, org, a.proof, "ml-return:" + a.id)
-    const after = p.quantity + row.quantity
-    await ctx.db.patch(p._id, { quantity: after, updatedAt: Date.now(), version: p.version + 1 })
-    await recordSupplyMovement(ctx, {
-      organizationId: a.organizationId,
-      productId: p._id,
-      before: p.quantity,
-      after,
-      reason: "Devolução física · " + row.orderId,
-      actor: org.authUserId,
-      kind: "ml",
-    })
-    await ctx.db.patch(a.id, {
-      state: "returned",
-      actor: org.authUserId,
-      proof: a.proof,
-      reason: undefined,
-    })
-    if (row.taskId) await closeTask(ctx, org, row.taskId)
+    if (a.noRestock && a.quantity === 0) {
+      await settle(ctx, check, a.proof, "returned", "Conferência encerrada sem reposição", 0)
+      return
+    }
+    if (
+      a.noRestock ||
+      !Number.isSafeInteger(a.quantity) ||
+      a.quantity < 1 ||
+      a.quantity > Math.min(row.quantity, row.returnLimit)
+    )
+      throw Error("Confira a quantidade devolvida.")
+    await settle(
+      ctx,
+      check,
+      a.proof,
+      "returned",
+      "Devolução física de " + a.quantity + " un.",
+      a.quantity,
+    )
+  },
+})
+export const reviewOrder = mutation({
+  args: {
+    ...reviewArgs,
+    action: v.union(v.literal("release"), v.literal("dispatch"), v.literal("keep")),
+  },
+  handler: async (ctx, a) => {
+    const check = await reviewLine(ctx, a)
+    const { row } = check
+    if (a.action === "keep") {
+      if (row.state !== "sent" || !row.mismatch || row.returnLimit)
+        throw Error("Baixa indisponível para conferência.")
+      await settle(ctx, check, a.proof, "sent", "Baixa anterior conferida")
+      return
+    }
+    if (row.state !== "reserved" || !row.reason) throw Error("Reserva indisponível.")
+    const sent = a.action === "dispatch"
+    if (sent && (row.kind === "full" || row.kind === "cancel"))
+      throw Error("Confira a logística. Este evento não permite despacho local.")
+    await settle(
+      ctx,
+      check,
+      a.proof,
+      sent ? "sent" : "canceled",
+      sent ? "Despacho conferido" : "Reserva liberada após conferência",
+    )
   },
 })

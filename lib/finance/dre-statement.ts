@@ -2,6 +2,10 @@ import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-s
 import { excludedReasons, type DreCash } from "./dre-reconciliation"
 
 type Costs = { period: string; merchandise: number; taxes: number; other: number }
+const toCents = (x: number) => Math.round(x * 100)
+function sumMoney(values: (number | null | undefined)[]) {
+  return values.every((v) => v != null) ? values.reduce((n, v) => n + toCents(v), 0) / 100 : null
+}
 export function salesStatement(
   summary: WorkspaceSalesSummary | null,
   month: string,
@@ -11,43 +15,99 @@ export function salesStatement(
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
     new Date(),
   )
+  const byDate = new Map(costs?.map((c) => [c.period, c]))
+  const monthly = byDate.get(month)
+  const pending = new Set(summary?.productCosts?.pendingDays ?? [])
   const validDays = financial?.days.filter((d) => d.date <= today) ?? []
-  const recordedDays = validDays.filter(
-    (d) => d.completed !== 0 || costs?.some((c) => c.period === d.date),
-  )
-  const monthly = costs?.find((c) => c.period === month)
-  const manual =
-    monthly ??
-    (costs &&
+  const invalidDaily = new Set<"merchandise" | "taxes">()
+  function floor(date: string, field: keyof Omit<Costs, "period">) {
+    const totals = summary?.productCosts?.dailyTotals[date]
+    return field === "other" ? 0 : toCents(totals?.[`${field}Floor`] ?? 0)
+  }
+  // The chart and the statement must use the same fallback on each date.
+  const chartDays = validDays.map((d) => {
+    const input = byDate.get(d.date)
+    const auto = summary?.productCosts?.dailyTotals[d.date]
+    const active = d.completed !== 0 || !!input
+    function dailyValue(field: "merchandise" | "taxes") {
+      if (auto?.[field] != null) return auto[field]
+      const manual = input?.[field]
+      if (manual != null && toCents(manual) < floor(d.date, field)) {
+        invalidDaily.add(field)
+        return null
+      }
+      return manual
+    }
+    const merchandise = pending.has(d.date) ? null : dailyValue("merchandise")
+    const taxes = dailyValue("taxes")
+    const charges = sumMoney([d.fees, d.freight])
+    const cost = active
+      ? sumMoney([charges, merchandise, auto?.packaging, auto?.flex, taxes, input?.other])
+      : 0
+    const profit = cost != null && d.gross != null ? (toCents(d.gross) - toCents(cost)) / 100 : null
+    return { ...d, active, merchandise, taxes, other: input?.other, charges, cost, profit }
+  })
+  const activeDays = chartDays.filter((d) => d.active)
+  const fullPeriod =
+    !!costs &&
     financial?.complete &&
-    recordedDays.reduce((n, d) => n + (d.completed ?? 0), 0) === financial.completed &&
-    recordedDays.every((d) => costs.some((c) => c.period === d.date))
-      ? {
-          merchandise: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.merchandise ?? 0),
-            0,
-          ),
-          taxes: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.taxes ?? 0),
-            0,
-          ),
-          other: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.other ?? 0),
-            0,
-          ),
-        }
-      : null)
-  const recordedSource = manual
-    ? monthly
-      ? "Total mensal informado"
-      : "Soma diária informada"
-    : "A confirmar"
-  const autoMerchandise = summary?.productCosts?.total
+    activeDays.reduce((n, d) => n + (d.completed ?? 0), 0) === financial.completed
+  const conflicts: string[] = []
+  function consolidate(
+    field: keyof Omit<Costs, "period">,
+    label: string,
+    autoTotal?: number | null,
+    autoSource?: string,
+  ) {
+    if (field === "merchandise" && pending.size > 0)
+      return { value: null, source: "Recebimento a conferir" }
+    if (autoTotal != null) return { value: autoTotal, source: autoSource! }
+    if (field !== "other" && invalidDaily.has(field)) {
+      conflicts.push(label)
+      return { value: null, source: "Total diário abaixo dos custos conhecidos" }
+    }
+    const values = activeDays.map((d) => d[field])
+    const daily = fullPeriod ? sumMoney(values) : null
+    if (monthly) {
+      const knownCents = activeDays.reduce(
+        (n, d) => n + Math.max(toCents(d[field] ?? 0), floor(d.date, field)),
+        0,
+      )
+      const monthlyCents = toCents(monthly[field])
+      if (
+        knownCents > monthlyCents ||
+        (activeDays.length && daily != null && monthlyCents !== toCents(daily))
+      ) {
+        conflicts.push(label)
+        return { value: null, source: "Divergência entre mês e dias" }
+      }
+      return { value: monthly[field], source: "Total mensal informado" }
+    }
+    const mixed =
+      field !== "other" &&
+      activeDays.some(
+        (d) =>
+          summary?.productCosts?.dailyTotals[d.date]?.[field] != null && (d.completed ?? 0) > 0,
+      )
+    return {
+      value: daily,
+      source:
+        daily == null
+          ? "A confirmar"
+          : mixed
+            ? "Cálculo diário e valores informados"
+            : "Soma diária informada",
+    }
+  }
   const breakdown = [
     {
       label: "Mercadorias",
-      value: autoMerchandise ?? manual?.merchandise,
-      source: autoMerchandise != null ? "Custos dos produtos" : recordedSource,
+      ...consolidate(
+        "merchandise",
+        "Mercadorias",
+        summary?.productCosts?.total,
+        "Custos dos produtos",
+      ),
       color: "#b38b47",
     },
     {
@@ -76,14 +136,12 @@ export function salesStatement(
     },
     {
       label: "Impostos",
-      value: summary?.productCosts?.taxes ?? manual?.taxes,
-      source: summary?.productCosts?.taxes != null ? "Alíquota configurada" : recordedSource,
+      ...consolidate("taxes", "Impostos", summary?.productCosts?.taxes, "Alíquota configurada"),
       color: "#8673a9",
     },
     {
       label: "Outras despesas / Ads",
-      value: manual?.other,
-      source: recordedSource,
+      ...consolidate("other", "Outras despesas / Ads"),
       color: "#7b9290",
     },
   ]
@@ -106,7 +164,18 @@ export function salesStatement(
     { label: "Resultado das vendas", value: profit, source: "Receita menos custos" },
     { label: "Margem das vendas (%)", value: margin, source: "Resultado sobre a receita" },
   ]
-  return { rows, validDays, breakdown, known, missingCosts, total, profit, margin }
+  return {
+    rows,
+    validDays,
+    chartDays,
+    conflicts,
+    breakdown,
+    known,
+    missingCosts,
+    total,
+    profit,
+    margin,
+  }
 }
 export type SalesStatement = ReturnType<typeof salesStatement>
 

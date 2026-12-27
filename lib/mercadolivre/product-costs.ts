@@ -1,3 +1,4 @@
+import { normalizeItemId } from "./item-images"
 import type { summarizeSales } from "./workspace-sales-summary"
 import type { CompletedSalesSummary } from "./completed-sales"
 export type CostVersion = {
@@ -8,6 +9,8 @@ export type CostVersion = {
   updatedAt?: number
   effectiveAt?: number
   detached?: boolean
+  pending?: boolean
+  variationId?: string
   packaging?: number | null
   taxRate?: number | null
   flexCost?: number | null
@@ -35,6 +38,43 @@ const sum = (values: (number | null)[]) =>
     ? values.reduce<number>((a, b) => a + Math.round((b ?? 0) * 100), 0) / 100
     : null
 const cents = (n: number) => Math.round(n * 100) / 100
+const knownCents = (values: (number | null)[]) =>
+  values.reduce<number>((n, v) => n + Math.round((v ?? 0) * 100), 0)
+const skuKey = (sku?: string | null) => sku?.trim().toUpperCase() || undefined
+
+// Always compare dates of validity first. The edit time only resolves a same-day override.
+// Callers select by exact organization, listing and variation, never by SKU alone.
+export function selectProductCost(
+  manual: CostVersion | undefined,
+  weighted: CostVersion | undefined,
+  sku?: string | null,
+): CostVersion | undefined {
+  if (
+    !weighted ||
+    weighted.detached ||
+    (skuKey(weighted.sku) && skuKey(sku) && skuKey(weighted.sku) !== skuKey(sku))
+  )
+    return manual
+  const overrides =
+    skuKey(manual?.sku) && skuKey(weighted.sku) && skuKey(manual?.sku) !== skuKey(weighted.sku)
+      ? undefined
+      : manual
+  if (
+    !weighted.pending &&
+    overrides &&
+    (overrides.validFrom > weighted.validFrom ||
+      (overrides.validFrom === weighted.validFrom &&
+        (overrides.updatedAt ?? 0) > (weighted.effectiveAt ?? 0)))
+  )
+    return overrides
+  return {
+    ...weighted,
+    sku: sku ?? weighted.sku,
+    packaging: overrides?.packaging,
+    taxRate: overrides?.taxRate,
+    flexCost: overrides?.flexCost,
+  }
+}
 export function summarizeProductCosts(
   summary: ReturnType<typeof summarizeSales>,
   financial: CompletedSalesSummary,
@@ -64,6 +104,22 @@ export function summarizeProductCosts(
     }
   > = {}
   const orders: Record<string, number | null> = {}
+  const floors = new Map<string, { merchandise: number; taxes: number }>()
+  const pendingDays = new Set<string>()
+  const gaps = new Map<
+    string,
+    {
+      itemId: string
+      variationId: string
+      sku: string
+      title: string
+      firstDate: string
+      lastDate: string
+      orders: Set<string>
+      pending: boolean
+      checkLink: boolean
+    }
+  >()
   const delivered = summary.recent.filter((r) => financial.orders[r.id]?.status === "delivered")
   const byShipment = new Map<string, typeof delivered>()
   for (const row of summary.recent) {
@@ -78,29 +134,57 @@ export function summarizeProductCosts(
       flexCosts: (number | null)[] = []
     for (const line of row.items) {
       const item = line.item
-      const history = byItem.get(item.id ?? "") ?? []
-      const manual = history.find((v) => v.effectiveAt === undefined && v.validFrom <= date)
-      const weighted = history.find(
-        (v) => v.effectiveAt !== undefined && v.effectiveAt <= new Date(row.date).getTime(),
+      const itemId = normalizeItemId(item.id) ?? item.id?.trim()
+      const history = byItem.get(itemId ?? "") ?? []
+      const variation = String(item.variation_id ?? "")
+      const manual = history.find(
+        (v) =>
+          v.effectiveAt === undefined && (v.variationId ?? "") === variation && v.validFrom <= date,
       )
-      const overrides =
-        manual?.sku && weighted?.sku && manual.sku.trim().toUpperCase() !== weighted.sku
-          ? undefined
-          : manual
-      const found =
-        weighted &&
-        !weighted.detached &&
-        (weighted.effectiveAt ?? 0) >= (manual?.updatedAt ?? 0) &&
-        (!weighted.sku || !item.seller_sku || weighted.sku === item.seller_sku.trim().toUpperCase())
-          ? { ...overrides, unitCost: weighted.unitCost, sku: item.seller_sku ?? weighted.sku }
-          : manual
+      const weighted = history.find(
+        (v) =>
+          v.effectiveAt !== undefined &&
+          (v.variationId ?? "") === variation &&
+          v.effectiveAt <= Date.parse(row.date),
+      )
+      const found = selectProductCost(manual, weighted, item.seller_sku)
       const price =
-        item.variation_id != null ||
-        (found?.sku && item.seller_sku && found.sku !== item.seller_sku)
+        found?.sku && item.seller_sku && skuKey(found.sku) !== skuKey(item.seller_sku)
           ? undefined
           : found
+      if (
+        financial.orders[row.id]?.status === "delivered" &&
+        row.currency === "BRL" &&
+        versions &&
+        itemId &&
+        (!price || price.pending)
+      ) {
+        const sku = item.seller_sku?.trim() || ""
+        const key = JSON.stringify([itemId, variation, skuKey(sku)])
+        const missing = gaps.get(key) ?? {
+          itemId,
+          variationId: variation,
+          sku,
+          title: item.title?.trim() || itemId,
+          firstDate: date,
+          lastDate: date,
+          orders: new Set<string>(),
+          pending: false,
+          checkLink: false,
+        }
+        missing.orders.add(row.id)
+        if (date < missing.firstDate) missing.firstDate = date
+        if (date > missing.lastDate) missing.lastDate = date
+        if (price?.pending) {
+          pendingDays.add(date)
+          missing.pending = true
+        }
+        if (!price && (variation || found || weighted?.detached || weighted?.sku))
+          missing.checkLink = true
+        gaps.set(key, missing)
+      }
       const qty = line.quantity
-      merchandise.push(price && qty != null ? cents(price.unitCost) * qty : null)
+      merchandise.push(price && !price.pending && qty != null ? cents(price.unitCost * qty) : null)
       const pack = price?.packaging ?? defaultPackaging(rule, logistics)
       packaging.push(pack != null && qty != null ? cents(pack) * qty : null)
       const tax = price?.taxRate ?? rule?.taxRate
@@ -128,6 +212,12 @@ export function summarizeProductCosts(
     details[row.id] = detail
     if (financial.orders[row.id]?.status === "delivered") {
       orders[row.id] = detail.merchandise
+      // An incomplete order still establishes a lower bound from its known BRL lines.
+      if (row.currency === "BRL")
+        floors.set(row.id, {
+          merchandise: knownCents(merchandise),
+          taxes: knownCents(taxes),
+        })
       if (row.shipmentId)
         byShipment.set(row.shipmentId, [...(byShipment.get(row.shipmentId) ?? []), row])
     }
@@ -140,6 +230,8 @@ export function summarizeProductCosts(
   const totals = (rows: typeof delivered, daily = false) => {
     const ids = [...new Set(rows.flatMap((r) => (r.shipmentId ? [r.shipmentId] : [])))]
     return {
+      merchandiseFloor: rows.reduce((n, r) => n + (floors.get(r.id)?.merchandise ?? 0), 0) / 100,
+      taxesFloor: rows.reduce((n, r) => n + (floors.get(r.id)?.taxes ?? 0), 0) / 100,
       merchandise:
         financial.complete && versions !== null
           ? sum(rows.map((r) => details[r.id].merchandise))
@@ -176,6 +268,17 @@ export function summarizeProductCosts(
     taxes: monthly.taxes,
     flex: monthly.flex,
     dailyTotals,
+    pendingDays: [...pendingDays],
+    missingByListing: [...gaps.values()]
+      .map(({ orders, ...item }) => ({ ...item, orderCount: orders.size }))
+      .sort(
+        (a, b) =>
+          b.orderCount - a.orderCount ||
+          a.firstDate.localeCompare(b.firstDate) ||
+          a.itemId.localeCompare(b.itemId) ||
+          a.variationId.localeCompare(b.variationId) ||
+          a.sku.localeCompare(b.sku),
+      ),
     days: Object.fromEntries(Object.entries(dailyTotals).map(([d, v]) => [d, v.merchandise])),
     covered: Object.values(orders).filter((v) => v !== null).length,
     delivered: delivered.length,

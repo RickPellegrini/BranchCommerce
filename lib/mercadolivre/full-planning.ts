@@ -78,3 +78,74 @@ export function transfer(
     return { available, held, back, missing, moved: available + held + back + missing }
   })
 }
+
+type FullSnapshot = {
+  inventoryId?: string
+  verifiedAt?: number
+  checkedAt?: number
+  issue?: string
+  available?: number
+  unavailable?: number
+}
+
+// A premium and a classic listing may refer to the same physical inventory.
+// Never make one of two conflicting readings authoritative by iteration order.
+export function reviewFullBalance(
+  links: FullSnapshot[],
+  product: { full: number; fullBlocked: number; transit: number; updatedAt: number },
+  now: number,
+) {
+  const unavailable = (reason: string) => ({ reason, totals: null, canReconcile: false })
+  if (links.length > 100)
+    return unavailable("Há mais de 100 vínculos. Confira os anúncios antes de repor.")
+  const seen = new Map<string, { free: number; blocked: number }>()
+  let recent = !product.transit
+  for (const link of links) {
+    if (link.issue || !link.verifiedAt)
+      return unavailable("Confira os vínculos pendentes antes de repor.")
+    if (!link.checkedAt || now - link.checkedAt >= 86400000)
+      return unavailable("Sincronize os anúncios para atualizar os saldos.")
+    if (link.checkedAt <= product.updatedAt || now - link.checkedAt >= 3600000) recent = false
+    if (!link.inventoryId) continue
+    const free = link.available,
+      blocked = link.unavailable
+    if (
+      free === undefined ||
+      blocked === undefined ||
+      !Number.isSafeInteger(free) ||
+      !Number.isSafeInteger(blocked) ||
+      free < 0 ||
+      blocked < 0
+    )
+      return unavailable("O Mercado Livre ainda não informou os dois saldos do Full.")
+    const prev = seen.get(link.inventoryId)
+    if (prev && (prev.free !== free || prev.blocked !== blocked))
+      return unavailable(
+        "Os anúncios do mesmo inventário mostram saldos diferentes. Sincronize novamente.",
+      )
+    seen.set(link.inventoryId, { free, blocked })
+  }
+  if (!seen.size)
+    return unavailable(
+      product.full || product.fullBlocked
+        ? "Há saldo Full sem inventário confirmado. Revise os vínculos."
+        : "",
+    )
+  const totals = { available: 0, unavailable: 0, inventories: seen.size }
+  for (const { free, blocked } of seen.values()) {
+    totals.available += free
+    totals.unavailable += blocked
+  }
+  const differs = totals.available !== product.full || totals.unavailable !== product.fullBlocked
+  return {
+    totals,
+    reason: !differs
+      ? ""
+      : product.transit
+        ? "Finalize as remessas em trânsito antes de conciliar o Full."
+        : recent
+          ? "Os saldos do Full divergem. Confira disponíveis e bloqueados."
+          : "Sincronize o estoque novamente antes de conciliar o Full.",
+    canReconcile: recent && differs,
+  }
+}

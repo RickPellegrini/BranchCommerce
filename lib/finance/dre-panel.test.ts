@@ -128,3 +128,59 @@ it.each(["o", "outra"])(
     }
   },
 )
+
+it("apresenta custos faltantes em uma lista inicialmente recolhida e não realiza gravações", () => {
+  const data = summary(month)
+  const sales = summarizeSales(
+    month,
+    [
+      {
+        id: 1,
+        status: "paid",
+        shipping: { id: 1 },
+        date_created: month + "-02T12:00:00Z",
+        currency_id: "BRL",
+        total_amount: 20,
+        order_items: [
+          {
+            item: { id: "MLB4321", title: "Furadeira", seller_sku: "TEST-A", variation_id: 333 },
+            quantity: 1,
+            unit_price: 20,
+            sale_fee: 1,
+          },
+        ],
+      },
+    ],
+    true,
+  )
+  const financial = summarizeCompleted(sales, new Map([["1", { status: "delivered", cost: 1 }]]))
+  const current = {
+    ...data,
+    ...sales,
+    financial,
+    productCosts: summarizeProductCosts(sales, financial, []),
+  }
+  render(
+    createElement(DrePanel, {
+      organizationId,
+      month,
+      summary: current,
+      statement: salesStatement(current, month, []),
+    }),
+  )
+  const toggle = screen.getByText("Custos de compra a conferir (1)")
+  const details = toggle.closest("details")
+  expect(details?.open).toBe(false)
+  fireEvent.click(toggle)
+  expect(details?.open).toBe(true)
+  for (const value of [
+    "Furadeira",
+    "MLB4321",
+    "TEST-A",
+    "Variação 333",
+    "02/03/2024",
+    "Vínculo e SKU",
+  ])
+    screen.getByText(value)
+  expect(session.save).not.toHaveBeenCalled()
+})

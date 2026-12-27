@@ -4,6 +4,7 @@ import { paginationOptsValidator } from "convex/server"
 import { mutation, query } from "./_generated/server"
 import { validatePayable } from "./payables"
 import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
+import { selectProductCost } from "../lib/mercadolivre/product-costs"
 import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
 
@@ -1415,22 +1416,27 @@ export const getListingCosts = query({
           .first()
         const latest = await ctx.db
           .query("supplyCostVersions")
-          .withIndex("by_organizationId_and_itemId", (q) =>
-            q.eq("organizationId", org.organizationId).eq("itemId", listing.itemId),
+          .withIndex("by_organizationId_and_itemId_and_variationId_and_effectiveAt", (q) =>
+            q
+              .eq("organizationId", org.organizationId)
+              .eq("itemId", listing.itemId)
+              .eq("variationId", undefined)
+              .lte("effectiveAt", Date.now()),
           )
           .order("desc")
           .first()
-        const weighted =
-          latest &&
-          !latest.detached &&
-          (!current || current.updatedAt <= latest.effectiveAt) &&
-          (!listing.sku || listing.sku.trim().toUpperCase() === latest.sku)
-            ? latest
-            : null
-        const overrides =
-          current?.sku && weighted && current.sku.trim().toUpperCase() !== weighted.sku
-            ? null
-            : current
+        const selected = selectProductCost(
+          current ?? undefined,
+          latest
+            ? {
+                ...latest,
+                validFrom: new Intl.DateTimeFormat("sv-SE", {
+                  timeZone: "America/Sao_Paulo",
+                }).format(new Date(latest.effectiveAt)),
+              }
+            : undefined,
+          listing.sku,
+        )
         const candidates =
           legacy.length > 2000
             ? []
@@ -1452,28 +1458,19 @@ export const getListingCosts = query({
             : null
         return {
           itemId: listing.itemId,
-          current: weighted
-            ? {
-                sku: listing.sku ?? weighted.sku,
-                unitCost: weighted.unitCost,
-                validFrom: new Intl.DateTimeFormat("sv-SE", {
-                  timeZone: "America/Sao_Paulo",
-                }).format(new Date(weighted.effectiveAt)),
-                packaging: overrides?.packaging ?? null,
-                taxRate: overrides?.taxRate ?? null,
-                flexCost: overrides?.flexCost ?? null,
-              }
-            : current
+          pending: selected?.pending ?? false,
+          current:
+            selected && !selected.pending
               ? {
-                  sku: current.sku ?? null,
-                  unitCost: current.unitCost,
-                  validFrom: current.validFrom,
-                  packaging: current.packaging ?? null,
-                  taxRate: current.taxRate ?? null,
-                  flexCost: current.flexCost ?? null,
+                  sku: selected.sku ?? null,
+                  unitCost: Math.round(selected.unitCost * 100) / 100,
+                  validFrom: selected.validFrom,
+                  packaging: selected.packaging ?? null,
+                  taxRate: selected.taxRate ?? null,
+                  flexCost: selected.flexCost ?? null,
                 }
               : null,
-          legacy: values.length === 1 ? values[0] : null,
+          legacy: !selected?.pending && values.length === 1 ? values[0] : null,
           conflict: values.length > 1,
           reference: reference?.unitCost ?? null,
         }
@@ -1603,17 +1600,21 @@ export const getProductCostHistory = query({
           updatedAt,
         }),
       ),
-      ...automatic.map(({ itemId, sku, effectiveAt, unitCost, detached }) => ({
-        itemId,
-        sku,
-        validFrom: localDate.format(new Date(effectiveAt)),
-        unitCost,
-        packaging: null,
-        taxRate: null,
-        flexCost: null,
-        effectiveAt,
-        detached,
-      })),
+      ...automatic.map(
+        ({ itemId, sku, effectiveAt, unitCost, detached, pending, variationId }) => ({
+          itemId,
+          sku,
+          validFrom: localDate.format(new Date(effectiveAt)),
+          unitCost,
+          packaging: null,
+          taxRate: null,
+          flexCost: null,
+          effectiveAt,
+          detached,
+          pending,
+          variationId,
+        }),
+      ),
     ]
   },
 })

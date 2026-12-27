@@ -560,6 +560,7 @@ export default defineSchema({
     mlUserId: v.string(),
     accessToken: v.string(),
     refreshToken: v.string(),
+    refreshLease: v.optional(v.object({ id: v.string(), until: v.number() })),
     tokenType: v.optional(v.string()),
     scope: v.optional(v.string()),
     expiresIn: v.number(),

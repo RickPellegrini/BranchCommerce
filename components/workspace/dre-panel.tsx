@@ -276,6 +276,18 @@ export function DrePanel({
         <div className="bc-alert" role="status">
           <strong>O que falta para calcular o resultado</strong>
           {!summary.financial.complete && <p>A consulta das vendas ou entregas está incompleta.</p>}
+          {statement.conflicts.length > 0 && (
+            <p>
+              Confira os totais de {statement.conflicts.join(", ")}. Os valores diários e mensais
+              precisam ser compatíveis entre si e cobrir os custos já conhecidos.
+            </p>
+          )}
+          {!!coverage?.pendingDays?.length && (
+            <p>
+              Há vendas com preço de compra pendente. Valide o recebimento para atualizar a média
+              desde a entrada no estoque.
+            </p>
+          )}
           {pending.length > 0 && <p>{pending.join(" · ")}</p>}
           {coverage && coverage.covered < coverage.delivered && (
             <p>
@@ -291,6 +303,65 @@ export function DrePanel({
             ficam sem valor até a confirmação.
           </p>
         </div>
+      )}
+      {!!coverage?.missingByListing?.length && (
+        <details className="bc-panel min-w-0">
+          <summary className="cursor-pointer font-semibold">
+            Custos de compra a conferir ({coverage.missingByListing.length})
+          </summary>
+          <p className="bc-subtle my-3">
+            A lista prioriza os anúncios com mais pedidos entregues sem custo no período. Confira a
+            vigência a partir da primeira venda indicada. Uma compra com vários produtos pode
+            aparecer em mais de uma linha.
+          </p>
+          <div className="bc-table-wrap max-h-96">
+            <table className="bc-table">
+              <thead>
+                <tr>
+                  <th>Produto e anúncio</th>
+                  <th>SKU e variação</th>
+                  <th>Pedidos</th>
+                  <th>Primeira venda sem custo</th>
+                  <th>Conferir</th>
+                </tr>
+              </thead>
+              <tbody>
+                {coverage.missingByListing.map((item) => (
+                  <tr key={JSON.stringify([item.itemId, item.variationId, item.sku])}>
+                    <td>
+                      <strong className="block break-words">{item.title}</strong>
+                      {item.title !== item.itemId && (
+                        <small className="bc-subtle">{item.itemId}</small>
+                      )}
+                    </td>
+                    <td className="break-words">
+                      {item.sku || "Sem SKU"}
+                      {item.variationId && (
+                        <small className="block bc-subtle">Variação {item.variationId}</small>
+                      )}
+                    </td>
+                    <td className="tabular-nums">
+                      <strong>{item.orderCount}</strong>
+                    </td>
+                    <td className="tabular-nums whitespace-nowrap">
+                      {item.firstDate.split("-").reverse().join("/")}
+                    </td>
+                    <td>
+                      {item.pending
+                        ? "Preço do recebimento"
+                        : item.checkLink
+                          ? "Vínculo e SKU"
+                          : "Custo e vigência"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Link href="/mercado-livre?tab=listings" className="mt-3 inline-block text-sm underline">
+            Abrir Anúncios
+          </Link>
+        </details>
       )}
       <section className="bc-panel bc-stack min-w-0">
         <div>

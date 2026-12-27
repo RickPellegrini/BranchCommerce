@@ -109,9 +109,9 @@ export function SaleCostPanel({
               ))}
             </div>
             <p className="bc-subtle">
-              O custo cadastrado em Anúncios prevalece quando todos os produtos estão conciliados. O
-              total mensal manual prevalece sobre os registros diários. Para obter lucro por dia,
-              registre cada dia separadamente.
+              Em cada dia, os valores automáticos completos têm prioridade. Quando faltarem dados,
+              informe o total daquele dia. Se também preencher o mês, confira se o total corresponde
+              à soma dos dias. Valide as compras pendentes para atualizar o custo médio.
             </p>
             <Button disabled={busy}>Salvar custos reais</Button>
           </form>

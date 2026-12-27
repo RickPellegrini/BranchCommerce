@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { api } from "./_generated/api"
+import { api, internal } from "./_generated/api"
 import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
@@ -127,10 +127,20 @@ describe("mercadolivre", () => {
     it("updates tokens for existing connection", async () => {
       const t = await setup()
       const accountId = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
-      await t.mutation(api.mercadolivre.updateTokens, {
+      const current = await t.query(api.mercadolivre.getAnyConnection, { serverKey: key })
+      const guard = {
         accountId,
+        organizationId: current!.organizationId,
         serverKey: key,
-        appUserId: "app-user-1",
+        mlUserId: current!.mlUserId,
+        updatedAt: current!.updatedAt,
+        refreshId: "refresh",
+      }
+      expect(await t.mutation(api.mercadolivre.beginTokenRefresh, guard)).toEqual({
+        status: "acquired",
+      })
+      await t.mutation(api.mercadolivre.updateTokens, {
+        ...guard,
         accessToken: "refreshed-access",
         refreshToken: "refreshed-refresh",
         expiresIn: 21600,
@@ -146,10 +156,18 @@ describe("mercadolivre", () => {
 
     it("throws when no connection exists", async () => {
       const t = await setup()
+      const accountId = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
+      const organizationId = (await t.query(api.mercadolivre.getAnyConnection, { serverKey: key }))!
+        .organizationId
+      await t.mutation(api.mercadolivre.disconnectConnection, { organizationId })
       await expect(
         t.mutation(api.mercadolivre.updateTokens, {
           serverKey: key,
-          appUserId: "non-existent",
+          accountId,
+          organizationId,
+          mlUserId: connectionArgs.mlUserId,
+          updatedAt: 0,
+          refreshId: "refresh",
           accessToken: "tok",
           refreshToken: "ref",
           expiresIn: 100,
@@ -184,4 +202,90 @@ describe("mercadolivre", () => {
       expect(result.removed).toBe(false)
     })
   })
+})
+
+it("serializa a renovação da Vercel e do worker e preserva a conta reconectada", async () => {
+  const t = await setup()
+  const accountId = await t.mutation(api.mercadolivre.upsertConnection, {
+    ...connectionArgs,
+    mlUserId: "42",
+  })
+  const latest = () => t.query(api.mercadolivre.getAnyConnection, { serverKey: key })
+  const connection = (await latest())!
+  const { organizationId, mlUserId, updatedAt } = connection
+  const lease = Date.now() + 300000
+  const id = await t.run((ctx) =>
+    ctx.db.insert("fullConfig", {
+      organizationId,
+      sellerId: mlUserId,
+      actor: "test",
+      enabled: true,
+      busyUntil: lease,
+      updatedAt,
+    }),
+  )
+  const guard = { accountId, updatedAt, mlUserId }
+  const app = { ...guard, organizationId, serverKey: key, refreshId: "app" }
+  const worker = { ...guard, id, lease, refreshId: "worker" }
+  const tokens = { accessToken: "new-access", refreshToken: "new-refresh", expiresIn: 600 }
+  await expect(
+    t.mutation(api.mercadolivre.beginTokenRefresh, { ...app, serverKey: "bad" }),
+  ).rejects.toThrow()
+  expect(await t.mutation(api.mercadolivre.beginTokenRefresh, app)).toEqual({ status: "acquired" })
+  expect(await t.mutation(internal.fullChanges.beginRefresh, worker)).toEqual({ status: "busy" })
+  expect(
+    await t.mutation(api.mercadolivre.updateTokens, { ...app, ...tokens, mlUserId: "43" }),
+  ).toBe(false)
+  expect(
+    await t.mutation(api.mercadolivre.releaseTokenRefresh, { ...app, refreshId: "stale" }),
+  ).toBe(false)
+  expect(await t.mutation(api.mercadolivre.releaseTokenRefresh, app)).toBe(true)
+  expect(await t.mutation(internal.fullChanges.beginRefresh, worker)).toEqual({
+    status: "acquired",
+  })
+  expect(await t.mutation(api.mercadolivre.updateTokens, { ...app, ...tokens })).toBe(false)
+  const claim = { ...guard, organizationId, refreshId: worker.refreshId, credentials: tokens }
+  // Stock can be paused during OAuth, without losing the rotated credentials.
+  await t.run((ctx) => ctx.db.patch(id, { enabled: false, busyUntil: undefined }))
+  expect(await t.mutation(internal.fullChanges.refresh, claim)).toBe(true)
+  expect(await t.mutation(api.mercadolivre.beginTokenRefresh, app)).toMatchObject({
+    status: "updated",
+    account: tokens,
+  })
+  const next = { ...app, updatedAt: (await latest())!.updatedAt }
+  expect(next.updatedAt).toBeGreaterThan(updatedAt)
+  expect(await t.mutation(api.mercadolivre.beginTokenRefresh, next)).toEqual({ status: "acquired" })
+  await t.mutation(api.mercadolivre.upsertConnection, {
+    ...connectionArgs,
+    mlUserId: "42",
+    accessToken: "renewed",
+  })
+  expect(await t.mutation(api.mercadolivre.updateTokens, { ...next, ...tokens })).toBe(false)
+  expect((await latest())?.accessToken).toBe("renewed")
+})
+it("retoma uma tentativa vencida e rejeita o antigo dono e clientes sem trava", async () => {
+  const t = await setup()
+  const accountId = await t.mutation(api.mercadolivre.upsertConnection, connectionArgs)
+  const { organizationId, mlUserId, updatedAt } = (await t.query(
+    api.mercadolivre.getAnyConnection,
+    { serverKey: key },
+  ))!
+  const guard = { accountId, organizationId, mlUserId, updatedAt, serverKey: key, refreshId: "old" }
+  const tokens = { accessToken: "test", refreshToken: "test", expiresIn: 600 }
+  await t.run((ctx) =>
+    ctx.db.patch(accountId, { refreshLease: { id: "old", until: Date.now() - 1 } }),
+  )
+  expect(await t.mutation(api.mercadolivre.updateTokens, { ...guard, ...tokens })).toBe(false)
+  expect(
+    await t.mutation(api.mercadolivre.beginTokenRefresh, { ...guard, refreshId: "new" }),
+  ).toEqual({ status: "acquired" })
+  expect(await t.mutation(api.mercadolivre.updateTokens, { ...guard, ...tokens })).toBe(false)
+  await expect(
+    t.mutation(api.mercadolivre.updateTokens, {
+      accountId,
+      organizationId,
+      serverKey: key,
+      ...tokens,
+    }),
+  ).rejects.toThrow(/Atualize a página/)
 })

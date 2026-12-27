@@ -89,6 +89,7 @@ export function canGroupCosts(
   byItem: ReadonlyMap<
     string,
     {
+      pending?: boolean
       current: ListingCost | null
       legacy: number | null
       reference: number | null
@@ -102,7 +103,7 @@ export function canGroupCosts(
   return rows.every((row) => {
     if (row.sku !== sku || row.hasVariations) return false
     const item = byItem.get(row.id)
-    if (!base || !item || item.conflict) return false
+    if (!base || !item || item.conflict || item.pending) return false
     const next = currentForListing(row, item.current)
     if (item.current && !next) return false
     if (!next || !base.current)

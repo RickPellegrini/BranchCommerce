@@ -162,7 +162,11 @@ function TaskDetails({
   const [busy, setBusy] = useState(false)
   const [warning, warn] = useState("")
   const [choice, choose] = useState("")
-  const options = pending(item) ? ["approve", "return", "reject"] : ["resolve", "request", "assign"]
+  const options = pending(item)
+    ? ["approve", "return", "reject"]
+    : item.stockSync
+      ? ["request", "assign"]
+      : ["resolve", "request", "assign"]
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
@@ -219,16 +223,20 @@ function TaskDetails({
           <Link
             className="ops-link"
             href={
-              item.kind === "reimbursement"
-                ? "/reembolsos"
-                : item.kind === "followup" &&
-                    item.area === "finance" &&
-                    item.title.startsWith("Conferir compra")
-                  ? "/compras"
-                  : links[item.area]
+              item.stockSync
+                ? item.stockSync === "count"
+                  ? "/reposicao#conferencias-full"
+                  : "/reposicao"
+                : item.kind === "reimbursement"
+                  ? "/reembolsos"
+                  : item.kind === "followup" &&
+                      item.area === "finance" &&
+                      item.title.startsWith("Conferir compra")
+                    ? "/compras"
+                    : links[item.area]
             }
           >
-            Abrir origem <ArrowRight size={14} />
+            {item.stockSync ? "Conferir na sincronização" : "Abrir origem"} <ArrowRight size={14} />
           </Link>
         </div>
         <details>

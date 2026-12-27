@@ -4,9 +4,18 @@ import { forwardShipment, identifier, lines, movement, object, units } from "./f
 
 export const apiRoot = "https://api.mercadolibre.com"
 export type Load = ReturnType<typeof loader>
-export class SyncIssue extends Error {}
+export class SyncIssue extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message)
+  }
+}
 
 export function checkResponse(res: Response) {
+  if (res.status === 206)
+    throw new SyncIssue("HTTP 206 · O Mercado Livre retornou dados parciais.", 206)
   if (res.ok) return
   const reason =
     res.status === 401
@@ -18,7 +27,7 @@ export function checkResponse(res: Response) {
           : res.status >= 500
             ? "O Mercado Livre está indisponível. Aguarde a próxima sincronização."
             : "O Mercado Livre recusou a consulta."
-  throw new SyncIssue("HTTP " + res.status + " · " + reason)
+  throw new SyncIssue("HTTP " + res.status + " · " + reason, res.status)
 }
 
 export function loader(token: string, deadline?: AbortSignal) {
@@ -107,7 +116,7 @@ export async function readOrder(sellerId: string, load: Load, id: string) {
     if (shipment) pack = await load("/shipments/" + shipment)
     kind = movement(sellerId, { ...order, shipping: { ...shipping, id: shipment } }, pack)
   } catch (cause) {
-    if (cause instanceof SyncIssue) throw new SyncIssue("Envio · " + cause.message)
+    if (cause instanceof SyncIssue) throw new SyncIssue("Envio · " + cause.message, cause.status)
     throw new SyncIssue("Não foi possível confirmar o envio e o remetente do pedido.")
   }
   const changed = Math.max(
