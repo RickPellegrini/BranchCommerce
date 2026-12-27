@@ -1,6 +1,12 @@
 import { paginationOptsValidator } from "convex/server"
-import { v, type Infer } from "convex/values"
-import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server"
+import { Base64, v, type Infer } from "convex/values"
+import {
+  internalMutation,
+  mutation,
+  query,
+  type QueryCtx,
+  type MutationCtx,
+} from "./_generated/server"
 import type { Doc, Id } from "./_generated/dataModel"
 import { requireActiveOrg, hasOrgPermission, type ActiveOrg } from "./tenant"
 import { bindFile, openTask, closeTask } from "./ops"
@@ -345,6 +351,101 @@ export const product = mutation({
     })
   },
 })
+// Internal correction for accidentally attached opening screenshots only.
+// Check the entire manifest before deleting any blobs. Keep the count and its audit trail.
+export const removeOpeningScreenshots = internalMutation({
+  args: {
+    ...orgArg,
+    commit: v.boolean(),
+    files: v.array(
+      v.object({
+        id: v.id("opsFiles"),
+        name: v.string(),
+        size: v.number(),
+        sha256: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, { organizationId, files, commit }) => {
+    check(
+      files.length > 0 &&
+        files.length <= 5 &&
+        new Set(files.map((x) => x.id)).size === files.length,
+      "Invalid batch",
+    )
+    const verified = []
+    for (const entry of files) {
+      const f = await ctx.db.get(entry.id)
+      check(
+        f &&
+          f.organizationId === organizationId &&
+          f.kind === "evidence" &&
+          f.ref &&
+          f.boundAt &&
+          !f.photoProductId &&
+          !f.reader &&
+          f.name === entry.name &&
+          /\.webp$/i.test(f.name) &&
+          f.size === entry.size &&
+          (!f.contentType || f.contentType === "image/webp"),
+        "Attachment mismatch",
+      )
+      const productId = ctx.db.normalizeId("supplyInventory", f.ref)
+      const p = productId && (await ctx.db.get(productId))
+      check(p && p.organizationId === organizationId && p.photoId !== f._id, "Product mismatch")
+      const rows = await ctx.db
+        .query("supplyMovements")
+        .withIndex("by_productId", (q) => q.eq("productId", p._id))
+        .take(101)
+      const matches = rows.filter((m) => m.fileId === f._id)
+      const m = matches[0]
+      check(
+        rows.length <= 100 &&
+          matches.length === 1 &&
+          m.kind === "opening" &&
+          m.organizationId === organizationId &&
+          m.actor === f.author &&
+          m.before === 0 &&
+          m.version === 1,
+        "Opening mismatch",
+      )
+      const meta = await ctx.db.system.get("_storage", f.storageId)
+      check(
+        meta &&
+          meta.size === f.size &&
+          (!meta.contentType || meta.contentType === "image/webp") &&
+          /^[a-f0-9]{64}$/.test(entry.sha256),
+        "Metadata mismatch",
+      )
+      const encoded = Base64.fromByteArray(
+        Uint8Array.from((entry.sha256.match(/../g) ?? []).map((n) => parseInt(n, 16))),
+      )
+      check(meta.sha256 === entry.sha256 || meta.sha256 === encoded, "Digest mismatch")
+      check(await isOnlyFileReference(ctx, f.storageId, f._id), "Shared storage")
+      verified.push({ movementId: m._id, fileId: f._id, storageId: f.storageId })
+    }
+    if (commit) {
+      for (const row of verified) {
+        await ctx.db.patch(row.movementId, { fileId: undefined })
+        await ctx.storage.delete(row.storageId)
+        await ctx.db.delete(row.fileId)
+      }
+      for (const row of verified) {
+        const m = await ctx.db.get(row.movementId)
+        check(
+          m &&
+            m.kind === "opening" &&
+            !m.fileId &&
+            !(await ctx.db.get(row.fileId)) &&
+            !(await ctx.db.system.get("_storage", row.storageId)),
+          "Deletion check failed",
+        )
+      }
+    }
+    return verified.length
+  },
+})
+
 export const configureProduct = mutation({
   args: {
     ...orgArg,
