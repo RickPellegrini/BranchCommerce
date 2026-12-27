@@ -20,6 +20,7 @@ function open(
     changedSeller?: boolean
     other?: number
     count?: number
+    availability?: (index: number, quantity: number) => "missing" | "stock" | "delivery" | undefined
     confirmed?: string
     hidden?: boolean
   } = {},
@@ -43,14 +44,17 @@ function open(
     const result = new Map()
     for (const [i, row] of rows.entries()) {
       if (!options.unchanged && (limits[i] < quantity || result.size >= 10)) continue
-      const denied = i === 1 && quantity > (options.delivery ?? 100)
+      const refusal = options.availability?.(i, quantity)
+      if (refusal === "missing") continue
+      const denied = refusal === "delivery" || (i === 1 && quantity > (options.delivery ?? 100))
       const count = i === 1 && quantity === 2 ? options.report : null
       result.set(row.itemId, {
         ...row,
         sellerId: count && options.changedSeller ? "999" : row.sellerId,
         publicUnits: count ? { low: count, high: count } : { low: quantity, high: null },
         deliveryBlocked: denied,
-        canBuy: !denied,
+        refusal,
+        canBuy: !denied && !refusal,
       })
     }
     return result
@@ -213,6 +217,48 @@ it("fecha cada loja assim que a quantidade seguinte é confirmada, sem esperar a
   expect(view.read(3)).toMatchObject({ value: "≥ 1", style: "stockMuted" })
 })
 
+it("mantém a Arno em 51 e retoma as outras ofertas até 100 após uma lista parcial em 52", async () => {
+  const view = open({
+    count: 100,
+    partial: 52,
+    availability: (index, q) => {
+      if (index === 1 && q >= 52) return "stock"
+      if (index === 2 && q === 52) return "missing"
+      if (index === 2 && q >= 78) return "stock"
+      if (index === 3 && q === 52) return "delivery"
+      if (index === 3 && q === 100) return "stock"
+    },
+  })
+  await vi.advanceTimersByTimeAsync(51 * 1250 + 200)
+  expect(view.calls.at(-1)).toBe(52)
+  expect(view.read()).toMatchObject({ style: "stockChecked", units: 51 })
+  expect(view.read(2).units).toBeUndefined()
+  expect(view.read(3).units).toBeUndefined()
+  await view.finish()
+  expect(view.calls.at(-1)).toBe(100)
+  expect(view.read()).toMatchObject({ style: "stockChecked", units: 51 })
+  expect(view.read(2)).toMatchObject({ style: "stockChecked", units: 77 })
+  expect(view.read(3)).toMatchObject({ style: "stockChecked", units: 99 })
+  expect(view.read(4)).toMatchObject({ style: "stockChecked", units: 10 })
+})
+
+it("chega a 100 sem replicar as 51 unidades da Arno nas ofertas com entrega bloqueada", async () => {
+  const view = open({
+    count: 100,
+    availability: (index, q) => {
+      if (index === 1 && q >= 52) return "stock"
+      if ((index === 2 || index === 3) && q > 1) return "delivery"
+    },
+  })
+  await view.finish()
+  expect(view.calls.at(-1)).toBe(100)
+  expect(view.read()).toMatchObject({ style: "stockChecked", units: 51 })
+  for (const index of [2, 3]) {
+    expect(view.read(index).units).toBeUndefined()
+    expect(view.read(index).style).not.toBe("stockChecked")
+  }
+})
+
 it("Arno com 12 ofertas inalteradas no teste 97 não replica 96 nem 100 nas linhas", async () => {
   const v = open({ unchanged: true })
   await vi.advanceTimersByTimeAsync(95 * 1250 + 200)
@@ -318,6 +364,11 @@ it.each([
       await vi.advanceTimersByTimeAsync(1250 * max + 100)
       expect(requests).toEqual(Array.from({ length: max + 1 }, (_, i) => i + 1))
       expect(values()).toEqual(stock.map(String))
+      expect($("colStock").getAttribute("aria-busy")).toBe("true")
+      await vi.advanceTimersByTimeAsync((99 - max) * 1250)
+      expect(requests).toEqual(Array.from({ length: 100 }, (_, i) => i + 1))
+      expect(values()).toEqual(stock.map(String))
+      expect($("offerTime").textContent).toContain("1 a 100")
       expect($("colStock").getAttribute("aria-busy")).toBe("false")
       $("closeOffers").click()
     }

@@ -127,12 +127,12 @@ it("mantém as dez leituras em uma lista parcial sem somar a latência às pausa
     [2, true],
     [2, true],
   ])
-  expect(report.requests.at(-1)).toBe(33)
-  expect(report.elapsed).toBe(32 * 1250 + 600)
+  expect(report.requests.at(-1)).toBe(100)
+  expect(report.elapsed).toBe(99 * 1250 + 600)
 })
 it("confere a unidade seguinte ao mínimo sem registrar limite quando a entrega falha", async () => {
   const report = await simulate([100, 100], { delivery: [32, 32] })
-  expect(report.requests.at(-1)).toBe(33)
+  expect(report.requests.at(-1)).toBe(100)
   expect(report.observed).toEqual([
     [32, false],
     [32, false],
@@ -141,13 +141,14 @@ it("confere a unidade seguinte ao mínimo sem registrar limite quando a entrega 
 })
 it("não pula até o mínimo publicado nem sobrepõe consultas lentas", async () => {
   const report = await simulate([18], { minimum: 10, delay: 1800 })
-  expect(report.requests.at(-1)).toBe(19)
-  expect(report.elapsed).toBe(1250 + 18 * 1800)
+  expect(report.requests.at(-1)).toBe(100)
+  expect(report.elapsed).toBe(1250 + 99 * 1800)
   expect(report.observed).toEqual([[18, true]])
 })
-it("fecha os limites de 1, 2 e 3 na página seguinte e para ao confirmar a lista vazia", async () => {
+it("mantém os limites de 1, 2 e 3 mesmo com a lista vazia até 100", async () => {
   const report = await simulate([1, 2, 3])
-  expect(report.requests).toEqual([2, 3, 4])
+  expect(report.requests).toHaveLength(99)
+  expect(report.requests.at(-1)).toBe(100)
   expect(report.observed).toEqual([
     [1, true],
     [2, true],

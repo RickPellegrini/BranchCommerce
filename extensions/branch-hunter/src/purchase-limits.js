@@ -6,6 +6,12 @@
   const maxDuration = 180_000
   const spacing = 1250
   const closed = (s) => !s.conflict && s.low + 1 === s.high
+  const confirmedRefusal = (s) =>
+    !s.conflict &&
+    s.refusal === "stock" &&
+    s.low + 1 === s.stoppedAt &&
+    s.low >= s.min &&
+    s.low <= s.max
   const stock = globalThis.BranchOfferStock
   let nextProbeAt = 0
   let blockedUntil = 0
@@ -235,7 +241,7 @@
               : "Compra desativada"
         const hint = why + " com " + s.stoppedAt + " un. Isso não confirma o estoque físico."
         if (s.low + 1 !== s.stoppedAt) return { ...original, hint }
-        if (s.refusal === "stock" && s.low >= s.min && s.low <= s.max)
+        if (confirmedRefusal(s))
           return {
             value: String(s.low),
             style: "stockChecked",
@@ -274,15 +280,21 @@
           comparable = false
           continue
         }
-        if (s?.stoppedAt) continue
+        // A stock refusal belongs to this offer. A delivery warning or
+        // disabled button may disappear at a later quantity on the same page.
+        if (s?.refusal === "stock") continue
         const refusal = card.refusal || (card.deliveryBlocked ? "delivery" : null)
         if (refusal || !card.canBuy || !card.publicUnits) {
-          if (s && refusal && q > s.low && !closed(s)) {
+          if (s && refusal && !s.stoppedAt && q > s.low && !closed(s)) {
             s.stoppedAt = q
             s.refusal = refusal
           }
           if (!refusal) comparable = false
           continue
+        }
+        if (s?.stoppedAt) {
+          s.stoppedAt = null
+          s.refusal = null
         }
         matched.add(card.itemId)
       }
@@ -454,23 +466,19 @@
             break
           }
           if (apply(batch)) changedOffers = true
-          const offers = [...states.values()]
-          if (offers.every(closed)) {
-            note = "Limites de compra conferidos"
-            break
+          // The scan belongs to the catalog, never to the last accepting
+          // seller. Even a fully blocked or partial page can be followed by
+          // usable offers. Only report completion after validating page 100.
+          if (quantity === maxQuantity) {
+            const offers = [...states.values()]
+            const complete = offers.every((s) => closed(s) || confirmedRefusal(s))
+            const limited = offers.some((s) => s.refusal === "delivery")
+            note = "Conferência de 1 a " + maxQuantity + " concluída"
+            if (complete) note += " · Limites de compra conferidos"
+            else if (limited) note += " · entrega limitada para algumas quantidades"
+            else if (changedOffers) note += " · Ofertas ou preços mudaram · dados parciais"
+            else note += " · nem todos os limites foram confirmados"
           }
-          const limited = offers.some((s) => s.refusal === "delivery")
-          const capped = offers.some((s) => !s.conflict && s.low === maxQuantity)
-          note = limited
-            ? "Conferência parcial · entrega limitada para algumas quantidades"
-            : changedOffers
-              ? "Ofertas ou preços mudaram · dados parciais"
-              : "Conferência parcial"
-          if (capped) note += " · teste até 100 un. sem confirmar todos os limites"
-          // Continue only while a comparable offer accepted this quantity.
-          // Absence in a partial list or a delivery block never closes a limit.
-          if (!offers.some((s) => !s.conflict && !closed(s) && !s.stoppedAt && s.low === quantity))
-            break
         }
       } catch (error) {
         if (!active.aborted) {
