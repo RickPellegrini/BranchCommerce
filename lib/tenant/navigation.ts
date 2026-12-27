@@ -59,6 +59,19 @@ export const routes = {
   calculator: "/calculadora",
   connections: "/mercado-livre",
 } as const
+
+export const financeTitles = {
+  summary: "Resultado e custos",
+  payables: "Contas a pagar",
+  cash: "Caixa",
+  dre: "DRE",
+} as const
+export type FinanceTab = keyof typeof financeTitles
+
+export function resolveFinanceTab(value: string | null): FinanceTab {
+  return value === "payables" || value === "cash" || value === "dre" ? value : "summary"
+}
+
 export function allowedPage(role: OrganizationRole, page: WorkspacePage) {
   return role === "owner" || role === "admin" || sections[role]?.includes(page) === true
 }

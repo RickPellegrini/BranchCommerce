@@ -153,6 +153,7 @@ it("remove só os anexos de abertura verificados e preserva o histórico, a foto
   }
   const files = ids.map((r) => r.entry)
   const remove = internal.supply.removeOpeningScreenshots
+  expect(await t.query(internal.supply.openingManifest, scope)).toHaveLength(2)
   const args = { ...scope, files, commit: true }
   await expect(t.mutation(remove, { ...args, commit: false })).resolves.toBe(2)
   await expect(
@@ -163,6 +164,7 @@ it("remove só os anexos de abertura verificados e preserva o histórico, a foto
   ).rejects.toThrow("Attachment")
   for (const r of ids) expect(await t.run((ctx) => ctx.db.get(r.entry.id))).not.toBeNull()
   await expect(t.mutation(remove, args)).resolves.toBe(2)
+  expect(await t.query(internal.supply.openingManifest, scope)).toHaveLength(0)
   for (const r of ids) {
     await t.run(async (ctx) => {
       expect(await ctx.db.get(r.entry.id)).toBeNull()

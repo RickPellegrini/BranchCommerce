@@ -4,6 +4,10 @@ import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import {
   Download,
   Home,
+  ChartNoAxesCombined,
+  CalendarClock,
+  FileSpreadsheet,
+  type LucideIcon,
   Wallet,
   Briefcase,
   Store,
@@ -21,6 +25,7 @@ import {
   X,
 } from "lucide-react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useState, type ReactNode } from "react"
 import extensionManifest from "@/extensions/branch-hunter/manifest.json"
 import { api } from "@/convex/_generated/api"
@@ -30,7 +35,14 @@ import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
 import { WorkspaceDocuments } from "./workspace-documents"
 import { WorkspaceSettings, Onboarding } from "./workspace-settings"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
-import { allowedPage, landing, routes } from "@/lib/tenant/navigation"
+import {
+  allowedPage,
+  financeTitles,
+  landing,
+  resolveFinanceTab,
+  routes,
+  type FinanceTab,
+} from "@/lib/tenant/navigation"
 import { SupplyWorkspace } from "./supply-workspace"
 import { FullWorkspace } from "./full-workspace"
 import { CardsWorkspace } from "./cards-workspace"
@@ -47,6 +59,16 @@ import { SunMoon } from "lucide-react"
 const extensionDownload = `/api/branch-hunter/download?v=${extensionManifest.version}`
 
 type Props = { module: ModuleKey; administrativeCategory?: AdminDocumentCategory }
+function financeLink(tab: FinanceTab, icon: LucideIcon) {
+  return {
+    key: "finance",
+    tab,
+    name: financeTitles[tab],
+    icon,
+    group: "Financeiro",
+    href: tab === "summary" ? routes.finance : `${routes.finance}?tab=${tab}`,
+  } as const
+}
 const nav = [
   { key: "home", name: "Início", icon: Home, group: "Geral" },
   { key: "queue", name: "Pendências", icon: ClipboardCheck, group: "Geral" },
@@ -56,12 +78,16 @@ const nav = [
   { key: "full", name: "Envios Full", icon: Truck, group: "Operação" },
   { key: "suppliers", name: "Fornecedores", icon: Building2, group: "Compras" },
   { key: "purchases", name: "Compras", icon: ShoppingCart, group: "Compras" },
-  { key: "finance", name: "Caixa", icon: Wallet, group: "Financeiro" },
+  financeLink("summary", ChartNoAxesCombined),
+  financeLink("payables", CalendarClock),
+  financeLink("cash", Wallet),
   { key: "cards", name: "Cartões e faturas", icon: CreditCard, group: "Financeiro" },
   { key: "reimbursements", name: "Reembolsos", icon: HandCoins, group: "Financeiro" },
+  financeLink("dre", FileSpreadsheet),
   { key: "administrative", name: "Administrativo", icon: Briefcase, group: "Documentos" },
 ] as const
 export function Workspace({ module: requested, administrativeCategory }: Props) {
+  const params = useSearchParams()
   const { isAuthenticated } = useConvexAuth()
   const current = useQuery(api.organizations.getCurrent, isAuthenticated ? {} : "skip")
   const organizations = useQuery(api.organizations.listMine, isAuthenticated ? {} : "skip")
@@ -87,6 +113,16 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   const enabled = (key: ModuleKey) =>
     allowedPage(role, key) || (key === "reimbursements" && holder === true)
   const allowed = nav.filter((item) => enabled(item.key))
+  const financeTab = resolveFinanceTab(params.get("tab"))
+  const activeKey = activePage === "automation" ? "stock" : activePage
+  const activeItem = allowed.find(
+    (item) => item.key === activeKey && (item.key !== "finance" || item.tab === financeTab),
+  )
+  function itemName(item: (typeof nav)[number]) {
+    if (item.key === "reimbursements" && !canFinance) return "Meus reembolsos"
+    if (item.key === "purchases" && role === "finance") return "Conferir compras"
+    return item.name
+  }
   const scope = organizationId + ":" + role
   async function changeOrganization(value: string) {
     setSwitching(true)
@@ -142,7 +178,14 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   else if (activePage === "queue")
     content = <TaskQueue key={scope} organizationId={organizationId} />
   else if (activePage === "finance")
-    content = <WorkspaceFinance key={organizationId} organizationId={organizationId} home={false} />
+    content = (
+      <WorkspaceFinance
+        key={organizationId}
+        organizationId={organizationId}
+        home={false}
+        tab={financeTab}
+      />
+    )
   else if (activePage === "home")
     content = (
       <div className="bc-stack">
@@ -242,25 +285,20 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
               <div className="ops-group">{group}</div>
               {allowed
                 .filter((i) => i.group === group)
-                .map((item) => (
-                  <Link
-                    key={item.key}
-                    onClick={() => setMenu(false)}
-                    href={routes[item.key]}
-                    aria-current={
-                      item.key === (activePage === "automation" ? "stock" : activePage)
-                        ? "page"
-                        : undefined
-                    }
-                  >
-                    <item.icon size={17} />
-                    {item.key === "reimbursements" && !canFinance
-                      ? "Meus reembolsos"
-                      : item.key === "purchases" && role === "finance"
-                        ? "Conferir compras"
-                        : item.name}
-                  </Link>
-                ))}
+                .map((item) => {
+                  const href = item.key === "finance" ? item.href : routes[item.key]
+                  return (
+                    <Link
+                      key={href}
+                      onClick={() => setMenu(false)}
+                      href={href}
+                      aria-current={item === activeItem ? "page" : undefined}
+                    >
+                      <item.icon size={17} />
+                      {itemName(item)}
+                    </Link>
+                  )
+                })}
             </div>
           ))}
         </nav>
@@ -294,7 +332,9 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
                 ? "Configurações"
                 : activePage === "automation"
                   ? "Sincronização de estoque"
-                  : (nav.find((n) => n.key === activePage)?.name ?? "Ferramentas")}
+                  : activeItem
+                    ? itemName(activeItem)
+                    : "Ferramentas"}
             </span>
           </div>
           <div className="bc-row">

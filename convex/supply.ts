@@ -2,6 +2,7 @@ import { paginationOptsValidator } from "convex/server"
 import { Base64, v, type Infer } from "convex/values"
 import {
   internalMutation,
+  internalQuery,
   mutation,
   query,
   type QueryCtx,
@@ -351,6 +352,29 @@ export const product = mutation({
     })
   },
 })
+export const openingManifest = internalQuery({
+  args: orgArg,
+  handler: async (ctx, { organizationId }) => {
+    const rows = await ctx.db
+      .query("opsFiles")
+      .withIndex("by_organizationId_and_kind_and_photoProductId_and_boundAt", (q) =>
+        q
+          .eq("organizationId", organizationId)
+          .eq("kind", "evidence")
+          .eq("photoProductId", undefined)
+          .gt("boundAt", 0),
+      )
+      .take(6)
+    return Promise.all(
+      rows.map(async (r) => {
+        const meta = await ctx.db.system.get("_storage", r.storageId)
+        check(meta && meta.sha256, "Missing metadata")
+        return [r._id, r.name, r.size, meta.sha256] as const
+      }),
+    )
+  },
+})
+
 // Internal correction for accidentally attached opening screenshots only.
 // Check the entire manifest before deleting any blobs. Keep the count and its audit trail.
 export const removeOpeningScreenshots = internalMutation({

@@ -1,7 +1,7 @@
 "use client"
 import { HelpHint } from "./help-hint"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
-import { ChartNoAxesCombined, Wallet, FileSpreadsheet, CalendarClock } from "lucide-react"
+import { financeTitles, type FinanceTab } from "@/lib/tenant/navigation"
 import { useRef, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -22,22 +22,14 @@ function today() {
 export function WorkspaceFinance({
   organizationId,
   home,
+  tab = "summary",
 }: {
   organizationId: Id<"organizations">
   home: boolean
+  tab?: FinanceTab
 }) {
   const params = useSearchParams()
-  const requested = home ? null : params.get("tab")
-  const tab =
-    requested === "payables" || requested === "cash" || requested === "dre" ? requested : "summary"
   const due = params.get("due") === "1"
-  function setTab(next: typeof tab) {
-    const url = new URL(window.location.href)
-    url.searchParams.delete("due")
-    if (next === "summary") url.searchParams.delete("tab")
-    else url.searchParams.set("tab", next)
-    window.history.pushState(null, "", url.pathname + url.search)
-  }
   const [month, setMonth] = useState(today().slice(0, 7))
   const [year, mm] = month.split("-").map(Number)
   const endDate = `${month}-${new Date(year, mm, 0).getDate()}`
@@ -117,60 +109,55 @@ export function WorkspaceFinance({
       setBusy(false)
     }
   }
+  if (tab === "payables") {
+    return (
+      <WorkspacePayables
+        key={due ? "due" : (params.get("month") ?? "month")}
+        organizationId={organizationId}
+        due={due}
+      />
+    )
+  }
   return (
     <div className="space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight">
-            {home ? "Visão geral" : "Financeiro"}
-          </h1>
+          <div className="bc-help-title">
+            <h1 className="text-3xl font-semibold tracking-tight">
+              {home ? "Visão geral" : financeTitles[tab]}
+            </h1>
+            {tab === "cash" && (
+              <HelpHint label="Controle de caixa">
+                As movimentações do caixa ficam separadas do faturamento do Mercado Livre para
+                evitar duplicidade.
+              </HelpHint>
+            )}
+          </div>
           <p className="mt-1 text-sm text-muted-foreground">
             {home
               ? "Acompanhe os resultados da sua loja no período."
-              : "Acompanhe vendas, despesas, vencimentos e margens."}
+              : tab === "cash"
+                ? "Registre as entradas e saídas da empresa e confira o saldo do período."
+                : tab === "dre"
+                  ? "Confira a composição do resultado mensal e exporte o demonstrativo."
+                  : "Acompanhe vendas, custos e margens do período."}
           </p>
         </div>
-        {tab !== "payables" && (
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Período
-            <Input
-              type="month"
-              max={today().slice(0, 7)}
-              value={month}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setShowCredit(false)
-                  setMonth(e.target.value)
-                }
-              }}
-            />
-          </label>
-        )}
+        <label className="grid gap-1 text-xs text-muted-foreground">
+          Período
+          <Input
+            type="month"
+            max={today().slice(0, 7)}
+            value={month}
+            onChange={(e) => {
+              if (e.target.value) {
+                setShowCredit(false)
+                setMonth(e.target.value)
+              }
+            }}
+          />
+        </label>
       </div>
-      {!home && (
-        <div className="bc-tabs bc-finance-tabs">
-          <button type="button" aria-pressed={tab === "summary"} onClick={() => setTab("summary")}>
-            <ChartNoAxesCombined size={17} /> Resultado e custos
-          </button>
-          <button
-            type="button"
-            aria-pressed={tab === "payables"}
-            onClick={() => setTab("payables")}
-          >
-            <CalendarClock size={17} />
-            Contas a pagar
-          </button>
-          <button type="button" aria-pressed={tab === "cash"} onClick={() => setTab("cash")}>
-            <Wallet size={17} /> Movimentações de caixa
-          </button>
-          <button type="button" aria-pressed={tab === "dre"} onClick={() => setTab("dre")}>
-            <FileSpreadsheet size={17} /> DRE
-          </button>
-        </div>
-      )}
-      {tab === "payables" && (
-        <WorkspacePayables key={due ? "due" : "month"} organizationId={organizationId} due={due} />
-      )}
       {(home || tab === "summary" || tab === "dre") && (
         <WorkspaceRevenue
           key={`${organizationId}:${month}:${tab}`}
@@ -182,18 +169,6 @@ export function WorkspaceFinance({
       )}
       {!home && tab === "cash" && (
         <>
-          <div>
-            <div className="bc-help-title">
-              <h2 className="text-lg font-semibold">Controle de caixa</h2>
-              <HelpHint label="Controle de caixa">
-                Registra entradas e saídas financeiras nas datas informadas.
-              </HelpHint>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Entradas e despesas registradas no sistema. Não somadas ao faturamento do Mercado
-              Livre para evitar duplicidade.
-            </p>
-          </div>
           {!data ? (
             <p>Carregando movimentações…</p>
           ) : (

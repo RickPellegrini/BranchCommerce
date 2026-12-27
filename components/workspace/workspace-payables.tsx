@@ -134,7 +134,9 @@ export function WorkspacePayables({
     <div className="bc-payables">
       <div className="bp-heading">
         <div>
-          <h2>{due ? "Vencimentos próximos e em atraso" : "Contas a pagar"}</h2>
+          <h1 className="text-3xl font-semibold tracking-tight">
+            {due ? "Vencimentos próximos e em atraso" : "Contas a pagar"}
+          </h1>
           <p>
             {due
               ? "Pendências até os próximos 7 dias, incluindo outros meses."
