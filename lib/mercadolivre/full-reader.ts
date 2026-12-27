@@ -125,3 +125,25 @@ export async function readOrder(sellerId: string, load: Load, id: string) {
   )
   return { orderId: id, created, changed, kind, lines: items } as const
 }
+
+// Each sync creates its own reader. Ads sharing an inventory must see the
+// same snapshot even when a sale happens between the two link validations.
+// Never reuse a response between cycles, sellers or pages of operations.
+export function fullBatchReader(load: Load): Load {
+  const reads = new Map<string, ReturnType<Load>>()
+  function fetchLink(path: string) {
+    if (
+      !path.startsWith("/inventories/") &&
+      !path.startsWith("/marketplace/fbm/user-products/") &&
+      !path.startsWith("/items/")
+    )
+      return load(path)
+    const existing = reads.get(path)
+    if (existing) return existing
+    const pending = load(path)
+    reads.set(path, pending)
+    return pending
+  }
+  fetchLink.association = load.association
+  return fetchLink
+}

@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test"
 import { afterEach, expect, it, vi } from "vitest"
 import { api, internal } from "./_generated/api"
+import type { Id } from "./_generated/dataModel"
 import schema from "./schema"
 import { decryptToken } from "../lib/crypto/token-cipher"
 
@@ -165,8 +166,75 @@ it.each([401, 429])(
 const operations = "/stock/fulfillment/operations/search"
 const stockPath = "/inventories/ABC/stock/fulfillment"
 const suggestion = "/marketplace/fbm/user-products/UP/replenishment"
+function remittance(organizationId: Id<"organizations">, productId: Id<"supplyInventory">) {
+  return {
+    organizationId,
+    sellerId,
+    requestId: "test",
+    name: "Remessa",
+    origin: "Branch",
+    destination: "SP",
+    date: "2026-12-26",
+    inboundId: "311",
+    notes: "",
+    boxes: 1,
+    pallets: 0,
+    owner: "owner",
+    createdBy: "owner",
+    updatedBy: "owner",
+    updatedAt: Date.now(),
+    version: 1,
+    stage: "moving" as const,
+    items: [{ productId, quantity: 6, received: 0, blocked: 0, returned: 0 }],
+  }
+}
+it("sem inbound próprio, mantém notificações, vendas e saldos sem buscar operações por inventário", async () => {
+  const { t, organizationId, productId, get, data, item, order, run } = await fixture()
+  const other = t.withIdentity({ subject: "other", issuer: "https://test.example" })
+  const otherOrg = await other.mutation(api.organizations.createOwned, { name: "Outra empresa" })
+  const resource = "/stock/fulfillment/operations/99"
+  await t.run(async (ctx) => {
+    const shipment = remittance(organizationId, productId)
+    await ctx.db.insert("fullRemittances", { ...shipment, inboundId: undefined })
+    await ctx.db.insert("fullRemittances", { ...shipment, sellerId: "43", requestId: "other" })
+    await ctx.db.insert("fullRemittances", { ...shipment, organizationId: otherOrg, items: [] })
+    await ctx.db.insert("fullInbox", {
+      organizationId,
+      sellerId,
+      resource,
+      version: 1,
+      attempts: 0,
+    })
+  })
+  data[resource] = { id: 99, seller_id: 42, inventory_id: "ABC", type: "sale_confirmation" }
+  data["/orders/search"] = { paging: { total: 1 }, results: [order(100)] }
+  data["/orders/100"] = order(100)
+  data["/items/MLB12345"] = { ...item, inventory_id: "ABC" }
+  data[stockPath] = { inventory_id: "ABC", available_quantity: 5, not_available_quantity: 0 }
+  data[operations] = 429
+  const { cfg, link, stock, inbox } = await run()
+  expect(get.mock.calls.some(([p]) => p.includes(operations))).toBe(false)
+  expect(get.mock.calls.some(([p]) => p.includes(resource))).toBe(true)
+  expect(inbox).toHaveLength(0)
+  expect(link?.available).toBe(5)
+  expect(stock?.quantity).toBe(98)
+  expect(cfg?.lastError).toBeUndefined()
+  expect(cfg?.lastSuccessAt).toBeGreaterThan(0)
+})
+it("com inbound próprio, informa o HTTP 429 de operações mesmo após ler o saldo Full", async () => {
+  const { t, organizationId, productId, data, item, run } = await fixture()
+  await t.run((ctx) => ctx.db.insert("fullRemittances", remittance(organizationId, productId)))
+  data["/items/MLB12345"] = { ...item, inventory_id: "ABC" }
+  data[stockPath] = { inventory_id: "ABC", available_quantity: 5, not_available_quantity: 0 }
+  data[operations] = 429
+  const { cfg, link } = await run()
+  expect(link?.available).toBe(5)
+  expect(cfg?.lastError).toContain("Operações Full · HTTP 429")
+  expect(cfg?.lastSuccessAt).toBeUndefined()
+})
 it("expõe falhas de saldo, recomendação e operações sem apagar a última conclusão anterior", async () => {
-  const { data, item, run } = await fixture()
+  const { t, organizationId, productId, data, item, run } = await fixture()
+  await t.run((ctx) => ctx.db.insert("fullRemittances", remittance(organizationId, productId)))
   const first = await run()
   data["/items/MLB12345"] = { ...item, inventory_id: "ABC", user_product_id: "UP" }
   data[stockPath] = 503
@@ -184,28 +252,7 @@ it("lê a segunda página com scroll e inclui o recebimento após a centésima o
   const { data, item, t, organizationId, productId, run } = await fixture()
   data["/items/MLB12345"] = { ...item, inventory_id: "ABC" }
   data[stockPath] = { inventory_id: "ABC", available_quantity: 1, not_available_quantity: 0 }
-  await t.run((ctx) =>
-    ctx.db.insert("fullRemittances", {
-      organizationId,
-      sellerId,
-      requestId: "test",
-      name: "Remessa",
-      origin: "Branch",
-      destination: "SP",
-      date: "2026-12-26",
-      inboundId: "311",
-      notes: "",
-      boxes: 1,
-      pallets: 0,
-      owner: "owner",
-      createdBy: "owner",
-      updatedBy: "owner",
-      updatedAt: Date.now(),
-      version: 1,
-      stage: "moving",
-      items: [{ productId, quantity: 6, received: 0, blocked: 0, returned: 0 }],
-    }),
-  )
+  await t.run((ctx) => ctx.db.insert("fullRemittances", remittance(organizationId, productId)))
   const seen: Array<string | null> = []
   data[operations] = (url: URL) => {
     const scroll = url.searchParams.get("scroll")

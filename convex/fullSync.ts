@@ -19,6 +19,7 @@ import {
 
 import {
   apiRoot,
+  fullBatchReader,
   type Load,
   SyncIssue,
   checkResponse,
@@ -300,7 +301,9 @@ export const sync = internalAction({
     let stage =
       account.expiresAt <= start + 300000 ? "Renovação do acesso" : "Credencial do Mercado Livre"
     try {
-      const load = loader(await accessToken(ctx, lease, account), AbortSignal.timeout(245000))
+      const load = fullBatchReader(
+        loader(await accessToken(ctx, lease, account), AbortSignal.timeout(245000)),
+      )
       stage = "Conta do Mercado Livre"
       const me = await load("/users/me")
       if (identifier(me.id) !== seller)
@@ -437,8 +440,10 @@ export const sync = internalAction({
           report(stage, diagnostic(stage, cause))
         }
       }
-      stage = "Operações Full"
-      await operations(ctx, lease, seller, load, today, inventories)
+      if (work.hasInbound) {
+        stage = "Operações Full"
+        await operations(ctx, lease, seller, load, today, inventories)
+      }
     } catch (cause) {
       report(stage, diagnostic(stage, cause))
     }

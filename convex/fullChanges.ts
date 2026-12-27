@@ -188,6 +188,13 @@ export const start = internalMutation({
         q.eq("organizationId", c.organizationId).eq("sellerId", c.sellerId),
       )
       .take(500)
+    // Only a matching inbound can receive operations from the periodic search.
+    const inbound = await ctx.db
+      .query("fullRemittances")
+      .withIndex("by_organizationId_and_sellerId_and_inboundId", (q) =>
+        q.eq("organizationId", c.organizationId).eq("sellerId", c.sellerId).gt("inboundId", ""),
+      )
+      .first()
     const backlog = await ctx.db
       .query("fullInbox")
       .withIndex("by_organizationId_and_sellerId_and_attempts", (q) =>
@@ -201,6 +208,7 @@ export const start = internalMutation({
       links,
       lease,
       reserved,
+      hasInbound: !!inbound,
       checkQueue: !!backlog || inbox.length === 12,
     }
   },
