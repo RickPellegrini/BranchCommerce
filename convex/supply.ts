@@ -1,7 +1,9 @@
+import { internal } from "./_generated/api"
 import { paginationOptsValidator } from "convex/server"
-import { Base64, v, type Infer } from "convex/values"
+import { Base64, ConvexError, v, type Infer } from "convex/values"
 import {
   internalMutation,
+  action,
   internalQuery,
   mutation,
   query,
@@ -377,20 +379,41 @@ export const openingManifest = internalQuery({
 
 // Internal correction for accidentally attached opening screenshots only.
 // Check the entire manifest before deleting any blobs. Keep the count and its audit trail.
-export const removeOpeningScreenshots = internalMutation({
-  args: {
-    ...orgArg,
-    commit: v.boolean(),
-    files: v.array(
-      v.object({
-        id: v.id("opsFiles"),
-        name: v.string(),
-        size: v.number(),
-        sha256: v.string(),
-      }),
-    ),
+const removalArgs = {
+  ...orgArg,
+  commit: v.boolean(),
+  files: v.array(
+    v.object({
+      id: v.id("opsFiles"),
+      name: v.string(),
+      size: v.number(),
+      sha256: v.string(),
+    }),
+  ),
+}
+export const correctMyOpeningFiles = action({
+  args: removalArgs,
+  handler: async (ctx, args): Promise<number> => {
+    if (!(await ctx.auth.getUserIdentity())) throw new ConvexError("Sessão inválida.")
+    return ctx.runMutation(internal.supply.removeOpeningScreenshots, { ...args, self: true })
   },
-  handler: async (ctx, { organizationId, files, commit }) => {
+})
+export const removeOpeningScreenshots = internalMutation({
+  args: { ...removalArgs, self: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, files, commit, self }) => {
+    const who = self ? await access(ctx, organizationId, admin) : null
+    const reviewed: Record<string, number> = {
+      "219ec8c8610de5b8d87ed17e49511637f32544e1546817283ecc01b999788888": 15986,
+      afe3dd02774b7ff2864c9571b14ae00428e906dfd0839ee05f925ca19a5c7bbe: 6176,
+      "53310b35947382f1dcbc77bf5b9f7ab73bad8c2bc0ddcb876b3b33b0f25655d2": 6532,
+    }
+    if (self)
+      check(
+        files.length === 5 &&
+          new Set(files.map((f) => f.sha256)).size === 3 &&
+          files.every((f) => reviewed[f.sha256] === f.size),
+        "Unknown screenshots",
+      )
     check(
       files.length > 0 &&
         files.length <= 5 &&
@@ -403,6 +426,7 @@ export const removeOpeningScreenshots = internalMutation({
       check(
         f &&
           f.organizationId === organizationId &&
+          (!who || f.author === who.authUserId) &&
           f.kind === "evidence" &&
           f.ref &&
           f.boundAt &&

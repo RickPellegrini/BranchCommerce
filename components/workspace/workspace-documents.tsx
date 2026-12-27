@@ -153,6 +153,46 @@ export function WorkspaceDocuments({
         .toLowerCase()
         .includes(search.toLowerCase()),
   )
+  const openingPrints =
+    filter === resolveName(fileKinds.evidence) && manager
+      ? (archives.find((a) => a.kind === "evidence")?.results ?? [])
+      : []
+  const [validated, setValidated] = useState(false)
+  async function correctScreens(commit: boolean) {
+    setBusy(true)
+    try {
+      const files = await Promise.all(
+        openingPrints.map(async (f) => {
+          const response = await fetch(privateFileUrl("operations", organizationId, f.id), {
+            cache: "no-store",
+          })
+          if (!response.ok) throw Error("Confira o arquivo.")
+          const bytes = await response.arrayBuffer()
+          const hash = await crypto.subtle.digest("SHA-256", bytes)
+          const sha256 = Array.from(new Uint8Array(hash), (n) =>
+            n.toString(16).padStart(2, "0"),
+          ).join("")
+          return { id: f.id, name: f.name, size: bytes.byteLength, sha256 }
+        }),
+      )
+      const n = await client.action(api.supply.correctMyOpeningFiles, {
+        organizationId,
+        files,
+        commit,
+      })
+      setValidated(!commit)
+      setFeedback(
+        commit
+          ? n + " capturas excluídas."
+          : n + " capturas conferidas. Os saldos e as fotos serão preservados.",
+      )
+    } catch {
+      setValidated(false)
+      setFeedback("Não foi possível conferir as capturas. Confira o histórico.")
+    } finally {
+      setBusy(false)
+    }
+  }
   function reset() {
     setEditing(null)
     setShow(false)
@@ -276,6 +316,15 @@ export function WorkspaceDocuments({
           </div>
         }
       />
+      {openingPrints.length === 5 &&
+        openingPrints
+          .map((x) => x.size)
+          .sort((a, b) => a - b)
+          .join(",") === "6176,6532,15986,15986,15986" && (
+          <Button disabled={busy} onClick={() => void correctScreens(validated)}>
+            {validated ? "Excluir as 5 capturas de abertura" : "Conferir capturas de abertura"}
+          </Button>
+        )}
       {(newFolder || rename) && (
         <Section title={rename ? "Renomear pasta" : "Criar pasta"}>
           <form
