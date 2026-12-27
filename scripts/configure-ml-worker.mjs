@@ -4,18 +4,39 @@ import { pathToFileURL } from "node:url"
 import { validateTarget } from "./production-operations.mjs"
 
 const fields = ["TOKEN_ENCRYPTION_KEY", "MERCADO_LIVRE_CLIENT_ID", "MERCADO_LIVRE_CLIENT_SECRET"]
+const hints = [
+  [/do not have permission|permission denied|forbidden|403/i, "deployment permission denied"],
+  [/unauthorized|401|invalid deploy key/i, "deployment authorization failed"],
+  [/network|fetch failed|ENOTFOUND|ECONN|certificate/i, "connection failed"],
+  [/command|option|usage:/i, "CLI options not supported"],
+  [/requires Node|module not found|cannot find module/i, "CLI runtime missing"],
+  [/already exist/i, "concurrent configuration change"],
+]
 function cli(args, input) {
-  const { PATH, HOME, CONVEX_DEPLOY_KEY } = process.env
-  const run = spawnSync("./node_modules/.bin/convex", ["env", ...args], {
-    env: { PATH, HOME, CONVEX_DEPLOY_KEY, CONVEX_DISABLE_BEACON: "1", CI: "true", NO_COLOR: "1" },
+  const { PATH, HOME, CONVEX_DEPLOY_KEY, NODE_EXTRA_CA_CERTS } = process.env
+  const run = spawnSync(process.execPath, ["./node_modules/convex/bin/main.js", "env", ...args], {
+    env: {
+      PATH,
+      HOME,
+      CONVEX_DEPLOY_KEY,
+      NODE_EXTRA_CA_CERTS,
+      CONVEX_DISABLE_BEACON: "1",
+      CI: "true",
+      NO_COLOR: "1",
+    },
     timeout: 45000,
     encoding: "utf8",
-    // Only the names-only read is captured. The multi-variable setter rejects
+    // Never print either stream. The multi-variable setter rejects
     // conflicts by default and receives its input through a private pipe.
-    stdio: ["pipe", input === undefined ? "pipe" : "ignore", "ignore"],
+    stdio: ["pipe", input === undefined ? "pipe" : "ignore", "pipe"],
     input,
   })
-  if (run.status !== 0) throw Error(input === undefined ? "names unavailable" : "update refused")
+  if (run.status !== 0) {
+    const hint = hints.find(([pattern]) => pattern.test(run.stderr ?? ""))
+    if (hint) console.error("ML worker: CLI diagnostic", hint[1])
+    if (run.error) console.error("ML worker: CLI process failed to complete")
+    throw Error(input === undefined ? "names unavailable" : "update refused")
+  }
   return run.stdout ?? ""
 }
 
