@@ -5,7 +5,6 @@ import { useState } from "react"
 import { Coins } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
-import { ShippingReference } from "./shipping-reference"
 import { Section, Button, Input } from "./primitives"
 export function MarketplaceCostSettings({
   organizationId,
@@ -26,26 +25,29 @@ export function MarketplaceCostSettings({
       icon={<Coins size={17} />}
       description="Configure uma vez. Cada SKU pode ter valores próprios em Anúncios."
     >
-      <ShippingReference />
       {entries === undefined ? (
         <p>Carregando custos…</p>
+      ) : entries === null ? (
+        <p role="alert">Não foi possível conferir o histórico completo de custos da empresa.</p>
       ) : (
         <form
-          key={JSON.stringify(current)}
+          key={organizationId + JSON.stringify(current)}
           className="bc-stack"
           onSubmit={async (e) => {
             e.preventDefault()
             setBusy(true)
             setFeedback("")
             const f = new FormData(e.currentTarget)
+            const tax = String(f.get("taxRate") ?? "").trim()
+            const flex = String(f.get("flexCost") ?? "").trim()
             try {
               await save({
                 organizationId,
                 validFrom: String(f.get("validFrom")),
                 packaging: Number(f.get("packaging")),
                 packagingFull: Number(f.get("packagingFull")),
-                taxRate: Number(f.get("taxRate")),
-                flexCost: Number(f.get("flexCost")),
+                ...(tax ? { taxRate: Number(tax) } : {}),
+                ...(flex ? { flexCost: Number(flex) } : {}),
               })
               setFeedback("Custos padrão salvos.")
             } catch (err) {
@@ -64,39 +66,46 @@ export function MarketplaceCostSettings({
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="bc-field">
-              Embalagem por unidade (R$)
+              Embalagem · demais envios (R$/un.)
               <Input
                 type="number"
                 name="packaging"
                 required
                 min="0"
                 step="0.01"
-                defaultValue={current?.packaging}
+                defaultValue={current?.packaging.toFixed(2)}
                 placeholder="0 se não houver"
               />
             </label>
-            <label className="bc-field">
-              Embalagem Full por unidade (R$)
+            <div className="bc-field">
+              <span className="bc-help-title">
+                <label htmlFor="default-full-packaging">Embalagem Full (R$/un.)</label>
+                <HelpHint label="Embalagem Full">
+                  Some as etiquetas, a proteção e a parte da caixa usada para enviar o lote ao
+                  centro de distribuição. Divida pelo número de unidades. O frete é calculado à
+                  parte.
+                </HelpHint>
+              </span>
               <Input
                 type="number"
+                id="default-full-packaging"
                 name="packagingFull"
                 required
                 min="0"
                 step="0.01"
-                defaultValue={current?.packagingFull}
+                defaultValue={current?.packagingFull.toFixed(2)}
                 placeholder="0 se não houver"
               />
-            </label>
+            </div>
             <label className="bc-field">
               Imposto sobre produtos (%)
               <Input
                 type="number"
                 name="taxRate"
-                required
                 min="0"
                 max="100"
                 step="0.01"
-                defaultValue={current?.taxRate}
+                defaultValue={current?.taxRate ?? ""}
                 placeholder="Alíquota definida com contador"
               />
             </label>
@@ -112,11 +121,10 @@ export function MarketplaceCostSettings({
                 type="number"
                 id="default-flex-cost"
                 name="flexCost"
-                required
                 min="0"
                 step="0.01"
-                defaultValue={current?.flexCost}
-                placeholder="0 se não houver"
+                defaultValue={current?.flexCost?.toFixed(2) ?? ""}
+                placeholder="Opcional"
               />
             </div>
             <label className="bc-field">
@@ -124,12 +132,16 @@ export function MarketplaceCostSettings({
               <Input type="date" name="validFrom" required max={today} defaultValue={today} />
             </label>
           </div>
-          <p className="bc-subtle">
-            Se o custo já era válido em vendas anteriores, informe a data de vigência
-            correspondente. O frete cobrado pelo Mercado Livre é separado do custo pago à sua
-            transportadora Flex. Informe apenas custos adicionais, sem duplicar valores. Impostos
-            calculados pela alíquota configurada, não substituem notas fiscais ou apuração fiscal.
-          </p>
+          <div className="bc-subtle">
+            <p>
+              No Full, inclua apenas os materiais usados na preparação para o centro de
+              distribuição. Nos demais envios, inclua a embalagem para o comprador.
+            </p>
+            <p>
+              Deixe imposto e Flex em branco para manter os valores vigentes ou pendentes. Informe
+              zero apenas quando não houver custo. A data define quais vendas usam esses valores.
+            </p>
+          </div>
           <div>
             <Button disabled={busy} type="submit">
               Salvar custos padrão

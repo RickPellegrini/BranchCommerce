@@ -108,7 +108,12 @@ export function PlatformOrganizationsPage() {
                 {report.rule ? (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <p>Vigência desde {report.rule.since.split("-").reverse().join("/")}</p>
-                    <p>Imposto {report.rule.tax.toLocaleString("pt-BR")}%</p>
+                    <p>
+                      Imposto ·{" "}
+                      {report.rule.tax == null
+                        ? "Pendente"
+                        : report.rule.tax.toLocaleString("pt-BR") + "%"}
+                    </p>
                     {(
                       [
                         ["Embalagem", report.rule.pack],
@@ -118,7 +123,9 @@ export function PlatformOrganizationsPage() {
                     ).map(([label, value]) => (
                       <p key={label}>
                         {label} ·{" "}
-                        {value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+                        {value == null
+                          ? "Pendente"
+                          : value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
                       </p>
                     ))}
                   </div>

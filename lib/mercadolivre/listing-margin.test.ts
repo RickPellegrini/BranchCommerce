@@ -29,6 +29,31 @@ const defaults = {
 const quote = { saleFee: 10, shippingCost: 20, partial: false }
 
 describe("margem por unidade anunciada", () => {
+  it.each(["fulfillment", "xd_drop_off", "cross_docking", "drop_off", "self_service", "turbo"])(
+    "separa a preparação Full dos demais envios e mantém a exceção do SKU em %s",
+    (logistic_type) => {
+      const row = { ...listing, shipping: { ...listing.shipping, logistic_type } }
+      const pack = {
+        ...defaults,
+        packagingFull: 0.5,
+        packaging: 1.5,
+        taxRate: null,
+        flexCost: null,
+      }
+      expect(listingMargin(row, cost, pack, quote, 15)).toMatchObject({
+        packaging: logistic_type === "fulfillment" ? 0.5 : 1.5,
+        customPackaging: false,
+        tax: null,
+        status: "pending",
+      })
+      for (const value of [0, 2.35]) {
+        expect(listingMargin(row, { ...cost, packaging: value }, pack, quote, 15)).toMatchObject({
+          packaging: value,
+          customPackaging: true,
+        })
+      }
+    },
+  )
   it("respeita embalagem Full, preço vigente e meta inclusiva", () => {
     expect(listingMargin(listing, cost, defaults, quote, 15)).toMatchObject({
       purchase: 50,

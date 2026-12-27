@@ -84,8 +84,8 @@ export const inspectCosts = mutation({
             since: rule.validFrom,
             pack: rule.packaging,
             full: rule.packagingFull,
-            tax: rule.taxRate,
-            flex: rule.flexCost,
+            tax: rule.taxRate ?? null,
+            flex: rule.flexCost ?? null,
           }
         : null,
       items: new Set(rows.map((r) => r.itemId)).size,

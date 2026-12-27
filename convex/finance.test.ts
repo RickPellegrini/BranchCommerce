@@ -661,3 +661,94 @@ it("devolve o SKU registrado no custo, mesmo quando o SKU atual do anúncio mudo
   expect(results[0].current).toMatchObject({ sku: "antes", unitCost: 29.5 })
   expect(results[1].current).toMatchObject({ sku: null, unitCost: 29.5 })
 })
+
+describe("Embalagem por empresa e SKU", () => {
+  const packaging = { packaging: 1.5, packagingFull: 0.5 }
+
+  it("salva apenas as embalagens sem assumir imposto ou Flex de outra empresa", async () => {
+    const { user1, user2 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const otherId = (await user2.query(api.organizations.getCurrent, {}))!.organization._id
+    const other = {
+      validFrom: "2024-01-01",
+      packaging: 2,
+      packagingFull: 1,
+      taxRate: 5,
+      flexCost: 8,
+    }
+    await user2.mutation(api.finance.setMarketplaceCostDefaults, {
+      organizationId: otherId,
+      ...other,
+    })
+    const first = { validFrom: "2024-02-01", ...packaging }
+    await user1.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...first })
+    await expect(
+      user2.query(api.finance.getMarketplaceCostDefaults, { organizationId }),
+    ).rejects.toThrow()
+    await expect(
+      user2.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...other }),
+    ).rejects.toThrow()
+    expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual([
+      { ...first, taxRate: null, flexCost: null },
+    ])
+    expect(
+      await user2.query(api.finance.getMarketplaceCostDefaults, { organizationId: otherId }),
+    ).toEqual([other])
+  })
+
+  it("preserva valores da mesma data ou da última vigência anterior, inclusive zeros", async () => {
+    const { user1 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const save = (
+      validFrom: string,
+      extra: { taxRate?: number; flexCost?: number; packaging?: number } = {},
+    ) =>
+      user1.mutation(api.finance.setMarketplaceCostDefaults, {
+        organizationId,
+        validFrom,
+        ...packaging,
+        ...extra,
+      })
+
+    await save("2024-01-01", { taxRate: 6.5, flexCost: 12.75 })
+    await save("2024-03-01", { taxRate: 0, flexCost: 0, packaging: 3 })
+    await save("2024-03-01")
+    await save("2024-04-01")
+    await save("2024-02-01")
+    await save("2023-12-01")
+    await save("2024-05-01", { taxRate: 7 })
+    await save("2024-05-01", { flexCost: 9 })
+    expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual([
+      { validFrom: "2024-05-01", ...packaging, taxRate: 7, flexCost: 9 },
+      { validFrom: "2024-04-01", ...packaging, taxRate: 0, flexCost: 0 },
+      { validFrom: "2024-03-01", ...packaging, taxRate: 0, flexCost: 0 },
+      { validFrom: "2024-02-01", ...packaging, taxRate: 6.5, flexCost: 12.75 },
+      { validFrom: "2024-01-01", ...packaging, taxRate: 6.5, flexCost: 12.75 },
+      { validFrom: "2023-12-01", ...packaging, taxRate: null, flexCost: null },
+    ])
+  })
+
+  it("substitui, zera e limpa a embalagem do SKU sem alterar o padrão da empresa", async () => {
+    const { user1 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const validFrom = "2024-01-01"
+    const defaults = { validFrom, ...packaging, taxRate: 4, flexCost: 9 }
+    await user1.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...defaults })
+    const listings = [{ itemId: "MLB1000", sku: "A" }]
+    const cost = { organizationId, listings, unitCost: 20, validFrom, shareReference: false }
+    for (const override of [2.75, 0, null]) {
+      await user1.mutation(api.finance.saveProductCosts, {
+        ...cost,
+        ...(override === null ? {} : { packaging: override }),
+      })
+      const { results } = await user1.query(api.finance.getListingCosts, {
+        organizationId,
+        listings,
+      })
+      expect(results[0].current).toMatchObject({ sku: "A", unitCost: 20, packaging: override })
+      expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual(
+        [defaults],
+      )
+    }
+  })
+})

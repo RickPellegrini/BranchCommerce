@@ -164,6 +164,7 @@ export function listingMargin(
   return {
     roundedUpToLimit,
     purchase: toBRL(purchase),
+    customPackaging: current?.packaging != null,
     packaging: toBRL(packaging),
     tax: toBRL(tax),
     rate,

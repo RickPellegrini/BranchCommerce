@@ -157,7 +157,8 @@ export function ListingCostEditor({
           </div>
           <div>
             <p className="bc-subtle">
-              Campos vazios usam o padrão da empresa. Valores preenchidos valem para este SKU.
+              Campos vazios usam o padrão da empresa. Para voltar ao padrão de embalagem, apague o
+              valor e salve. Informe zero se este SKU não tiver custo de embalagem.
             </p>
             <div className="bc-cost-fields mt-3">
               <label className="bc-field">

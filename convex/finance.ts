@@ -1202,8 +1202,8 @@ export const getMarketplaceCostDefaults = query({
           validFrom,
           packaging,
           packagingFull,
-          taxRate,
-          flexCost,
+          taxRate: taxRate ?? null,
+          flexCost: flexCost ?? null,
         }))
   },
 })
@@ -1213,8 +1213,8 @@ export const setMarketplaceCostDefaults = mutation({
     validFrom: v.string(),
     packaging: v.number(),
     packagingFull: v.number(),
-    taxRate: v.number(),
-    flexCost: v.number(),
+    taxRate: v.optional(v.number()),
+    flexCost: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const org = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
@@ -1230,19 +1230,26 @@ export const setMarketplaceCostDefaults = mutation({
       throw new Error("Data inválida.")
     if (
       [args.packaging, args.packagingFull, args.flexCost, args.taxRate].some(
-        (v) => !Number.isFinite(v) || v < 0 || v > 1e8,
+        (v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > 1e8),
       ) ||
-      args.taxRate > 100
+      (args.taxRate !== undefined && args.taxRate > 100)
     )
       throw new Error("Valores inválidos.")
-    const row = await ctx.db
+    // Carry forward only values that were already effective on this date.
+    const previous = await ctx.db
       .query("marketplaceCostDefaults")
       .withIndex("by_org_date", (q) =>
-        q.eq("organizationId", org.organizationId).eq("validFrom", args.validFrom),
+        q.eq("organizationId", org.organizationId).lte("validFrom", args.validFrom),
       )
-      .unique()
-    const record = { ...args, updatedAt: Date.now() }
-    if (row) await ctx.db.patch(row._id, record)
+      .order("desc")
+      .first()
+    const record = {
+      ...args,
+      taxRate: args.taxRate ?? previous?.taxRate,
+      flexCost: args.flexCost ?? previous?.flexCost,
+      updatedAt: Date.now(),
+    }
+    if (previous?.validFrom === args.validFrom) await ctx.db.patch(previous._id, record)
     else await ctx.db.insert("marketplaceCostDefaults", record)
   },
 })

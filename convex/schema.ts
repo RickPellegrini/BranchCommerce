@@ -187,8 +187,8 @@ export default defineSchema({
     validFrom: v.string(),
     packaging: v.number(),
     packagingFull: v.number(),
-    taxRate: v.number(),
-    flexCost: v.number(),
+    taxRate: v.optional(v.number()),
+    flexCost: v.optional(v.number()),
     updatedAt: v.number(),
   }).index("by_org_date", ["organizationId", "validFrom"]),
   sharedProductCosts: defineTable({

@@ -13,8 +13,8 @@ export type CostDefaults = {
   validFrom: string
   packaging: number
   packagingFull: number
-  taxRate: number
-  flexCost: number
+  taxRate: number | null
+  flexCost: number | null
 }
 const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" })
 const sum = (values: (number | null)[]) =>
