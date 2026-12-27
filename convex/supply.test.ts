@@ -91,6 +91,63 @@ async function fixture() {
 }
 
 describe("Operação da filial", () => {
+  it("abre somente o saldo físico comprovado, sem somar o legado nem registrar compras", async () => {
+    const { t, scope, file, owner, stock, buyer } = await fixture()
+    const legacyId = await owner.mutation(api.stock.addProduct, {
+      userId: "owner",
+      name: "Exemplo",
+      sku: "OLD",
+      mlItemId: "MLB1234567",
+      category: "Casa",
+      quantity: 10,
+      minStock: 0,
+      unitCost: 12,
+    })
+    const proof = await file("evidence", "owner")
+    const input = {
+      ...scope,
+      requestId: "fisico",
+      name: "Exemplo",
+      sku: "old",
+      legacyId,
+      fileId: proof,
+      count: 10,
+      openingCount: 1,
+    }
+    await expect(owner.mutation(api.supply.product, { ...input, count: 9 })).rejects.toThrow(
+      "saldo legado",
+    )
+    const created = await owner.mutation(api.supply.product, input)
+    expect(await owner.mutation(api.supply.product, input)).toEqual(created)
+    const plain = {
+      ...scope,
+      requestId: "abertura",
+      sku: "new",
+      name: "Exemplo B",
+      openingCount: 3,
+    }
+    await expect(owner.mutation(api.supply.product, plain)).rejects.toThrow("prova")
+    for (const role of [stock, buyer])
+      await expect(
+        role.mutation(api.supply.product, { ...plain, fileId: await file("evidence") }),
+      ).rejects.toThrow("administrador")
+    const fileId = await file("evidence", "owner")
+    await expect(
+      owner.mutation(api.supply.product, { ...plain, openingCount: 1.5, fileId }),
+    ).rejects.toThrow("quantidades")
+    await owner.mutation(api.supply.product, { ...plain, fileId })
+    const rows = (await owner.query(api.supply.inventory, scope)).products
+    expect(rows.find((p) => p._id === created)).toMatchObject({ quantity: 1, unitCost: 12 })
+    expect(rows.find((p) => p.sku === "NEW")).toMatchObject({ quantity: 3, pendingCost: true })
+    await t.run(async (ctx) => {
+      const movements = await ctx.db.query("supplyMovements").take(3)
+      expect(movements).toHaveLength(2)
+      expect(movements[0]).toMatchObject({ kind: "opening", before: 0, after: 1, fileId: proof })
+      expect(movements[0].reason).toContain("10 un.")
+      expect(await ctx.db.query("supplyOrders").first()).toBeNull()
+      expect((await ctx.db.get(legacyId))?.quantity).toBe(10)
+    })
+  })
   it("separa o pedido, a chegada parcial e a cobrança, com média ponderada e NF reutilizável", async () => {
     const { t, owner, buyer, stock, finance, scope, file, get, count, data } = await fixture()
     await stock.mutation(api.supply.count, await count(2, 1, "abertura"))

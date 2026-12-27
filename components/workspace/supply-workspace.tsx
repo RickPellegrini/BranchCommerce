@@ -5,6 +5,7 @@ import { usePaginatedQuery, useQuery, useMutation } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import {
   Archive,
+  ArrowUpRight,
   Boxes,
   CalendarDays,
   Check,
@@ -20,6 +21,9 @@ import {
 } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
+import { safeListingUrl } from "@/lib/mercadolivre/catalog-competition"
+import { mlImageUrl } from "@/lib/mercadolivre/item-images"
+import { ProductImage, useProductImages } from "./product-image"
 import { Button, Input, PageHeader, Section } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
 import { useFullRead } from "./use-full-read"
@@ -326,6 +330,9 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
   const old = useQuery(api.supply.legacy, inventory.admin && !p ? { organizationId } : "skip")
   const [id, setId] = useState("")
   const selected = old?.find((x) => x._id === id)
+  const [opening, setOpening] = useState("")
+  const counted = !p && inventory.admin && (!!selected || !!opening)
+  const different = !!selected && !!opening && Number(opening) !== selected.quantity
   return (
     <Editor
       {...{ organizationId, onExit }}
@@ -340,6 +347,7 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
           unitCents: cents(str(fd, "cost")),
         }
         if (p) return edit({ ...data, productId: p._id, version: p.version })
+        if (id && !selected) throw new Error("O cadastro antigo mudou. Confira a origem.")
         return create({
           ...data,
           requestId,
@@ -347,7 +355,8 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
           variation: opt(fd, "variation"),
           name: str(fd, "name"),
           legacyId: selected?._id,
-          count: selected ? Number(str(fd, "count")) : undefined,
+          count: selected?.quantity,
+          openingCount: counted ? Number(str(fd, "count")) : undefined,
           fileId: await file("proof", "evidence"),
         })
       }}
@@ -355,8 +364,14 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
       {!p && !!old?.length && (
         <label>
           Origem do saldo
-          <select value={id} onChange={(e) => setId(e.target.value)}>
-            <option value="">Novo SKU com saldo zero</option>
+          <select
+            value={id}
+            onChange={(e) => {
+              setId(e.target.value)
+              setOpening("")
+            }}
+          >
+            <option value="">Novo SKU</option>
             {old.map((x) => (
               <option key={x._id} value={x._id}>
                 {x.sku} · {x.name} · {x.quantity} un. do estoque antigo
@@ -412,27 +427,42 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
             {p?.unitCost === undefined && <Amount name="cost" label="Custo unitário inicial" />}
           </>
         )}
-        {selected && (
+        {!p && inventory.admin && (
           <>
             <label>
-              Confirme a contagem em unidades
-              <input type="number" name="count" required min="0" />
+              Saldo inicial conferido (unidades)
+              <input
+                type="number"
+                name="count"
+                value={opening}
+                onChange={(e) => setOpening(e.target.value)}
+                required={!!selected}
+                placeholder={selected ? "Informe a contagem" : "0"}
+                min="0"
+                max="1000000"
+              />
             </label>
-            <FileInput label="Prova da conferência" name="proof" required />
+            {counted && <FileInput label="Prova da conferência" name="proof" required />}
           </>
         )}
       </div>
+      {different && (
+        <label key={id + ":" + opening + ":" + selected.quantity}>
+          <input type="checkbox" required /> Confirmo a contagem de {opening} un. no lugar das{" "}
+          {selected.quantity} un. do cadastro antigo.
+        </label>
+      )}
       {selected ? (
         <p>
-          Confira as {selected.quantity} unidades. Este saldo ficará congelado no cadastro antigo.
+          O saldo antigo ficará congelado. A contagem informada será o saldo inicial do depósito.
           Sem valor informado, vamos aproveitar o custo anterior, se disponível. Saldos da loja
           própria e do Full exigem conciliação separada.
         </p>
       ) : (
         !p && (
           <p>
-            Registre as entradas em Recebimentos. Para produtos já no depósito, faça uma contagem
-            com foto.
+            Registre novas compras em Recebimentos. Para produtos já no depósito, informe a contagem
+            com foto ou PDF.
           </p>
         )
       )}
@@ -1159,6 +1189,80 @@ function Stat({
     </div>
   )
 }
+
+type StockProduct = Product & {
+  thumbnail?: string | null
+  listings?: {
+    itemId: string
+    variationId: string
+    thumbnail?: string | null
+    permalink?: string | null
+    issue?: string | null
+  }[]
+}
+
+function stockPhoto(p: StockProduct) {
+  const links = (p.listings ?? []).filter((l) => !l.issue)
+  const image = (value?: string | null) =>
+    value?.includes("/processing-image/") ? null : mlImageUrl(value)
+  // The generic item endpoint cannot distinguish two colors on the same MLB.
+  const variation = links.find((l) => l.variationId && image(l.thumbnail))
+  const src =
+    image(variation?.thumbnail) ??
+    image(p.thumbnail) ??
+    image(links.find((l) => image(l.thumbnail))?.thumbnail)
+  const fallback = src ? undefined : links.find((l) => !l.variationId)?.itemId
+  return { src, fallback }
+}
+
+function StockIdentity({
+  product: p,
+  images,
+}: {
+  product: StockProduct
+  images: Record<string, string>
+}) {
+  const { src, fallback } = stockPhoto(p)
+  return (
+    <div className="sp-identity">
+      <ProductImage src={src ?? (fallback && images[fallback])} />
+      <div>
+        <strong>
+          {p.name} {p.variation}
+        </strong>
+        <small>
+          {p.sku} {p.barcode && " · " + p.barcode} · Meta de {p.coverageDays} dias
+          {p.boxSize && " · " + p.boxSize + " un./caixa"}
+        </small>
+        {!!p.listings?.length && (
+          <div
+            className="sp-listings"
+            role="group"
+            aria-label="Anúncios vinculados no Mercado Livre"
+          >
+            {p.listings.map((listing) => {
+              const { itemId, variationId, issue } = listing
+              const href = !issue && safeListingUrl(listing.permalink)
+              const label = itemId + (variationId ? " · Var. " + variationId : "")
+              const key = itemId + ":" + variationId
+              return href ? (
+                <a key={key} href={href} target="_blank" rel="noopener noreferrer">
+                  {label} <ArrowUpRight size={14} aria-hidden="true" />
+                </a>
+              ) : (
+                <span key={key} className={issue ? "sp-attention" : undefined}>
+                  {label}
+                  {issue ? " · Revisar vínculo" : ""}
+                </span>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function StockList({
   organizationId,
   inventory,
@@ -1173,16 +1277,23 @@ function StockList({
   const [history, setHistory] = useState("")
   const { data: alerts, failed } = useFullRead("alerts", organizationId)
   const balanceFilter = status === "alert" && !alerts ? "" : status
+  const search = normalize(filter)
   const free = (p: Product) => (p.quantity ?? 0) - (p.reserved ?? 0)
-  const rows = inventory.products.filter(
+  const products: StockProduct[] = inventory.products
+  const rows = products.filter(
     (p) =>
-      normalize(sku(p) + " " + p.barcode).includes(normalize(filter)) &&
+      (normalize(sku(p) + " " + (p.barcode ?? "")).includes(search) ||
+        p.listings?.some((l) => normalize(l.itemId + " " + l.variationId).includes(search))) &&
       (!balanceFilter ||
         (balanceFilter === "free" && free(p) > 0) ||
         (balanceFilter === "zero" && free(p) <= 0) ||
         (balanceFilter === "incoming" && !!p.incoming) ||
         (balanceFilter === "blocked" && (p.blocked || p.fullBlocked)) ||
         (balanceFilter === "alert" && alerts?.some((a) => a.productId === p._id))),
+  )
+  const images = useProductImages(
+    organizationId,
+    inventory.admin ? products.map((p) => stockPhoto(p).fallback) : [],
   )
   const current = inventory.products.find((x) => x._id === history)
   return (
@@ -1209,7 +1320,7 @@ function StockList({
           <Search
             value={filter}
             set={setFilter}
-            placeholder="Nome, SKU, variação ou código de barras"
+            placeholder="Nome, SKU, MLB, variação ou código de barras"
           />
           <select
             aria-label="Filtrar saldos"
@@ -1272,15 +1383,7 @@ function StockList({
         {rows.map((p) => (
           <article key={p._id} className="sp-card">
             <div className="bc-row bc-between">
-              <div>
-                <strong>
-                  {p.name} {p.variation}
-                </strong>
-                <small>
-                  {p.sku} {p.barcode && " · " + p.barcode} · Meta de {p.coverageDays} dias
-                  {p.boxSize && " · " + p.boxSize + " un./caixa"}
-                </small>
-              </div>
+              <StockIdentity product={p} images={images} />
               <div className="sp-links">
                 <Button
                   variant="outline"

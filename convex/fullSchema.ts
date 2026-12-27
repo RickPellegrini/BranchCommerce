@@ -76,6 +76,8 @@ export const fullTables = {
     sellerId,
     productId,
     ...linkKey,
+    thumbnail: v.optional(v.string()),
+    permalink: v.optional(v.string()),
     inventoryId: v.optional(v.string()),
     userProductId: v.optional(v.string()),
     createdBy: v.string(),

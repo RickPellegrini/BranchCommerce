@@ -17,6 +17,8 @@ import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { localDay } from "@/lib/mercadolivre/full-planning"
 import { extractSheet, readSheet } from "@/lib/mercadolivre/full-sheet"
+import type { StockMatch } from "@/lib/mercadolivre/stock-links"
+import { ProductImage } from "./product-image"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Section } from "./primitives"
 import { useFullRead } from "./use-full-read"
@@ -748,8 +750,139 @@ function Shipments(props: Props) {
     </>
   )
 }
+function SkuSearch({
+  organizationId,
+  product,
+  sellerId,
+  busy,
+  run,
+}: Pick<Props, "organizationId" | "busy" | "run"> & {
+  product: Model["products"][number]
+  sellerId: string
+}) {
+  const [results, setResults] = useState<{ matches: StockMatch[]; complete: boolean }>()
+  const [searching, setSearching] = useState(false)
+  const [error, setError] = useState(false)
+  const [item, setItem] = useState("")
+  const path =
+    "/api/ml/stock-links?" +
+    new URLSearchParams({
+      organizationId,
+      productId: product.productId,
+      sku: product.sku,
+      sellerId,
+    })
+  async function search() {
+    setSearching(true)
+    setResults(undefined)
+    setError(false)
+    try {
+      const key = item.trim().toUpperCase().replace(/^MLB-/, "MLB")
+      const response = await fetch(key ? path + "&itemId=" + encodeURIComponent(key) : path, {
+        cache: "no-store",
+      })
+      const body = await response.json()
+      if (!response.ok || !body.ok) throw Error()
+      setResults(body.data)
+    } catch {
+      setError(true)
+    } finally {
+      setSearching(false)
+    }
+  }
+  async function connect({ itemId, variationId }: StockMatch) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ itemId, variationId }),
+    })
+    const body = await response.json()
+    if (!response.ok || !body.ok) throw Error(body.error || "Confira o vínculo.")
+  }
+  return (
+    <div className="fl-stack">
+      <div className="bc-row">
+        <label>
+          Restringir busca a um anúncio
+          <input
+            value={item}
+            disabled={searching || busy}
+            placeholder="MLB opcional"
+            onChange={(e) => {
+              setItem(e.target.value)
+              setResults(undefined)
+              setError(false)
+            }}
+          />
+        </label>
+        <Button type="button" disabled={busy || searching} onClick={search}>
+          {searching ? "Buscando…" : item.trim() ? "Conferir MLB" : "Buscar por SKU"}
+        </Button>
+        <p>
+          Anúncios da conta com o SKU {product.sku}, inclusive pausados. Confira o modelo e a
+          variação.
+        </p>
+      </div>
+      {error && <p role="alert">Não foi possível consultar o Mercado Livre. Tente novamente.</p>}
+      {results && !results.complete && (
+        <p role="status" className="fl-attention">
+          Consulta parcial. Alguns anúncios podem não aparecer.
+        </p>
+      )}
+      {results && !results.matches.length && (
+        <p role="status">
+          Nenhuma correspondência exata para {product.sku} nos anúncios consultados.
+        </p>
+      )}
+      {results?.matches.map((row) => {
+        const { itemId, variationId } = row
+        const linked = product.links?.some(
+          (l) => l.itemId === itemId && l.variationId === variationId,
+        )
+        const name = itemId + (variationId ? " · Var. " + variationId : "")
+        return (
+          <div className="bc-row fl-line" key={itemId + ":" + variationId}>
+            <div className="bc-product-cell">
+              <ProductImage src={row.thumbnail} />
+              <div>
+                <strong>{row.title}</strong>
+                <p>
+                  {name} ·{" "}
+                  {row.status === "paused"
+                    ? "Pausado"
+                    : row.status === "active"
+                      ? "Ativo"
+                      : "Outro estado"}
+                </p>
+              </div>
+            </div>
+            {linked ? (
+              <span className="fl-badge">Vinculado</span>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  run(
+                    () => connect(row),
+                    "Anúncio vinculado ao estoque. Saldo e custos preservados.",
+                  )
+                }
+              >
+                Vincular {name}
+              </Button>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 function Automation({ organizationId: o, data, busy, run }: Props) {
   const [search, find] = useState("")
+  const [selected, setSelected] = useState("")
+  const product = data.products.find((p) => p.productId === selected)
   const retry = useMutation(api.full.retry)
   const change = useMutation(api.full.configure),
     link = useMutation(api.full.link),
@@ -896,12 +1029,18 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                   variationId: s(fd, "variation"),
                 })
                 form.reset()
+                setSelected("")
               }, "Vínculo salvo para validação.")
             }}
           >
             <label>
               Estoque
-              <select required name="product">
+              <select
+                required
+                name="product"
+                value={selected}
+                onChange={(e) => setSelected(e.target.value)}
+              >
                 <Choices data={data} />
               </select>
             </label>
@@ -917,6 +1056,16 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
               Vincular anúncio
             </Button>
           </form>
+          {product && data.sellerId && (
+            <SkuSearch
+              key={[o, data.sellerId, product.productId, product.sku].join(":")}
+              product={product}
+              organizationId={o}
+              sellerId={data.sellerId}
+              busy={busy}
+              run={run}
+            />
+          )}
         </div>
       </Section>
       <Section

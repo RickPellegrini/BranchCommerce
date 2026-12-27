@@ -78,6 +78,87 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+it("mostra a foto de cada variação, os anúncios por SKU e mantém um único saldo", () => {
+  const request = vi.fn()
+  vi.stubGlobal("fetch", request)
+  const first = {
+    itemId: "MLB10001",
+    variationId: "71",
+    thumbnail: "https://http2.mlstatic.com/verde.jpg",
+    permalink: "https://produto.mercadolivre.com.br/MLB-10001",
+  }
+  const second = { ...first, variationId: "72", thumbnail: "https://http2.mlstatic.com/roxo.jpg" }
+  mock.queries.set("supply:inventory", {
+    stock: true,
+    admin: false,
+    products: [
+      { ...product, listings: [{ itemId: "MLB20002", variationId: "" }, first] },
+      { ...product, _id: "sku2", sku: "TEST-SKU-B", listings: [second] },
+    ],
+  })
+  const { container } = show("stock")
+  const pictures = () =>
+    Array.from(container.querySelectorAll("article img"), (el) => el.getAttribute("src"))
+  expect(pictures()).toEqual([first.thumbnail, second.thumbnail])
+  expect(screen.getByRole("link", { name: /MLB10001 · Var. 71/ }).getAttribute("href")).toBe(
+    first.permalink,
+  )
+  expect(screen.getAllByText("35")).toHaveLength(2)
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "mlb20002" } })
+  expect(pictures()).toEqual([first.thumbnail])
+  fireEvent.error(container.querySelector("article img")!)
+  expect(pictures()).toEqual([])
+  expect(screen.getByText("35")).toBeTruthy()
+  expect(request).not.toHaveBeenCalled()
+})
+it("só busca a miniatura do MLB sem variação e rejeita vínculos com erro ou endereços externos", async () => {
+  const official = "https://http2.mlstatic.com/sku.jpg"
+  const request = vi.fn(async () =>
+    Response.json({ ok: true, data: { organizationId, images: { MLB40004: official } } }),
+  )
+  vi.stubGlobal("fetch", request)
+  mock.queries.set("supply:inventory", {
+    stock: true,
+    admin: true,
+    products: [
+      {
+        ...product,
+        listings: [
+          {
+            itemId: "MLB10001",
+            variationId: "10",
+            thumbnail: "https://mlstatic.com.example.com/erro",
+            permalink: "https://mercadolivre.com.br.example.com/erro",
+          },
+        ],
+      },
+      {
+        ...product,
+        _id: "sku2",
+        listings: [
+          { itemId: "MLB20002", variationId: "", issue: "Divergente", thumbnail: official },
+        ],
+      },
+      { ...product, _id: "sku3", thumbnail: "http://http2.mlstatic.com/local.jpg" },
+      { ...product, _id: "sku4", listings: [{ itemId: "MLB40004", variationId: "" }] },
+    ],
+  })
+  const { container } = show("stock")
+  await waitFor(() => expect(container.querySelectorAll("article img")).toHaveLength(2))
+  expect(request).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledWith(
+    "/api/ml/workspace-item-images?organizationId=company&ids=MLB40004",
+    expect.anything(),
+  )
+  expect(screen.getByText(/Revisar vínculo/)).toBeTruthy()
+  expect(container.querySelector("article a")).toBeNull()
+  const cards = container.querySelectorAll("article")
+  expect(cards[0].querySelector("img")).toBeNull()
+  expect(cards[1].querySelector("img")).toBeNull()
+  expect(cards[2].querySelector("img")?.src).toBe("https://http2.mlstatic.com/local.jpg")
+  expect(cards[3].querySelector("img")?.src).toBe(official)
 })
 it("mantém as pendências no painel e recupera as sugestões quando a consulta volta", () => {
   mock.queries.set("ops:queue", {

@@ -6,6 +6,7 @@ import { requireActiveOrg, hasOrgPermission, type ActiveOrg } from "./tenant"
 import { bindFile, openTask, closeTask } from "./ops"
 import { registerPurchase } from "./cardsCore"
 import { paymentMethod } from "./supplySchema"
+import { fullAccount } from "./fullAccount"
 
 type Ctx = QueryCtx | MutationCtx
 type Product = Doc<"supplyInventory">
@@ -231,6 +232,7 @@ export const product = mutation({
     coverageDays: v.optional(v.number()),
     legacyId: v.optional(v.id("stockProducts")),
     count: v.optional(v.number()),
+    openingCount: v.optional(v.number()),
     unitCents: v.optional(v.number()),
     fileId: file,
   },
@@ -289,6 +291,14 @@ export const product = mutation({
         quantity = number(args.count)
         unitCost = row.unitCost > 0 && Number.isFinite(row.unitCost) ? row.unitCost : undefined
       }
+      // count pins the original record. A verified count is the new balance, never a delta.
+      if (args.openingCount !== undefined) {
+        check(
+          admin(org) && args.fileId,
+          "O saldo inicial exige administrador e prova da conferência.",
+        )
+        quantity = number(args.openingCount)
+      }
       if (args.unitCents !== undefined) {
         check(admin(org), "Somente a administração define o custo inicial.")
         unitCost = money(args.unitCents) / 100
@@ -313,7 +323,7 @@ export const product = mutation({
         updatedAt: Date.now(),
         legacyId: args.legacyId,
       })
-      if (args.legacyId && args.fileId) {
+      if ((args.legacyId || args.openingCount !== undefined) && args.fileId) {
         await attach(ctx, org, args.fileId, "evidence", id)
         await ctx.db.insert("supplyMovements", {
           ...actor(org),
@@ -321,7 +331,10 @@ export const product = mutation({
           kind: "opening",
           before: 0,
           after: quantity,
-          reason: "Saldo de abertura conferido",
+          reason:
+            args.legacyId && args.count !== quantity
+              ? `Saldo de abertura conferido: ${quantity} un. Saldo antigo: ${args.count} un.`
+              : "Saldo de abertura conferido",
           fileId: args.fileId,
           version: 1,
         })
@@ -1012,6 +1025,31 @@ export const inventory = query({
       .query("supplyInventory")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
       .take(501)
+    const sellerId =
+      stock(o) && list.length
+        ? (await fullAccount(ctx, { organizationId })).account?.mlUserId
+        : undefined
+    const links = sellerId
+      ? await ctx.db
+          .query("fullLinks")
+          .withIndex("by_organizationId_and_sellerId", (q) =>
+            q.eq("organizationId", organizationId).eq("sellerId", sellerId),
+          )
+          .take(1001)
+      : []
+    type Listing = Pick<
+      Doc<"fullLinks">,
+      "itemId" | "variationId" | "permalink" | "thumbnail" | "issue"
+    >
+    const byProduct = new Map<Product["_id"], Listing[]>()
+    for (const { productId, itemId, variationId, thumbnail, permalink, issue } of links.slice(
+      0,
+      1000,
+    )) {
+      const matches = byProduct.get(productId) ?? []
+      matches.push({ itemId, variationId, thumbnail, permalink, issue })
+      byProduct.set(productId, matches)
+    }
     const products = await Promise.all(
       list.slice(0, 500).map(async (p) => {
         const reserved = p.reserved + (await storeReserved(ctx, p))
@@ -1043,6 +1081,7 @@ export const inventory = query({
           incoming: pending.length > 100 ? null : visible.reduce((n, r) => n + r.pending, 0),
           unitCost: finance(o) ? p.unitCost : undefined,
           pendingCost: finance(o) ? p.pendingCost : undefined,
+          listings: byProduct.get(p._id),
         }
       }),
     )
@@ -1052,7 +1091,7 @@ export const inventory = query({
       finance: finance(o),
       purchasing: purchasing(o),
       products,
-      truncated: list.length > 500,
+      truncated: list.length > 500 || links.length > 1000,
     }
   },
 })

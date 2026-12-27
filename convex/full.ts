@@ -7,6 +7,7 @@ import { bindFile, closeTask, openTask, requireApproved } from "./ops"
 import { recordSupplyMovement, storeReserved, syncLinkedCost } from "./supply"
 import { localDay, replenish, transfer } from "../lib/mercadolivre/full-planning"
 import { fullAccount } from "./fullAccount"
+import { requireIntegrationServerKey } from "./integrationAccess"
 
 const scoped = { organizationId: v.id("organizations") }
 const editable = { ...scoped, id: v.id("fullRemittances"), version: v.number() }
@@ -499,12 +500,29 @@ export const retry = mutation({
     await ctx.scheduler.runAfter(0, internal.fullSync.sync, { id: c._id })
   },
 })
+export const linkSource = query({
+  args: { ...scoped, productId: v.id("supplyInventory") },
+  handler: async (ctx, a) => {
+    await access(ctx, a.organizationId, true)
+    const p = await product(ctx, a.organizationId, a.productId)
+    return { sku: p.sku, sellerId: await seller(ctx, a.organizationId) }
+  },
+})
 export const link = mutation({
   args: {
     ...scoped,
     productId: v.id("supplyInventory"),
     itemId: v.string(),
     variationId: v.string(),
+    listing: v.optional(
+      v.object({
+        serverKey: v.string(),
+        sellerId: v.string(),
+        sku: v.string(),
+        thumbnail: v.optional(v.string()),
+        permalink: v.optional(v.string()),
+      }),
+    ),
   },
   handler: async (ctx, a) => {
     const actor = await access(ctx, a.organizationId, true)
@@ -515,6 +533,23 @@ export const link = mutation({
     const variationId = a.variationId.trim()
     if (!/^MLB\d{4,20}$/.test(itemId) || !/^\d{0,24}$/.test(variationId))
       throw Error("Informe MLB e a variação numérica quando houver.")
+    if (a.listing) {
+      requireIntegrationServerKey(a.listing.serverKey)
+      const { sku, sellerId: source, thumbnail, permalink } = a.listing
+      if (source !== sellerId || !sku || sku !== p.sku) throw Error("Confira o vendedor e o SKU.")
+      if (
+        thumbnail !== undefined &&
+        (thumbnail.length > 1024 ||
+          !/^https:\/\/(?:[a-z0-9-]+\.)*mlstatic\.com\/[^\s\\]+$/i.test(thumbnail))
+      )
+        throw Error("Foto inválida.")
+      if (
+        permalink !== undefined &&
+        (permalink.length > 2048 ||
+          !/^https:\/\/(?:[a-z0-9-]+\.)*mercadolivre\.com\.br\/[^\s\\]+$/i.test(permalink))
+      )
+        throw Error("Endereço de anúncio inválido.")
+    }
     const old = await ctx.db
       .query("fullLinks")
       .withIndex("by_organizationId_and_sellerId_and_itemId_and_variationId", (q) =>
@@ -533,8 +568,11 @@ export const link = mutation({
       variationId,
       sellerId,
       createdBy: actor.authUserId,
+      thumbnail: a.listing?.thumbnail,
+      permalink: a.listing?.permalink,
     })
-    await syncLinkedCost(ctx, actor, p, itemId, variationId)
+    // Catalog matching is independent of the physical stock count and cost ledger.
+    if (!a.listing) await syncLinkedCost(ctx, actor, p, itemId, variationId)
     const cfg = await syncConfig(ctx, a.organizationId)
     if (cfg) await ctx.db.patch(cfg._id, { historyAt: undefined })
   },
