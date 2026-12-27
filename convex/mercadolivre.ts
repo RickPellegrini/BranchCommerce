@@ -1,5 +1,5 @@
 import { v } from "convex/values"
-import { requireIntegrationServerKey } from "./integrationAccess"
+import { requireIntegrationServerKey, workspaceMlAccount } from "./integrationAccess"
 
 import { mutation, query } from "./_generated/server"
 import type { Id } from "./_generated/dataModel"
@@ -23,6 +23,22 @@ async function resolveIntegrationScope(
   return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
+// Never let an existing automation follow a relink or an older credential
+// that becomes the first row after an administrator disconnects the account.
+async function pauseFull(ctx: MutationCtx, scope: IntegrationScope) {
+  const cfg = await ctx.db
+    .query("fullConfig")
+    .withIndex("by_organizationId", (q) => q.eq("organizationId", scope.organizationId))
+    .unique()
+  if (cfg?.enabled)
+    await ctx.db.patch(cfg._id, {
+      enabled: false,
+      busyUntil: undefined,
+      actor: scope.appUserId,
+      updatedAt: Date.now(),
+    })
+}
+
 export const getConnectionByAppUser = query({
   args: {
     appUserId: v.optional(v.string()),
@@ -32,10 +48,7 @@ export const getConnectionByAppUser = query({
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
     const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
-    return ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
-      .first()
+    return workspaceMlAccount(ctx, scope.organizationId)
   },
 })
 
@@ -44,10 +57,7 @@ export const getConnectionByMlUser = query({
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
     const scope = await resolveIntegrationScope(ctx, "marketplace:view")
-    const account = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
-      .first()
+    const account = await workspaceMlAccount(ctx, scope.organizationId)
     return account?.mlUserId === args.mlUserId ? account : null
   },
 })
@@ -58,10 +68,7 @@ export const getAnyConnection = query({
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
     const scope = await resolveIntegrationScope(ctx, "marketplace:view")
-    return ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
-      .first()
+    return workspaceMlAccount(ctx, scope.organizationId)
   },
 })
 
@@ -92,14 +99,10 @@ export const upsertConnection = mutation({
       throw new Error("Conta marketplace ja vinculada a outra empresa.")
     }
     const now = Date.now()
-    const existing = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (queryBuilder) =>
-        queryBuilder.eq("organizationId", scope.organizationId),
-      )
-      .first()
+    const existing = await workspaceMlAccount(ctx, scope.organizationId)
 
     if (existing) {
+      if (existing.mlUserId !== args.mlUserId) await pauseFull(ctx, scope)
       await ctx.db.patch(existing._id, {
         mlUserId: args.mlUserId,
         accessToken: args.accessToken,
@@ -146,12 +149,7 @@ export const updateTokens = mutation({
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
     const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
-    const existing = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (queryBuilder) =>
-        queryBuilder.eq("organizationId", scope.organizationId),
-      )
-      .first()
+    const existing = await workspaceMlAccount(ctx, scope.organizationId)
 
     if (!existing || !args.accountId || existing._id !== args.accountId) {
       throw new Error("Conta do Mercado Livre nao conectada.")
@@ -173,17 +171,13 @@ export const disconnectConnection = mutation({
   args: { appUserId: v.optional(v.string()), organizationId: v.optional(v.id("organizations")) },
   handler: async (ctx, args) => {
     const scope = await resolveIntegrationScope(ctx, "integrations:manage", args.organizationId)
-    const existing = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (queryBuilder) =>
-        queryBuilder.eq("organizationId", scope.organizationId),
-      )
-      .first()
+    const existing = await workspaceMlAccount(ctx, scope.organizationId)
 
     if (!existing) {
       return { removed: false }
     }
 
+    await pauseFull(ctx, scope)
     await ctx.db.delete(existing._id)
     return { removed: true }
   },

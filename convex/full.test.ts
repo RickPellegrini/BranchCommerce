@@ -2,6 +2,7 @@
 // Generated test fixtures only. All records belong to a disposable synthetic database.
 import { convexTest } from "convex-test"
 import { expect, it, vi } from "vitest"
+import type { Id } from "./_generated/dataModel"
 import { api, internal } from "./_generated/api"
 import schema from "./schema"
 import { movement, lines, operationPayload } from "../lib/mercadolivre/full-api"
@@ -207,8 +208,7 @@ async function automation(live: boolean) {
   return { ...s, id, lease, created, record }
 }
 it.each([
-  { scenario: "two sellers in one company", otherCompany: false, extraSeller: "84" },
-  { scenario: "two connections for one seller", otherCompany: false, extraSeller: sellerId },
+  { scenario: "Full configuration for a different seller", otherCompany: false, extraSeller: "84" },
   { scenario: "one seller in two companies", otherCompany: true, extraSeller: sellerId },
 ])(
   "keeps Full readable and blocks automatic stock changes with $scenario",
@@ -241,6 +241,7 @@ it.each([
         updatedAt: Date.now(),
       }),
     )
+    if (!otherCompany) await t.run((ctx) => ctx.db.patch(id, { sellerId: extraSeller }))
     expect(await alerts()).toEqual([])
     expect(await view()).toMatchObject({
       accountConflict: true,
@@ -266,7 +267,7 @@ it.each([
 
     await t.run(async (ctx) => {
       await ctx.db.delete(duplicate)
-      await ctx.db.patch(id, { busyUntil: lease })
+      await ctx.db.patch(id, { busyUntil: lease, sellerId })
     })
     expect(await view()).toMatchObject({ sellerId, accountConflict: false })
     expect(await alerts()).toEqual([suggestion])
@@ -274,6 +275,80 @@ it.each([
     expect(await stock()).toMatchObject({ quantity: 94, version: 2 })
   },
 )
+function legacyAccount(organizationId: Id<"organizations">, mlUserId = sellerId) {
+  const now = Date.now()
+  return {
+    organizationId,
+    mlUserId,
+    appUserId: "user-old",
+    accessToken: "old",
+    refreshToken: "test",
+    createdAt: now,
+    updatedAt: now,
+    expiresAt: now + 900000,
+    expiresIn: 900,
+  }
+}
+it.each(["42", "84"])(
+  "keeps the Settings account for the same company's legacy link %s",
+  async (legacySeller) => {
+    const { t, owner, organizationId, id, stock, record } = await automation(true)
+    const primaryId = await t.run(async (ctx) => {
+      const first = await ctx.db.query("mercadoLivreAccounts").unique()
+      await ctx.db.insert("mercadoLivreAccounts", legacyAccount(organizationId, legacySeller))
+      const link = await ctx.db.query("fullLinks").unique()
+      await ctx.db.patch(link!._id, { checkedAt: Date.now(), suggested: 4 })
+      return first!._id
+    })
+    const serverKey = "test-server-key"
+    vi.stubEnv("STORE_SERVER_KEY", serverKey)
+    try {
+      const current = await owner.query(api.mercadolivre.getConnectionByAppUser, {
+        organizationId,
+        serverKey,
+      })
+      expect(current?._id).toBe(primaryId)
+      expect(await owner.query(api.full.dashboard, { organizationId })).toMatchObject({
+        sellerId: current?.mlUserId,
+        accountConflict: false,
+      })
+      expect(await owner.query(api.full.alerts, { organizationId })).toHaveLength(1)
+      for (const user of [sellerId, "84"])
+        await t.mutation(api.fullChanges.notice, {
+          sellerId: user,
+          resource: "/orders/" + user,
+          serverKey,
+        })
+      const inbox = await t.run((ctx) => ctx.db.query("fullInbox").take(2))
+      expect(inbox.map((row) => row.sellerId)).toEqual([sellerId])
+      await t.run((ctx) => ctx.db.patch(id, { busyUntil: undefined }))
+      const job = await t.mutation(internal.fullChanges.start, { id })
+      expect(job?.account._id).toBe(primaryId)
+      await owner.mutation(api.mercadolivre.disconnectConnection, { organizationId })
+      expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ enabled: false })
+      await record("sent", 1)
+      expect(await stock()).toMatchObject({ quantity: 100 })
+      expect(await t.mutation(internal.fullChanges.start, { id })).toBeNull()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  },
+)
+it("rejects a shared seller even when two legacy rows hide another company", async () => {
+  const { t, owner, organizationId, record, stock } = await automation(true)
+  const other = t.withIdentity({ subject: "other", issuer: "https://full.test" })
+  const second = await other.mutation(api.organizations.createOwned, { name: "Other" })
+  await t.run(async (ctx) => {
+    await ctx.db.insert("mercadoLivreAccounts", legacyAccount(organizationId))
+    await ctx.db.insert("mercadoLivreAccounts", legacyAccount(second))
+  })
+  expect(await owner.query(api.full.dashboard, { organizationId })).toMatchObject({
+    sellerId: "",
+    accountConflict: true,
+  })
+  await record("sent", 1)
+  expect(await stock()).toMatchObject({ quantity: 100 })
+})
 it("never writes simulated and historical events, Full orders, or expired workers to local stock", async () => {
   const { owner, t, id, record, stock, created, organizationId } = await automation(false)
   await record("sent", 1)
