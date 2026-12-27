@@ -1,6 +1,7 @@
 // Search results only. Everything is derived locally from the displayed cards.
 ;(() => {
-  if (!/^(?:(?:lista|www|m)\.)?mercadolivre\.com\.br$/.test(location.hostname)) return
+  const demo = globalThis.BranchHunterDemo
+  if (!demo && !/^(?:(?:lista|www|m)\.)?mercadolivre\.com\.br$/.test(location.hostname)) return
   const page = globalThis.BranchHunterPageUtils
   const gridSelector = ".ui-search-layout"
   const itemSelector = ".ui-search-layout__item"
@@ -26,7 +27,7 @@
     let kind = null
     for (const a of choices) {
       try {
-        const url = new URL(a.href, location.href)
+        const url = new URL(demo ? a.dataset.sampleUrl : a.href, location.href)
         const next = page.searchType(url)
         if (next && kind && kind !== next) return null
         if (next) kind = next

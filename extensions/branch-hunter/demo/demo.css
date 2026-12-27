@@ -1,0 +1,248 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f6f8f5;
+  font:
+    16px/1.45 system-ui,
+    sans-serif;
+  color: #14382b;
+}
+.top {
+  background: #102f26;
+  color: #fff;
+}
+.bar,
+.brand,
+nav {
+  display: flex;
+  align-items: center;
+}
+.bar,
+main {
+  width: min(1110px, 91%);
+  margin: auto;
+}
+.bar {
+  min-height: 74px;
+  gap: 24px;
+}
+.brand {
+  font-size: 21px;
+  font-weight: 730;
+  letter-spacing: -0.8px;
+  gap: 11px;
+}
+.demo {
+  color: #ccdfd6;
+  font-size: 14px;
+  padding-left: 24px;
+  border-left: 1px solid #446154;
+}
+nav {
+  gap: 5px;
+  margin-left: auto;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+nav a {
+  font-weight: 600;
+  font-size: 14px;
+  border-radius: 9px;
+  padding: 9px 19px;
+  color: #d9e9de;
+}
+[aria-current] {
+  background: #294b3c;
+  color: #c7f3a3;
+}
+.product {
+  display: grid;
+  grid-template-columns: 1fr 490px;
+  gap: 8%;
+  align-items: center;
+  min-height: calc(100vh - 74px);
+  padding-block: 6px;
+}
+.panel,
+.intro {
+  min-width: 0;
+}
+.intro {
+  padding-left: 16px;
+}
+.back {
+  font-weight: 550;
+  font-size: 14px;
+  color: #356450;
+}
+.image {
+  background-image: url("fones.webp");
+  background-size: 200% 200%;
+  aspect-ratio: 1;
+  mix-blend-mode: multiply;
+}
+.intro .image {
+  width: min(370px, 100%);
+  margin: -4px auto 0;
+}
+[data-model="1"] {
+  background-position: 100% 0;
+}
+[data-model="2"] {
+  background-position: 0 100%;
+}
+[data-model="3"] {
+  background-position: 100% 100%;
+}
+#color,
+.copy span {
+  color: #4e7162;
+  font-size: 13px;
+  font-weight: 650;
+}
+h1 {
+  margin: 4px 0 8px;
+  font-size: clamp(26px, 2.8vw, 42px);
+  letter-spacing: -1.45px;
+  line-height: 1.18;
+}
+strong {
+  font-size: 26px;
+  letter-spacing: -0.7px;
+  font-weight: 650;
+}
+#productPrice {
+  color: #136a48;
+}
+p {
+  margin: 12px 0 0;
+  color: #4c655b;
+  max-width: 425px;
+  font-size: 16px;
+}
+.search {
+  padding: 49px 0;
+}
+.search p {
+  max-width: none;
+  margin-bottom: 36px;
+}
+ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding: 0;
+  list-style: none;
+  margin-top: 22px;
+}
+.poly-card {
+  height: 100%;
+  position: relative;
+  border: 1px solid #dce6e0;
+  border-radius: 18px;
+  overflow: hidden;
+  background: white;
+  box-shadow: 0 3px 7px #17372706;
+}
+.poly-card:hover {
+  border-color: #347659;
+}
+.poly-card__portada {
+  padding: 28px 11px 6px;
+  background: #eef3ef;
+}
+.copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 19px;
+}
+.copy a {
+  font-size: 17px;
+  letter-spacing: -0.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.copy a:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.copy strong {
+  font-size: 23px;
+  color: #136a48;
+  margin-top: 6px;
+}
+@media (max-width: 1030px) {
+  .product {
+    gap: 3%;
+    grid-template-columns: 1fr min(50%, 490px);
+  }
+  ul {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 800px) {
+  .bar {
+    flex-wrap: wrap;
+    gap: 9px;
+    padding: 12px 0;
+  }
+  .demo {
+    order: 3;
+    flex-basis: 100%;
+    padding: 0;
+    border: 0;
+  }
+  .product {
+    display: block;
+    width: min(490px, 92%);
+  }
+  .intro {
+    padding: 0;
+  }
+  .intro .image {
+    width: 110px;
+    float: right;
+  }
+  .brand {
+    font-size: 17px;
+  }
+  nav a {
+    padding: 7px;
+    font-size: 13px;
+  }
+  .search {
+    padding: 32px 0;
+  }
+  .copy {
+    padding: 11px;
+  }
+  .copy a {
+    font-size: 15px;
+  }
+  .copy strong {
+    font-size: 19px;
+  }
+  .poly-card__portada {
+    padding: 30px 4px 0;
+  }
+  ul {
+    gap: 10px;
+  }
+}
+@media (max-width: 375px) {
+  .bar nav {
+    margin-left: 0;
+  }
+  ul {
+    grid-template-columns: 1fr;
+  }
+}

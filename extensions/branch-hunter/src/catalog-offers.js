@@ -139,7 +139,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden><b>Estoque</b> · A cada abertura, a consulta começa em 1 e avança até 100. O número é a quantidade informada para o anúncio ou o limite de compra confirmado para este destino. Passe o mouse para ver a origem. O traço (—) indica que ainda não foi possível confirmar a quantidade. Aceitar 100 unidades, por si só, não confirma o total. Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden><b>Estoque</b> · ${limits ? "A cada abertura, a consulta começa em 1 e avança até 100. O número é a quantidade informada para o anúncio ou o limite de compra confirmado para este destino. Passe o mouse para ver a origem. O traço (—) indica que ainda não foi possível confirmar a quantidade. Aceitar 100 unidades, por si só, não confirma o total." : "A quantidade aparece quando há um valor exato informado para a oferta. Um traço (—) indica que a quantidade não foi confirmada."} Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -1433,7 +1433,7 @@
       $("offersTitle").textContent = "Concorrentes do catálogo"
       status.textContent = "Consultando ofertas…"
       $("offerTime").textContent = ""
-      $("stockProgress").textContent = "Testando 1 un."
+      $("stockProgress").textContent = limits ? "Testando 1 un." : ""
       const progressLabel = $("modeProgress")
       if (progressLabel) progressLabel.textContent = ""
       function showProgress({ state, requests, total }) {

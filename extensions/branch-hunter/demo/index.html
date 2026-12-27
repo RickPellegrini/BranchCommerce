@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Branch Hunter · Demonstração</title>
+    <link rel="stylesheet" href="demo.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="bar">
+        <div class="brand">
+          <img src="../icons/icon-48.png" width="36" height="36" alt="" />Branch Hunter
+        </div>
+        <span class="demo">Demonstração · Dados fictícios</span>
+        <nav>
+          <a href="index.html" aria-current="page">Simulador</a><a href="busca.html">Busca</a>
+        </nav>
+      </div>
+    </header>
+    <main class="product">
+      <section class="intro">
+        <a class="back" href="busca.html">← &nbsp;Ver todos os modelos</a>
+        <div class="image" role="img" aria-label="Fone de ouvido sem fio"></div>
+        <div class="desc">
+          <span id="color"></span>
+          <h1 class="ui-pdp-title"></h1>
+          <strong id="productPrice"></strong>
+          <p id="tip"></p>
+        </div>
+      </section>
+      <section class="panel"><div class="ui-pdp-price"></div></section>
+    </main>
+    <script src="demo.js"></script>
+    <script src="../src/domain/profit-core.js"></script>
+    <script src="../src/domain/shipping-reference.js"></script>
+    <script src="../src/ml-page-utils.js"></script>
+    <script src="../src/offer-stock.js"></script>
+    <script src="../src/offer-logistics.js"></script>
+    <script src="../src/shipping-components.js"></script>
+    <script src="../src/shipping-report.js"></script>
+    <script src="../src/shipping-records.js"></script>
+    <script src="../src/shipping-selected.js"></script>
+    <script src="../src/offer-flex.js"></script>
+    <script src="../src/offer-page.js"></script>
+    <script src="../src/catalog-offers.js"></script>
+    <script src="../src/content-script.js"></script>
+  </body>
+</html>

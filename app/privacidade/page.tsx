@@ -2,7 +2,7 @@ import Link from "next/link"
 
 export const metadata = {
   title: "Política de privacidade",
-  description: "Política de privacidade do Branch Commerce.",
+  description: "Política de privacidade do Branch Commerce e da extensão Branch Hunter.",
 }
 
 export default function PrivacyPage() {
@@ -16,7 +16,10 @@ export default function PrivacyPage() {
           <h1 className="text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
             Política de privacidade
           </h1>
-          <p>Última atualização: 15 de julho de 2026.</p>
+          <p>Atualizada em 27 de dezembro de 2026.</p>
+          <a href="#branch-hunter" className="inline-flex font-semibold text-primary underline">
+            Ver como a extensão Branch Hunter usa seus dados
+          </a>
         </header>
 
         <section>
@@ -81,6 +84,84 @@ export default function PrivacyPage() {
             Esta política pode ser atualizada para refletir mudanças no produto ou na legislação.
             Para dúvidas de privacidade, utilize a área Conta e privacidade dentro da plataforma.
           </p>
+        </section>
+
+        <section
+          id="branch-hunter"
+          aria-labelledby="titulo-branch-hunter"
+          className="scroll-mt-6 space-y-5 border-t pt-8"
+        >
+          <h2 id="titulo-branch-hunter" className="text-lg font-semibold text-foreground">
+            7. Extensão Branch Hunter para Chrome
+          </h2>
+          <p>
+            A Branch Hunter ajuda você a analisar anúncios do Mercado Livre. Na busca, lê os links
+            dos resultados para distinguir anúncios de catálogo e tradicionais. Ao abrir um produto,
+            a extensão lê o endereço e o conteúdo da página e inicia a simulação de custos e lucro.
+          </p>
+          <p>
+            A demonstração acessível pelo ícone da extensão usa produtos, preços e vendedores
+            fictícios. Os cálculos e os filtros desse exemplo funcionam no navegador, sem consultar
+            sua empresa ou o Mercado Livre.
+          </p>
+          <div className="space-y-2">
+            <h3 className="font-semibold text-foreground">O que sai do navegador</h3>
+            <p>
+              Para consultar tarifas e frete, a extensão localiza uma única aba aberta da Branch
+              Commerce e usa a sessão já iniciada nela, sem ler sua senha. Confere a empresa ativa e
+              seu nível de acesso. Envia à Branch Commerce, por HTTPS, o identificador da empresa,
+              os códigos do anúncio, produto e variação, título, categoria, condição, medidas, peso,
+              opções de envio e o preço de venda, inclusive quando você o altera na simulação.
+            </p>
+            <p>
+              Ao selecionar <strong>Ver concorrentes</strong>, a extensão consulta a página de
+              ofertas e envia os códigos dos anúncios à Branch Commerce. A comparação pode exibir
+              preços, estoque, entregas, vendas, nomes públicos, identificadores, reputação, cidade
+              e estado dos vendedores.
+            </p>
+            <p>
+              A Branch Commerce consulta o Mercado Livre pela integração autorizada da empresa,
+              enviando os dados necessários para cada consulta. O Clerk autentica a sessão e o
+              Convex fornece os dados da empresa e as configurações de custo aplicáveis. A
+              infraestrutura de hospedagem pode registrar dados técnicos das requisições, como
+              endereço IP, horário e erros, para operar e proteger o serviço.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <h3 className="font-semibold text-foreground">O que fica no seu dispositivo</h3>
+            <p>
+              A calculadora usa localmente o custo de compra, o imposto e os valores manuais de
+              tarifa e frete que você digita. A extensão não envia esses campos junto com a cotação.
+            </p>
+            <p>
+              O histórico de ofertas fica no navegador, separado por conta, empresa e produto.
+              Guarda códigos de anúncios, horários, preços e, quando disponíveis, dados de estoque e
+              liderança. A consulta mostra as últimas seis horas e remove registros mais antigos no
+              próximo acesso ao histórico. Para apagar as observações de um produto, abra{" "}
+              <strong>Ver concorrentes</strong>, selecione <strong>Histórico</strong> e clique em{" "}
+              <strong>Apagar histórico deste produto</strong>.
+            </p>
+            <p>
+              O relatório de logística fica disponível na aba por até dez minutos ou até uma nova
+              consulta. Se você baixar o relatório, o arquivo com códigos dos anúncios, modalidades
+              de envio e detalhes da verificação fica no seu dispositivo até que você o exclua.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <h3 className="font-semibold text-foreground">Uso limitado dos dados</h3>
+            <p>
+              O uso e a transferência de dados pela Branch Hunter seguem a política de dados do
+              usuário da Chrome Web Store, inclusive os{" "}
+              <a
+                href="https://developer.chrome.com/docs/webstore/program-policies/limited-use?hl=pt-br"
+                className="font-semibold text-primary underline"
+              >
+                requisitos de uso limitado
+              </a>
+              . Usamos esses dados apenas para oferecer, manter, proteger e melhorar a análise de
+              anúncios. Não os vendemos nem os usamos para publicidade ou decisões de crédito.
+            </p>
+          </div>
         </section>
       </article>
     </main>

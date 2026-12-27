@@ -1,11 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "Branch Hunter",
-  "description": "Identifique anúncios de catálogo e tradicionais na busca e simule custos e lucro na página do produto do Mercado Livre.",
-  "version": "0.9.26",
+  "name": "Branch Hunter — Calculadora para Mercado Livre",
+  "description": "Simule custos, lucro e margem no Mercado Livre. Compare ofertas do catálogo e filtre anúncios na busca.",
+  "version": "0.9.27",
   "action": {
     "default_title": "Branch Hunter",
-    "default_popup": "popup/popup.html"
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "permissions": ["scripting"],
   "host_permissions": ["https://*.mercadolivre.com.br/*", "https://branchcommercehub.com/*"],
@@ -35,5 +41,11 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
 }

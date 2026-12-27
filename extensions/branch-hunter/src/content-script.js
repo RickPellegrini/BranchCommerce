@@ -1,9 +1,13 @@
 ;(() => {
   const hostId = "branch-hunter-v2"
   const page = globalThis.BranchHunterPageUtils
+  // Only the extension's bundled tutorial defines this adapter.
+  const demo = globalThis.BranchHunterDemo
+  const readOffer = () => (demo ? demo.offer : page.readOffer())
   const listing = ".ui-pdp-s-table, .ui-pdp-s-table__row, .ui-search-layout__item, .poly-card"
   let currentHref, currentType
   function productType() {
+    if (demo) return demo.type
     if (currentHref !== location.href) {
       currentHref = location.href
       currentType = page.productType(new URL(currentHref))
@@ -16,6 +20,7 @@
     Number.isFinite(n) ? n.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + "%" : "—"
   const request = async (type, params) => {
     try {
+      if (demo) return await demo.request(type, params)
       return await chrome.runtime.sendMessage({ type, params })
     } catch {
       return { ok: false, error: "Recarregue a página do anúncio para reconectar a extensão." }
@@ -287,6 +292,10 @@
     })
     anchor.insertAdjacentElement("afterend", host)
     const $ = (key) => shadow.getElementById(key)
+    if (demo) {
+      $("cost").value = demo.cost
+      $("tax").value = "4"
+    }
     const written = new Set()
     let plan = "gold_special",
       quotes = {},
@@ -476,7 +485,8 @@
           "physical",
           "specification",
         ].includes(estimate?.source)
-      $("freightSource").textContent = describeFreight(estimate)
+      $("freightSource").textContent =
+        demo && !custom ? "Valor de exemplo" : describeFreight(estimate)
       $("freightSource").classList.toggle("warning", !!guessed)
       $("freightLabel").textContent = custom
         ? "Frete informado"
@@ -598,12 +608,12 @@
       money,
       request,
       alive,
-      read: () => page.readOffer(),
+      read: () => readOffer(),
       company: () => item?.organizationId,
     })
     async function loadItem() {
       clearTimeout(timer)
-      const offer = page.readOffer()
+      const offer = readOffer()
       if (
         (reading.item_id && offer.item_id && reading.item_id !== offer.item_id) ||
         (reading.variation_id && reading.variation_id !== offer.variation_id)
@@ -656,7 +666,7 @@
       }
     }
     checkOffer = () => {
-      if (JSON.stringify(page.readOffer()) !== offerKey) void loadItem()
+      if (JSON.stringify(readOffer()) !== offerKey) void loadItem()
       else if (!written.has("price")) {
         const next = page.extractPriceFromPage()
         if (next > 0 && next !== lastPagePrice) {

@@ -1,6 +1,8 @@
-# Branch Hunter 0.9.26
+# Branch Hunter 0.9.27
 
-Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.26 no cabeçalho da calculadora.
+Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.27 no cabeçalho da calculadora.
+
+Para testar sem conta, abra **Demonstração** no ícone da extensão. O simulador e a busca usam exemplos locais identificados, sem consultar a empresa nem o Mercado Livre. A loja recebe o ZIP público de `node scripts/pack-branch-hunter-store.mjs`, sem o módulo de conferência de limites da conta piloto.
 
 Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.
 
