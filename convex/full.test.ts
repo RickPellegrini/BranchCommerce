@@ -206,6 +206,74 @@ async function automation(live: boolean) {
     })
   return { ...s, id, lease, created, record }
 }
+it.each([
+  { scenario: "two sellers in one company", otherCompany: false, extraSeller: "84" },
+  { scenario: "two connections for one seller", otherCompany: false, extraSeller: sellerId },
+  { scenario: "one seller in two companies", otherCompany: true, extraSeller: sellerId },
+])(
+  "keeps Full readable and blocks automatic stock changes with $scenario",
+  async ({ otherCompany, extraSeller }) => {
+    const { t, owner, organizationId, productId, id, lease, stock, record } = await automation(true)
+    const view = () => owner.query(api.full.dashboard, { organizationId })
+    const alerts = () => owner.query(api.full.alerts, { organizationId })
+    await t.run(async (ctx) => {
+      const link = await ctx.db.query("fullLinks").unique()
+      await ctx.db.patch(link!._id, { checkedAt: Date.now(), suggested: 4 })
+    })
+    const suggestion = { productId, sku: "TESTSKU 127", kind: "transfer", quantity: 4 }
+    expect(await alerts()).toEqual([suggestion])
+    expect(await view()).toMatchObject({ sellerId, accountConflict: false })
+
+    const other = t.withIdentity({ subject: "other", issuer: "https://full.test" })
+    const extraOrg = otherCompany
+      ? await other.mutation(api.organizations.createOwned, { name: "Other" })
+      : organizationId
+    const duplicate = await t.run((ctx) =>
+      ctx.db.insert("mercadoLivreAccounts", {
+        organizationId: extraOrg,
+        appUserId: "https://full.test|other",
+        mlUserId: extraSeller,
+        accessToken: "test",
+        refreshToken: "test",
+        expiresIn: 900,
+        expiresAt: Date.now() + 900000,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    )
+    expect(await alerts()).toEqual([])
+    expect(await view()).toMatchObject({
+      accountConflict: true,
+      sellerId: "",
+      products: [{ productId, sku: "TESTSKU", available: 100 }],
+    })
+    if (otherCompany) {
+      expect(await other.query(api.full.dashboard, { organizationId: extraOrg })).toMatchObject({
+        accountConflict: true,
+        sellerId: "",
+        products: [],
+      })
+    }
+
+    // An existing worker must stop even if the conflict started during its lease.
+    await record("sent", 1)
+    expect(await stock()).toMatchObject({ quantity: 100, version: 1 })
+    await t.run((ctx) => ctx.db.patch(id, { busyUntil: undefined }))
+    expect(await t.mutation(internal.fullChanges.start, { id })).toBeNull()
+    await expect(
+      owner.mutation(api.full.configure, { organizationId, mode: "shadow" }),
+    ).rejects.toThrow()
+
+    await t.run(async (ctx) => {
+      await ctx.db.delete(duplicate)
+      await ctx.db.patch(id, { busyUntil: lease })
+    })
+    expect(await view()).toMatchObject({ sellerId, accountConflict: false })
+    expect(await alerts()).toEqual([suggestion])
+    await record("sent", 1)
+    expect(await stock()).toMatchObject({ quantity: 94, version: 2 })
+  },
+)
 it("never writes simulated and historical events, Full orders, or expired workers to local stock", async () => {
   const { owner, t, id, record, stock, created, organizationId } = await automation(false)
   await record("sent", 1)

@@ -26,6 +26,7 @@ import { fileKinds, type FileKind } from "@/lib/administrativo/ops-files"
 import { Button, Input, Section, PageHeader } from "./primitives"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { formatReais, useBusinessDay } from "./payable-notice"
+import { useFullRead } from "./use-full-read"
 
 type Props = { organizationId: Id<"organizations"> }
 type Queue = FunctionReturnType<typeof api.ops.queue>
@@ -105,7 +106,7 @@ export function OpsBell({ organizationId }: Props) {
 
 export function OpsOverview({ organizationId }: Props) {
   const data = useQuery(api.ops.queue, { organizationId })
-  const alerts = useQuery(api.full.alerts, { organizationId })
+  const { data: alerts, failed } = useFullRead("alerts", organizationId)
   if (!data) return null
   const count = attention(data)
   const a = alerts?.[0]
@@ -125,7 +126,16 @@ export function OpsOverview({ organizationId }: Props) {
         </div>
         <ArrowRight size={17} />
       </Link>
-      {a && (
+      {failed && (
+        <Link href="/reposicao">
+          <AlertTriangle size={21} />
+          <div>
+            <strong>Reposição</strong>
+            <p role="status">Sugestões indisponíveis no momento.</p>
+          </div>
+        </Link>
+      )}
+      {a && alerts && (
         <Link href="/reposicao">
           <PackageSearch size={21} />
           <div>

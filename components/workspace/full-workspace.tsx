@@ -19,6 +19,7 @@ import { localDay } from "@/lib/mercadolivre/full-planning"
 import { extractSheet, readSheet } from "@/lib/mercadolivre/full-sheet"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Section } from "./primitives"
+import { useFullRead } from "./use-full-read"
 import "./full-workspace.css"
 
 type Model = FunctionReturnType<typeof api.full.dashboard>
@@ -667,7 +668,7 @@ function Shipments(props: Props) {
               Mostrar envios cancelados
             </label>
           )}
-          {!data.sellerId && (
+          {!data.sellerId && !data.accountConflict && (
             <p>
               Conecte a conta do Mercado Livre para vincular o número oficial. Você já pode salvar
               rascunhos.
@@ -786,7 +787,13 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
         <div className="fl-stack">
           <div className="bc-row">
             <strong>
-              {live ? "Baixa automática ativa" : active ? "Simulação ativa" : "Automação pausada"}
+              {data.accountConflict
+                ? "Automação bloqueada"
+                : live
+                  ? "Baixa automática ativa"
+                  : active
+                    ? "Simulação ativa"
+                    : "Automação pausada"}
             </strong>
             <p>
               {cfg?.lastSync
@@ -830,7 +837,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
             {active && (
               <>
                 <Button
-                  disabled={busy}
+                  disabled={busy || !data.sellerId}
                   variant="outline"
                   onClick={() =>
                     run(() => change({ organizationId: o, mode: "refresh" }), "Consulta agendada.")
@@ -840,7 +847,13 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                 </Button>
                 {!live && (
                   <Button
-                    disabled={busy || !cfg.lastSync || !!cfg.lastError || data.failed.length > 0}
+                    disabled={
+                      busy ||
+                      !data.sellerId ||
+                      !cfg.lastSync ||
+                      !!cfg.lastError ||
+                      data.failed.length > 0
+                    }
                     onClick={() => {
                       if (
                         confirm(
@@ -866,7 +879,9 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
               </>
             )}
           </div>
-          {!data.sellerId && <p>Conecte o Mercado Livre em Integrações.</p>}
+          {!data.sellerId && !data.accountConflict && (
+            <p>Conecte o Mercado Livre em Integrações.</p>
+          )}
           <form
             className="fl-fields"
             onSubmit={(e) => {
@@ -1103,10 +1118,19 @@ function WorkspaceSession({
   organizationId: Props["organizationId"]
   section: "full" | "automation"
 }) {
-  const data = useQuery(api.full.dashboard, { organizationId })
+  const { data, failed: unavailable } = useFullRead("dashboard", organizationId)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
   const [failed, setFailed] = useState(false)
+  if (unavailable)
+    return (
+      <div className="bc-alert error" role="alert">
+        <p>Não foi possível carregar os envios e saldos do Full.</p>
+        <Button variant="outline" onClick={() => window.location.reload()}>
+          Tentar novamente
+        </Button>
+      </div>
+    )
   if (!data) return <p role="status">Carregando envios e saldos…</p>
   const run: Props["run"] = async (action, success) => {
     if (busy) return
@@ -1130,6 +1154,12 @@ function WorkspaceSession({
   const props = { organizationId, data, busy, run }
   return (
     <div className="bc-stack bc-full">
+      {data.accountConflict && (
+        <p role="alert" className="bc-alert fl-attention">
+          Há vínculos conflitantes com o Mercado Livre. A sincronização fica bloqueada até que a
+          administração revise a conexão.
+        </p>
+      )}
       {message && (
         <div
           role={failed ? "alert" : "status"}

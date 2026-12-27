@@ -6,6 +6,7 @@ import { hasOrgPermission, requireActiveOrg } from "./tenant"
 import { bindFile, closeTask, openTask, requireApproved } from "./ops"
 import { recordSupplyMovement, storeReserved, syncLinkedCost } from "./supply"
 import { localDay, replenish, transfer } from "../lib/mercadolivre/full-planning"
+import { fullAccount } from "./fullAccount"
 
 const scoped = { organizationId: v.id("organizations") }
 const editable = { ...scoped, id: v.id("fullRemittances"), version: v.number() }
@@ -25,10 +26,7 @@ async function access(ctx: Ctx, org: Org, admin = false) {
   return actor
 }
 async function seller(ctx: Ctx, org: Org) {
-  const account = await ctx.db
-    .query("mercadoLivreAccounts")
-    .withIndex("by_organization", (q) => q.eq("organizationId", org))
-    .unique()
+  const { account } = await fullAccount(ctx, { organizationId: org })
   return account?.mlUserId ?? ""
 }
 async function product(ctx: Ctx, org: Org, id: Product["_id"]) {
@@ -690,7 +688,8 @@ export const dashboard = query({
   args: scoped,
   handler: async (ctx, { organizationId: org }) => {
     const actor = await access(ctx, org)
-    const sellerId = await seller(ctx, org)
+    const { account, conflict: accountConflict } = await fullAccount(ctx, { organizationId: org })
+    const sellerId = account?.mlUserId ?? ""
     const admin = isAdmin(actor.role)
     const rows = await ctx.db
       .query("fullRemittances")
@@ -736,6 +735,7 @@ export const dashboard = query({
     return {
       admin,
       sellerId,
+      accountConflict,
       shipments,
       more: rows.length > 100,
       products,

@@ -6,6 +6,8 @@ import { getFunctionName } from "convex/server"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Id } from "./_generated/dataModel"
 import { SupplyWorkspace } from "../components/workspace/supply-workspace"
+import { OpsOverview } from "../components/workspace/ops-workspace"
+import { FullWorkspace } from "../components/workspace/full-workspace"
 
 const mock = vi.hoisted(() => ({
   mutation: vi.fn(),
@@ -13,6 +15,9 @@ const mock = vi.hoisted(() => ({
   orders: [] as unknown[],
 }))
 vi.mock("convex/react", () => ({
+  useQueries: ({ result }: { result: { query: Parameters<typeof getFunctionName>[0] } }) => ({
+    result: mock.queries.get(getFunctionName(result.query)),
+  }),
   useQuery: (ref: Parameters<typeof getFunctionName>[0], args: unknown) =>
     args === "skip" ? undefined : mock.queries.get(getFunctionName(ref)),
   usePaginatedQuery: () => ({ results: mock.orders, status: "Exhausted" }),
@@ -74,6 +79,44 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
+it("mantém as pendências no painel e recupera as sugestões quando a consulta volta", () => {
+  mock.queries.set("ops:queue", {
+    isManager: true,
+    rows: [{ status: "open", title: "Conferir remessa" }],
+  })
+  mock.queries.set("full:alerts", new Error("Falha privada"))
+  const view = render(createElement(OpsOverview, { organizationId }))
+  expect(screen.getByText("Conferir remessa")).toBeTruthy()
+  expect(screen.getByText(/Sugestões indisponíveis/)).toBeTruthy()
+  expect(screen.queryByText(/Falha privada/)).toBeNull()
+  mock.queries.set("full:alerts", [{ kind: "purchase", sku: "TESTE", quantity: 8 }])
+  view.rerender(createElement(OpsOverview, { organizationId }))
+  expect(screen.getByText(/TESTE · 8 un/)).toBeTruthy()
+  expect(screen.queryByText(/Sugestões indisponíveis/)).toBeNull()
+})
+it("preserva saldos se a consulta de sugestões cair com filtro ativo", () => {
+  mock.queries.set("full:alerts", [])
+  const view = show("stock")
+  fireEvent.change(screen.getByLabelText("Filtrar saldos"), { target: { value: "alert" } })
+  expect(screen.queryByText("35")).toBeNull()
+  mock.queries.set("full:alerts", new Error("Falha privada"))
+  view.rerender(createElement(SupplyWorkspace, { organizationId, section: "stock" }))
+  expect(screen.getByText("35")).toBeTruthy()
+  expect(screen.getByText(/Sugestões de reposição indisponíveis/)).toBeTruthy()
+  expect((screen.getByRole("option", { name: "Com sugestão" }) as HTMLOptionElement).disabled).toBe(
+    true,
+  )
+})
+it.each(["full", "automation"] as const)(
+  "isola erro de saldos na tela %s sem exibir saldo zero",
+  (section) => {
+    mock.queries.set("full:dashboard", new Error("Falha privada"))
+    render(createElement(FullWorkspace, { organizationId, section }))
+    expect(screen.getByRole("alert").textContent).toContain("Não foi possível carregar")
+    expect(screen.queryByText(/Falha privada/)).toBeNull()
+    expect(screen.getByRole("button", { name: "Tentar novamente" })).toBeTruthy()
+  },
+)
 it("mostra depósito sem custos e permite simular a conversão de caixas antes de salvar", () => {
   show("stock")
   expect(screen.queryByText("Custo médio")).toBeNull()

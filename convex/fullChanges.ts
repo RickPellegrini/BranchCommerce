@@ -8,6 +8,7 @@ import { storeReserved, recordSupplyMovement } from "./supply"
 import { requireOrgPermission } from "./tenant"
 import { requireIntegrationServerKey } from "./integrationAccess"
 import { localDay } from "../lib/mercadolivre/full-planning"
+import { fullAccount } from "./fullAccount"
 
 const id = v.id("fullConfig")
 const leaseArgs = { id, lease: v.number() }
@@ -22,10 +23,7 @@ async function active(ctx: MutationCtx, configId: Config["_id"], lease?: number)
     (await ctx.db.get(c.organizationId))?.status !== "active"
   )
     return null
-  const account = await ctx.db
-    .query("mercadoLivreAccounts")
-    .withIndex("by_ml_user", (q) => q.eq("mlUserId", c.sellerId))
-    .unique()
+  const { account } = await fullAccount(ctx, { sellerId: c.sellerId })
   if (!account || account.organizationId !== c.organizationId) return null
   return { c, account }
 }
@@ -48,10 +46,7 @@ export const notice = mutation({
       !/^\/(orders|shipments|stock\/fulfillment\/operations)\/\d{1,24}$/.test(a.resource)
     )
       return
-    const account = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_ml_user", (q) => q.eq("mlUserId", a.sellerId))
-      .unique()
+    const { account } = await fullAccount(ctx, { sellerId: a.sellerId })
     if (!account) return
     const cfg = await ctx.db
       .query("fullConfig")

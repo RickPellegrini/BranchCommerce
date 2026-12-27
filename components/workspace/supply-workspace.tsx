@@ -22,6 +22,7 @@ import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, PageHeader, Section } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
+import { useFullRead } from "./use-full-read"
 import "./supply.css"
 
 type Org = Id<"organizations">
@@ -1170,17 +1171,18 @@ function StockList({
   const [filter, setFilter] = useState("")
   const [status, setStatus] = useState("")
   const [history, setHistory] = useState("")
-  const alerts = useQuery(api.full.alerts, { organizationId })
+  const { data: alerts, failed } = useFullRead("alerts", organizationId)
+  const balanceFilter = status === "alert" && !alerts ? "" : status
   const free = (p: Product) => (p.quantity ?? 0) - (p.reserved ?? 0)
   const rows = inventory.products.filter(
     (p) =>
       normalize(sku(p) + " " + p.barcode).includes(normalize(filter)) &&
-      (!status ||
-        (status === "free" && free(p) > 0) ||
-        (status === "zero" && free(p) <= 0) ||
-        (status === "incoming" && !!p.incoming) ||
-        (status === "blocked" && (p.blocked || p.fullBlocked)) ||
-        (status === "alert" && alerts?.some((a) => a.productId === p._id))),
+      (!balanceFilter ||
+        (balanceFilter === "free" && free(p) > 0) ||
+        (balanceFilter === "zero" && free(p) <= 0) ||
+        (balanceFilter === "incoming" && !!p.incoming) ||
+        (balanceFilter === "blocked" && (p.blocked || p.fullBlocked)) ||
+        (balanceFilter === "alert" && alerts?.some((a) => a.productId === p._id))),
   )
   const current = inventory.products.find((x) => x._id === history)
   return (
@@ -1198,6 +1200,11 @@ function StockList({
         description="Livre é o saldo de unidades boas menos as reservas. O projetado soma as compras pendentes ao livre local."
         icon={<Boxes />}
       >
+        {failed && (
+          <p role="status" className="sp-warning">
+            Sugestões de reposição indisponíveis no momento. Os saldos continuam disponíveis.
+          </p>
+        )}
         <div className="sp-tools">
           <Search
             value={filter}
@@ -1206,7 +1213,7 @@ function StockList({
           />
           <select
             aria-label="Filtrar saldos"
-            value={status}
+            value={balanceFilter}
             onChange={(e) => setStatus(e.target.value)}
           >
             <option value="">Todos os saldos</option>
@@ -1214,7 +1221,9 @@ function StockList({
             <option value="zero">Sem saldo livre</option>
             <option value="incoming">A receber</option>
             <option value="blocked">Com bloqueio</option>
-            <option value="alert">Com sugestão</option>
+            <option value="alert" disabled={!alerts}>
+              Com sugestão
+            </option>
           </select>
           <Export
             onClick={() =>
