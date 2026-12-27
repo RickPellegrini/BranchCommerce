@@ -117,7 +117,6 @@ export function PlatformOrganizationsPage() {
                     {(
                       [
                         ["Embalagem", report.rule.pack],
-                        ["Embalagem Full", report.rule.full],
                         ["Flex / Turbo", report.rule.flex],
                       ] as const
                     ).map(([label, value]) => (

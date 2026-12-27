@@ -1201,7 +1201,8 @@ export const getMarketplaceCostDefaults = query({
       : entries.map(({ validFrom, packaging, packagingFull, taxRate, flexCost }) => ({
           validFrom,
           packaging,
-          packagingFull,
+          // Keep older clients and historical sales readable during the transition.
+          packagingFull: packagingFull ?? packaging,
           taxRate: taxRate ?? null,
           flexCost: flexCost ?? null,
         }))
@@ -1212,7 +1213,7 @@ export const setMarketplaceCostDefaults = mutation({
     organizationId: v.id("organizations"),
     validFrom: v.string(),
     packaging: v.number(),
-    packagingFull: v.number(),
+    packagingFull: v.optional(v.number()),
     taxRate: v.optional(v.number()),
     flexCost: v.optional(v.number()),
   },
@@ -1229,12 +1230,14 @@ export const setMarketplaceCostDefaults = mutation({
     )
       throw new Error("Data inválida.")
     if (
-      [args.packaging, args.packagingFull, args.flexCost, args.taxRate].some(
+      [args.packaging, args.flexCost, args.taxRate].some(
         (v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > 1e8),
       ) ||
       (args.taxRate !== undefined && args.taxRate > 100)
     )
       throw new Error("Valores inválidos.")
+    if (args.packagingFull !== undefined && args.packagingFull !== args.packaging)
+      throw new Error("A embalagem agora tem um único valor. Recarregue a página antes de salvar.")
     // Carry forward only values that were already effective on this date.
     const previous = await ctx.db
       .query("marketplaceCostDefaults")
@@ -1244,12 +1247,15 @@ export const setMarketplaceCostDefaults = mutation({
       .order("desc")
       .first()
     const record = {
-      ...args,
+      organizationId: org.organizationId,
+      validFrom: args.validFrom,
+      packaging: args.packaging,
       taxRate: args.taxRate ?? previous?.taxRate,
       flexCost: args.flexCost ?? previous?.flexCost,
       updatedAt: Date.now(),
     }
-    if (previous?.validFrom === args.validFrom) await ctx.db.patch(previous._id, record)
+    if (previous?.validFrom === args.validFrom)
+      await ctx.db.patch(previous._id, { ...record, packagingFull: undefined })
     else await ctx.db.insert("marketplaceCostDefaults", record)
   },
 })

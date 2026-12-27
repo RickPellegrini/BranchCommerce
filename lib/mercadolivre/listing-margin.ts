@@ -1,4 +1,4 @@
-import type { CostDefaults } from "./product-costs"
+import { defaultPackaging, type CostDefaults } from "./product-costs"
 
 export type ListingTerms = {
   id: string
@@ -131,14 +131,7 @@ export function listingMargin(
   const logistics = row.shipping?.logistic_type
   const flex = logistics === "self_service" || logistics === "turbo"
   const purchase = cents(current?.unitCost)
-  const packaging = cents(
-    current?.packaging ??
-      (logistics === "fulfillment"
-        ? defaults?.packagingFull
-        : logistics
-          ? defaults?.packaging
-          : null),
-  )
+  const packaging = cents(current?.packaging ?? defaultPackaging(defaults, logistics))
   const rate = amount(current?.taxRate ?? defaults?.taxRate)
   const tax =
     price != null && rate != null && rate <= 100

@@ -36,6 +36,29 @@ const versions = [
   { itemId: "MLB123", sku: "A", validFrom: "2026-12-10", unitCost: 12 },
 ]
 describe("product costs", () => {
+  it("applies the same packaging per unit to Full and Flex while keeping shipping separate", () => {
+    const s = make()
+    const facts = new Map([
+      ["1", { status: "delivered", cost: 10, logisticType: "fulfillment" }],
+      ["2", { status: "delivered", cost: 5, logisticType: "self_service" }],
+    ])
+    const unified = { validFrom: "2026-12-01", packaging: 0.5, taxRate: 4, flexCost: 12.9 }
+    const completed = summarizeCompleted(s, facts)
+    expect(summarizeProductCosts(s, completed, versions, [unified])).toMatchObject({
+      packaging: 2,
+      taxes: 8,
+      details: { "1": { packaging: 1, contract: 0 }, "2": { packaging: 1, contract: 12.9 } },
+    })
+    expect(
+      summarizeProductCosts(s, completed, versions, [
+        { ...unified, packagingFull: 0.3 },
+        { ...unified, validFrom: "2026-12-10" },
+      ]),
+    ).toMatchObject({ packaging: 1.6, details: { "1": { packaging: 0.6 }, "2": { packaging: 1 } } })
+    expect(
+      summarizeProductCosts(s, summarizeCompleted(s, shipments), versions, [unified]).packaging,
+    ).toBe(2)
+  })
   it("uses the cost effective on each sale date and quantity", () => {
     const s = make()
     expect(summarizeProductCosts(s, summarizeCompleted(s, shipments), versions)).toMatchObject({

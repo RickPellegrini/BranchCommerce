@@ -12,9 +12,19 @@ export type CostVersion = {
 export type CostDefaults = {
   validFrom: string
   packaging: number
-  packagingFull: number
+  packagingFull?: number
   taxRate: number | null
   flexCost: number | null
+}
+export function defaultPackaging(
+  rule: CostDefaults | null | undefined,
+  logistics: string | null | undefined,
+) {
+  if (!rule) return null
+  // Only legacy rules with two different amounts need the shipment type.
+  if (rule.packagingFull == null || rule.packagingFull === rule.packaging) return rule.packaging
+  if (!logistics) return null
+  return logistics === "fulfillment" ? rule.packagingFull : rule.packaging
 }
 const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" })
 const sum = (values: (number | null)[]) =>
@@ -70,13 +80,7 @@ export function summarizeProductCosts(
           : found
       const qty = line.quantity
       merchandise.push(price && qty != null ? cents(price.unitCost) * qty : null)
-      const pack =
-        price?.packaging ??
-        (logistics
-          ? logistics === "fulfillment"
-            ? rule?.packagingFull
-            : rule?.packaging
-          : undefined)
+      const pack = price?.packaging ?? defaultPackaging(rule, logistics)
       packaging.push(pack != null && qty != null ? cents(pack) * qty : null)
       const tax = price?.taxRate ?? rule?.taxRate
       taxes.push(

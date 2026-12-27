@@ -83,7 +83,7 @@ export const inspectCosts = mutation({
         ? {
             since: rule.validFrom,
             pack: rule.packaging,
-            full: rule.packagingFull,
+            full: rule.packagingFull ?? rule.packaging,
             tax: rule.taxRate ?? null,
             flex: rule.flexCost ?? null,
           }

@@ -663,16 +663,16 @@ it("devolve o SKU registrado no custo, mesmo quando o SKU atual do anúncio mudo
 })
 
 describe("Embalagem por empresa e SKU", () => {
-  const packaging = { packaging: 1.5, packagingFull: 0.5 }
+  const packaging = { packaging: 1.5, packagingFull: 1.5 }
 
-  it("salva apenas as embalagens sem assumir imposto ou Flex de outra empresa", async () => {
+  it("salva uma embalagem para todos os envios sem assumir imposto ou Flex de outra empresa", async () => {
     const { user1, user2 } = await setup()
     const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
     const otherId = (await user2.query(api.organizations.getCurrent, {}))!.organization._id
     const other = {
       validFrom: "2024-01-01",
       packaging: 2,
-      packagingFull: 1,
+      packagingFull: 2,
       taxRate: 5,
       flexCost: 8,
     }
@@ -680,7 +680,7 @@ describe("Embalagem por empresa e SKU", () => {
       organizationId: otherId,
       ...other,
     })
-    const first = { validFrom: "2024-02-01", ...packaging }
+    const first = { validFrom: "2024-02-01", packaging: 1.5 }
     await user1.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...first })
     await expect(
       user2.query(api.finance.getMarketplaceCostDefaults, { organizationId }),
@@ -689,11 +689,63 @@ describe("Embalagem por empresa e SKU", () => {
       user2.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...other }),
     ).rejects.toThrow()
     expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual([
-      { ...first, taxRate: null, flexCost: null },
+      { ...first, packagingFull: 1.5, taxRate: null, flexCost: null },
     ])
     expect(
       await user2.query(api.finance.getMarketplaceCostDefaults, { organizationId: otherId }),
     ).toEqual([other])
+  })
+
+  it("aceita o cliente antigo com valores iguais e rejeita divergências sem alterar a vigência", async () => {
+    const { user1 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const saved = { validFrom: "2024-01-01", ...packaging, taxRate: 4, flexCost: 9 }
+    await user1.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...saved })
+    for (const packagingFull of [0, 0.5]) {
+      await expect(
+        user1.mutation(api.finance.setMarketplaceCostDefaults, {
+          organizationId,
+          ...saved,
+          packaging: 2,
+          packagingFull,
+          taxRate: 5,
+        }),
+      ).rejects.toThrow(/recarregue/i)
+    }
+    expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual([
+      saved,
+    ])
+  })
+
+  it("mantém o custo Full histórico e aplica a embalagem única só na nova vigência", async () => {
+    const { user1 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const previous = {
+      validFrom: "2024-01-01",
+      packaging: 1.5,
+      packagingFull: 0.5,
+      taxRate: 4,
+      flexCost: 9,
+    }
+    await user1.run((ctx) =>
+      ctx.db.insert("marketplaceCostDefaults", { organizationId, ...previous, updatedAt: 1 }),
+    )
+    const next = { validFrom: "2024-02-01", packaging: 2.25 }
+    await user1.mutation(api.finance.setMarketplaceCostDefaults, { organizationId, ...next })
+    const record = await user1.run((ctx) =>
+      ctx.db
+        .query("marketplaceCostDefaults")
+        .withIndex("by_org_date", (q) =>
+          q.eq("organizationId", organizationId).eq("validFrom", next.validFrom),
+        )
+        .unique(),
+    )
+    expect(record).toMatchObject(next)
+    expect(record).not.toHaveProperty("packagingFull")
+    expect(await user1.query(api.finance.getMarketplaceCostDefaults, { organizationId })).toEqual([
+      { ...next, packagingFull: 2.25, taxRate: 4, flexCost: 9 },
+      previous,
+    ])
   })
 
   it("preserva valores da mesma data ou da última vigência anterior, inclusive zeros", async () => {
@@ -706,7 +758,7 @@ describe("Embalagem por empresa e SKU", () => {
       user1.mutation(api.finance.setMarketplaceCostDefaults, {
         organizationId,
         validFrom,
-        ...packaging,
+        packaging: 1.5,
         ...extra,
       })
 

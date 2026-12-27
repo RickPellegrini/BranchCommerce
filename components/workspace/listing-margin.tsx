@@ -188,12 +188,7 @@ export function ListingMargin({
         <div>
           <dt>
             Embalagem
-            {m.packaging !== null &&
-              (m.customPackaging
-                ? " · SKU"
-                : row.shipping?.logistic_type === "fulfillment"
-                  ? " · Padrão Full"
-                  : " · Padrão")}
+            {m.packaging !== null && (m.customPackaging ? " · SKU" : " · Padrão")}
           </dt>
           <dd>{currency(m.packaging)}</dd>
         </div>

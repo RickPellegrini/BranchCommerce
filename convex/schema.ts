@@ -186,7 +186,8 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     validFrom: v.string(),
     packaging: v.number(),
-    packagingFull: v.number(),
+    // Only historical rules may have a separate Full rate.
+    packagingFull: v.optional(v.number()),
     taxRate: v.optional(v.number()),
     flexCost: v.optional(v.number()),
     updatedAt: v.number(),
