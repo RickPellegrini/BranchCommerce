@@ -1,10 +1,10 @@
 import { v } from "convex/values"
 
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
-import { requireActiveOrg, requireOrgPermission } from "./tenant"
+import { requireOrgPermission } from "./tenant"
 
 async function resolveSettingsScope(ctx: QueryCtx | MutationCtx) {
-  const activeOrg = await requireActiveOrg(ctx)
+  const activeOrg = await requireOrgPermission(ctx, "integrations:manage")
   return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
@@ -30,7 +30,6 @@ export const upsert = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveSettingsScope(ctx)
-    await requireOrgPermission(ctx, "integrations:manage", scope.organizationId)
     const existing = await ctx.db
       .query("notifySettings")
       .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))

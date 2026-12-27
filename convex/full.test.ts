@@ -5,7 +5,13 @@ import { expect, it, vi } from "vitest"
 import type { Id } from "./_generated/dataModel"
 import { api, internal } from "./_generated/api"
 import schema from "./schema"
-import { movement, lines, operationPayload } from "../lib/mercadolivre/full-api"
+import {
+  movement,
+  lines,
+  operationPayload,
+  forwardShipment,
+  shipmentOrders,
+} from "../lib/mercadolivre/full-api"
 import { replenish, transfer } from "../lib/mercadolivre/full-planning"
 import { extractSheet } from "../lib/mercadolivre/full-sheet"
 
@@ -443,6 +449,169 @@ it("polls certified account and validates the item, shipment and history with si
     vi.unstubAllGlobals()
   }
 })
+it("uses the current shipment origin and rejects conflicting seller or shipment evidence", () => {
+  const current = {
+    id: 800,
+    origin: { sender_id: 42 },
+    logistic: { type: "self_service" },
+    status: "shipped",
+  }
+  expect(movement(sellerId, order, current)).toBe("sent")
+  expect(movement(sellerId, order, { ...current, logistic: { type: "fulfillment" } })).toBe("full")
+  expect(() => movement(sellerId, order, { ...current, sender_id: 84 })).toThrow()
+  expect(() => movement(sellerId, order, { ...current, id: 801 })).toThrow()
+  expect(() => movement(sellerId, order, { ...current, origin: {} })).toThrow()
+  expect(() => shipmentOrders([{ seller_id: 84, order_id: "100" }], sellerId)).toThrow()
+  expect(() => shipmentOrders(null, sellerId)).toThrow()
+  expect(() => forwardShipment([{ type: "return", id: 100 }])).toThrow()
+  expect(() =>
+    forwardShipment([
+      { type: "forward", id: 100 },
+      { type: "forward", id: 101 },
+    ]),
+  ).toThrow()
+})
+it("reads current shipment notifications, verifies every seller, and simulates each distinct order once", async () => {
+  const { id, created, t, stock, organizationId } = await automation(false)
+  await t.run(async (ctx) => {
+    await ctx.db.patch(id, { busyUntil: undefined, historyAt: Date.now() })
+    await ctx.db.insert("fullInbox", {
+      organizationId,
+      sellerId,
+      version: 1,
+      resource: "/shipments/800",
+      attempts: 0,
+    })
+  })
+  const response = { ...order, date_created: new Date(created).toISOString() }
+  const mock = vi.fn(async (path: string, init: RequestInit) => {
+    const url = new URL(path)
+    const headers = new Headers(init.headers)
+    if (url.pathname.startsWith("/shipments/") && headers.get("x-format-new") !== "true")
+      return new Response("require current format", { status: 400 })
+    if (url.pathname.endsWith("/orders") || url.pathname.endsWith("/shipments")) {
+      if (headers.get("X-New-Domain") !== "true") return new Response(null, { status: 400 })
+    }
+    const data: Record<string, unknown> = {
+      "/users/me": { id: 42 },
+      "/items/MLB12345": { id: itemId, seller_id: 42 },
+      "/orders/search": { paging: { total: 1 }, results: [response] },
+      "/shipments/800/orders": [
+        { order_id: 100, seller_id: 42 },
+        { order_id: "100", seller_id: "42" },
+        { order_id: 101, seller_id: 42 },
+        { order_id: 102, seller_id: 84 },
+      ],
+      "/orders/100": response,
+      "/orders/101": { ...response, id: 101, shipping: null },
+      "/orders/101/shipments": [
+        { type: "return", id: 999 },
+        { type: "forward", id: 800 },
+      ],
+      "/shipments/800": {
+        id: 800,
+        origin: { sender_id: "42" },
+        status: "shipped",
+        logistic: { type: "self_service" },
+      },
+    }
+    return Response.json(data[url.pathname])
+  })
+  vi.stubGlobal("fetch", mock)
+  try {
+    await t.action(internal.fullSync.sync, { id })
+    const cfg = await t.run((ctx) => ctx.db.get(id))
+    expect(cfg?.lastError).toBeUndefined()
+    expect(cfg?.cursor).toBeGreaterThan(0)
+    expect(await t.run((ctx) => ctx.db.query("fullInbox").first())).toBeNull()
+    const calls = mock.mock.calls.map(([path]) => new URL(path).pathname)
+    expect(calls.filter((p) => /^\/orders\/\d+$/.test(p))).toEqual(["/orders/100", "/orders/101"])
+    expect(calls).not.toContain("/shipments/999")
+    const records = await t.run((ctx) => ctx.db.query("fullOrderLines").take(4))
+    expect(records).toHaveLength(2)
+    expect(records.every((r) => r.kind === "sent" && r.state === "shadow")).toBe(true)
+    expect(await stock()).toMatchObject({ quantity: 100, reserved: 0, version: 1 })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+it.each([
+  ["missing key", undefined, "TOKEN_ENCRYPTION_KEY"],
+  ["mismatched key", "synthetic-key", "abrir a credencial"],
+  ["expired", "synthetic-key", "Renovação do acesso"],
+] as const)(
+  "diagnoses %s before network access without exposing secrets",
+  async (scenario, key, message) => {
+    const { id, t, stock } = await automation(false)
+    const credential = "Y2lwaGVydGV4dC1zeW50aGV0aWMtcHJpdmF0ZS1jcmVkZW50aWFsLWZvci10ZXN0"
+    await t.run(async (ctx) => {
+      await ctx.db.patch(id, { busyUntil: undefined })
+      const account = await ctx.db.query("mercadoLivreAccounts").unique()
+      await ctx.db.patch(account!._id, {
+        accessToken: credential,
+        expiresAt: Date.now() + (scenario === "expired" ? -1 : 900000),
+      })
+    })
+    const mock = vi.fn()
+    vi.stubGlobal("fetch", mock)
+    vi.stubEnv("TOKEN_ENCRYPTION_KEY", key)
+    vi.stubEnv("MERCADO_LIVRE_CLIENT_ID", undefined)
+    try {
+      await t.action(internal.fullSync.sync, { id })
+      const cfg = await t.run((ctx) => ctx.db.get(id))
+      expect(cfg?.lastError).toContain(message)
+      expect(cfg?.lastError).not.toContain(credential)
+      expect(cfg?.lastError).not.toContain("synthetic-key")
+      expect(cfg?.cursor).toBeUndefined()
+      expect(cfg?.busyUntil).toBeUndefined()
+      expect(mock).not.toHaveBeenCalled()
+      expect(await stock()).toMatchObject({ quantity: 100, reserved: 0 })
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  },
+)
+it.each([
+  ["/users/me", 401, "Conta do Mercado Livre"],
+  ["/orders/search", 403, "Pesquisa de pedidos"],
+  ["/orders/100", 429, "Conferência de pedidos"],
+  ["/shipments/800", 503, "Envio"],
+] as const)(
+  "reports the failing stage %s with only a safe status, retaining the checkpoint",
+  async (failure, status, stage) => {
+    const { id, t, stock, created } = await automation(true)
+    const cursor = Date.now() - 60000
+    await t.run((ctx) => ctx.db.patch(id, { busyUntil: undefined, cursor }))
+    const response = { ...order, date_created: new Date(created).toISOString() }
+    const mock = vi.fn(async (path: string) => {
+      const url = new URL(path)
+      if (url.pathname === failure) return new Response("secret-untrusted-payload", { status })
+      const data: Record<string, unknown> = {
+        "/users/me": { id: 42 },
+        "/items/MLB12345": { id: itemId, seller_id: 42 },
+        "/orders/search": { paging: { total: 1 }, results: [response] },
+        "/orders/100": response,
+      }
+      return Response.json(data[url.pathname])
+    })
+    vi.stubGlobal("fetch", mock)
+    try {
+      await t.action(internal.fullSync.sync, { id })
+      const cfg = await t.run((ctx) => ctx.db.get(id))
+      expect(cfg?.lastError).toContain(stage)
+      expect(cfg?.lastError).toContain("HTTP " + status)
+      expect(cfg?.lastError).not.toMatch(
+        /secret-untrusted-payload|APP_USR|\/shipments\/|\/orders\/|Bearer/,
+      )
+      expect(cfg?.cursor).toBe(cursor)
+      expect(cfg?.busyUntil).toBeUndefined()
+      expect(await stock()).toMatchObject({ quantity: 100, reserved: 0 })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  },
+)
 it("uses complete days only and separates late, missing and expected inbound orders", () => {
   const input = {
     today: "2027-01-01",

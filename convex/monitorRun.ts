@@ -3,6 +3,7 @@ import { action, internalAction } from "./_generated/server"
 import type { ActionCtx } from "./_generated/server"
 
 import { fetchVtexProductState } from "./vtexFetch"
+import { hasOrgPermission } from "./tenant"
 import type { Doc, Id } from "./_generated/dataModel"
 
 type ListWithStateRow = {
@@ -75,7 +76,7 @@ export const runTick = internalAction({
 })
 
 /**
- * Teste: mesmo trabalho do cron, em pedido. Exige sessão autenticada e uma organização ativa.
+ * Teste manual com permissão de integração porque pode enviar um alerta com Pix.
  */
 export const runMonitorNow = action({
   args: {},
@@ -88,6 +89,8 @@ export const runMonitorNow = action({
       authUserId: identity.tokenIdentifier,
     })
     if (!activeOrg) throw new Error("Usuario sem acesso a organizacao.")
+    if (!hasOrgPermission(activeOrg.membership.role, "integrations:manage"))
+      throw new Error("Usuario sem permissao para esta operacao.")
 
     const rows: ListWithStateRow[] = await ctx.runQuery(internal.products.listWithStateInternal, {
       organizationId: activeOrg.organization._id,

@@ -1,10 +1,10 @@
 import { v } from "convex/values"
 
 import { internalMutation, query, type QueryCtx } from "./_generated/server"
-import { requireActiveOrg } from "./tenant"
+import { requireOrgPermission } from "./tenant"
 
 async function resolveNotificationScope(ctx: QueryCtx) {
-  const activeOrg = await requireActiveOrg(ctx)
+  const activeOrg = await requireOrgPermission(ctx, "integrations:manage")
   return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 

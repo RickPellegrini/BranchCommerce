@@ -150,8 +150,11 @@ export async function requireActiveOrg(
   organizationId?: Id<"organizations">,
 ): Promise<ActiveOrg> {
   const user = await requireAuthenticatedUser(ctx)
-  const current = await findActiveMembership(ctx, user.authUserId, organizationId)
-  if (!current) throw new Error("Usuario sem acesso a organizacao.")
+  // A client-supplied ID is a guard against stale tabs, never a company selector.
+  // Background jobs that check another actor's membership use findActiveMembership directly.
+  const current = await findActiveMembership(ctx, user.authUserId)
+  if (!current || (organizationId !== undefined && current.organization._id !== organizationId))
+    throw new Error("Usuario sem acesso a organizacao.")
   return {
     organizationId: current.organization._id,
     authUserId: user.authUserId,

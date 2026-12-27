@@ -1,7 +1,7 @@
 import { v } from "convex/values"
 
 import { mutation, query } from "./_generated/server"
-import { requireActiveOrg, requireOrgPermission } from "./tenant"
+import { requireOrgPermission } from "./tenant"
 
 const resolvedInputTypeValidator = v.union(v.literal("catalog_product"), v.literal("item"))
 const primaryItemSourceValidator = v.union(
@@ -60,7 +60,7 @@ export const listRecentSnapshots = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const activeOrg = await requireActiveOrg(ctx)
+    const activeOrg = await requireOrgPermission(ctx, "reports:view")
     const limit = Math.min(Math.max(args.limit ?? 20, 1), 100)
     const rows = await ctx.db
       .query("productAnalysisSnapshots")

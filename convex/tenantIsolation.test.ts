@@ -68,6 +68,113 @@ describe("SaaS tenant isolation", () => {
       }),
     ).rejects.toThrow()
   })
+  it("recusa leituras e alterações de uma aba antiga mesmo com acesso legítimo às duas empresas", async () => {
+    const { t, a, b, orgA, orgB } = await fixture()
+    const first = { organizationId: orgA }
+    const second = { organizationId: orgB }
+    await b.mutation(api.organizations.inviteMember, {
+      ...second,
+      email: "a@example.test",
+      role: "admin",
+    })
+    await a.mutation(api.organizations.acceptPendingInvitations, {})
+    expect(await a.query(api.organizations.listMine, {})).toHaveLength(2)
+    const oldTab = t.withIdentity(identity("a"))
+    expect((await oldTab.query(api.organizations.getCurrent, {}))?.organization._id).toBe(orgA)
+    await oldTab.query(api.finance.getWorkspaceSummary, { ...first, ...period })
+    await oldTab.mutation(api.organizations.inviteMember, {
+      ...first,
+      email: "compras@example.test",
+      role: "purchasing",
+    })
+
+    await a.mutation(api.organizations.setActive, second)
+    expect((await oldTab.query(api.organizations.getCurrent, {}))?.organization._id).toBe(orgB)
+    await expect(
+      oldTab.query(api.finance.getWorkspaceSummary, { ...first, ...period }),
+    ).rejects.toThrow()
+    await expect(
+      oldTab.mutation(api.finance.addCategory, {
+        ...first,
+        name: "Caixa da primeira empresa",
+        kind: "income",
+      }),
+    ).rejects.toThrow()
+    await expect(
+      oldTab.mutation(api.administrativeDocuments.createFolder, {
+        ...first,
+        name: "Pasta da primeira empresa",
+      }),
+    ).rejects.toThrow()
+    await expect(
+      oldTab.mutation(api.ops.configure, {
+        ...first,
+        reviewAdjustments: false,
+        alertDays: [7],
+      }),
+    ).rejects.toThrow()
+    await expect(oldTab.query(api.organizations.listMembers, first)).rejects.toThrow()
+
+    // A pending invitation still validates its issuer's membership, regardless of their open tab.
+    const buyer = t.withIdentity(identity("compras"))
+    expect((await buyer.mutation(api.organizations.acceptPendingInvitations, {})).accepted).toBe(1)
+    expect((await buyer.query(api.organizations.getCurrent, {}))?.organization._id).toBe(orgA)
+    await expect(
+      a.query(api.finance.getWorkspaceSummary, { ...second, ...period }),
+    ).resolves.toMatchObject({ income: 0 })
+    await a.mutation(api.organizations.setActive, first)
+    expect((await oldTab.query(api.finance.getDashboardData, first)).categories).toHaveLength(0)
+    await oldTab.mutation(api.finance.addCategory, { ...first, name: "Caixa", kind: "income" })
+    expect((await oldTab.query(api.finance.getDashboardData, first)).categories).toHaveLength(1)
+  })
+  it.each([
+    // Perfil, integrações com Pix, estoque monitorado, relatórios.
+    ["owner", true, true, true],
+    ["admin", true, true, true],
+    ["finance", false, false, true],
+    ["stock", false, true, false],
+    ["purchasing", false, false, false],
+    ["operator", false, false, false],
+    ["viewer", false, false, false],
+  ] as const)(
+    "limita Pix, monitoramento e relatórios ao perfil %s",
+    async (role, integrations, stock, reports) => {
+      const { t, a, orgA } = await fixture()
+      const settings = {
+        telegramEnabled: true,
+        telegramChatId: "chat-de-teste",
+        pixChave: "conta@example.test",
+      }
+      await a.mutation(api.settings.upsert, settings)
+      const client = role === "owner" ? a : t.withIdentity(identity(role))
+      if (role !== "owner") {
+        await a.mutation(api.organizations.inviteMember, {
+          organizationId: orgA,
+          email: role + "@example.test",
+          role,
+        })
+        await client.mutation(api.organizations.acceptPendingInvitations, {})
+      }
+      // No monitored products: even an authorized manual check must stop before any network call.
+      await expect(client.action(api.monitorRun.runMonitorNow, {})).rejects.toThrow(
+        integrations ? /SKU/ : /permissao/,
+      )
+      if (integrations) {
+        expect(await client.query(api.settings.get, {})).toMatchObject(settings)
+        expect(await client.query(api.notifications.listRecent, {})).toEqual([])
+      } else {
+        await expect(client.query(api.settings.get, {})).rejects.toThrow(/permissao/)
+        await expect(client.mutation(api.settings.upsert, settings)).rejects.toThrow(/permissao/)
+        await expect(client.query(api.notifications.listRecent, {})).rejects.toThrow(/permissao/)
+      }
+      const monitored = client.query(api.products.listWithState, {})
+      if (stock) expect(await monitored).toEqual([])
+      else await expect(monitored).rejects.toThrow(/permissao/)
+      const snapshots = client.query(api.productAnalysis.listRecentSnapshots, {})
+      if (reports) expect(await snapshots).toEqual([])
+      else await expect(snapshots).rejects.toThrow(/permissao/)
+    },
+  )
   it("keeps custom folders and logos private to each organization", async () => {
     const { t, a, b, orgA, orgB } = await fixture()
     await a.mutation(api.administrativeDocuments.createFolder, {

@@ -11,7 +11,7 @@ import {
 
 import type { Id } from "./_generated/dataModel"
 import { upsertProductState } from "./branchNotifyDb"
-import { requireActiveOrg, requireOrgPermission } from "./tenant"
+import { requireOrgPermission } from "./tenant"
 
 type NotifyScope = {
   userId: string
@@ -19,7 +19,7 @@ type NotifyScope = {
 }
 
 async function resolveNotifyScope(ctx: QueryCtx | MutationCtx) {
-  const activeOrg = await requireActiveOrg(ctx)
+  const activeOrg = await requireOrgPermission(ctx, "stock:manage")
   return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
@@ -67,7 +67,6 @@ export const add = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveNotifyScope(ctx)
-    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const sku = args.sku.trim()
     if (!/^\d{1,12}$/.test(sku)) {
       throw new Error("SKU: use apenas numeros (1 a 12 digitos).")
@@ -105,7 +104,6 @@ export const setAtivo = mutation({
   args: { userId: v.optional(v.string()), productId: v.id("products"), ativo: v.boolean() },
   handler: async (ctx, { productId, ativo }) => {
     const scope = await resolveNotifyScope(ctx)
-    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const p = await ctx.db.get(productId)
     if (!p || !belongsToNotifyScope(p, scope)) {
       throw new Error("Produto nao encontrado.")
@@ -118,7 +116,6 @@ export const remove = mutation({
   args: { userId: v.optional(v.string()), productId: v.id("products") },
   handler: async (ctx, { productId }) => {
     const scope = await resolveNotifyScope(ctx)
-    await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
     const p = await ctx.db.get(productId)
     if (!p || !belongsToNotifyScope(p, scope)) {
       throw new Error("Produto nao encontrado.")

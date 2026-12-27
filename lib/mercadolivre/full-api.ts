@@ -10,6 +10,31 @@ export function identifier(raw: unknown) {
 export function units(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
+
+// A shipment can contain several lines of the same order, or orders from
+// multiple sellers. Never use the legacy top-level shipment.order_id.
+export function shipmentOrders(raw: unknown, sellerId: string) {
+  if (!Array.isArray(raw) || raw.length > 100) throw Error("Relação de pedidos inválida.")
+  const ids = new Set<string>()
+  for (const entry of raw) {
+    const row = object(entry)
+    const id = identifier(row.order_id)
+    if (!/^\d+$/.test(id) || !identifier(row.seller_id)) throw Error("Pedido inválido.")
+    if (identifier(row.seller_id) === sellerId) ids.add(id)
+  }
+  if (!ids.size) throw Error("Pedido sem confirmação do vendedor.")
+  return ids
+}
+
+export function forwardShipment(raw: unknown) {
+  // The relation endpoint may return one shipment or a list containing returns.
+  if (raw === null) return ""
+  const rows = (Array.isArray(raw) ? raw : [raw]).map(object)
+  const forward = rows.filter((r) => r.type === "forward")
+  const id = identifier(forward[0]?.id)
+  if (forward.length !== 1 || !/^\d+$/.test(id)) throw Error("Envio de compra não confirmado.")
+  return id
+}
 export type OrderLine = { itemId: string; variationId: string; quantity: number }
 export function lines(raw: unknown): OrderLine[] {
   const order = object(raw)
@@ -43,10 +68,16 @@ export function movement(sellerId: string, raw: unknown, pack: unknown) {
   if (!orderId || identifier(object(order.seller).id) !== sellerId)
     throw Error("Pedido fora da conta.")
   const shipmentId = identifier(object(order.shipping).id)
+  const senders = [
+    shipment.sender_id,
+    object(shipment.sender).id,
+    object(shipment.origin).sender_id,
+  ].filter((v) => v != null)
   if (
     shipmentId &&
     (identifier(shipment.id) !== shipmentId ||
-      identifier(shipment.sender_id ?? object(shipment.sender).id) !== sellerId)
+      !senders.length ||
+      senders.some((v) => identifier(v) !== sellerId))
   )
     throw Error("Envio sem confirmação da conta.")
   const logistic = shipment.logistic_type ?? object(shipment.logistic).type
