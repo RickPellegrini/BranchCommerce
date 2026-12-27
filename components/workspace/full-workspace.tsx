@@ -902,6 +902,79 @@ function SkuSearch({
     </div>
   )
 }
+function StockPreview({
+  organizationId,
+  disabled,
+}: {
+  organizationId: Props["organizationId"]
+  disabled: boolean
+}) {
+  const [state, setState] = useState<{ busy?: boolean; message?: string; error?: string }>({})
+  async function preview() {
+    if (state.busy || disabled) return
+    setState({ busy: true })
+    try {
+      const response = await fetch(
+        "/api/ml/stock-simulation?" + new URLSearchParams({ organizationId }),
+        {
+          method: "POST",
+          cache: "no-store",
+          redirect: "error",
+          signal: AbortSignal.timeout(48000),
+        },
+      )
+      const result = await response.json()
+      if (!response.ok || !result.ok) {
+        setState({ error: result.error || "Não foi possível testar a leitura." })
+        return
+      }
+      const d = result.data
+      const description = d.complete
+        ? d.checked + " pedidos conferidos nas últimas 24 horas."
+        : "Amostra parcial de " + d.checked + " pedidos entre " + d.scanned + " consultados."
+      setState({
+        message:
+          description +
+          " Unidades · Despachadas com vínculo local " +
+          d.sent +
+          " · A reservar " +
+          d.reserve +
+          " · Full " +
+          d.full +
+          " · Sem vínculo local " +
+          d.unlinked +
+          " · Canceladas " +
+          d.cancel +
+          " · Revisar " +
+          d.review +
+          ".",
+      })
+    } catch {
+      setState({ error: "Não foi possível testar a leitura. Tente de novo." })
+    }
+  }
+  return (
+    <div className="fl-stack">
+      <p>
+        Confira até 10 pedidos atualizados nas últimas 24 horas pela conexão do app. O teste não
+        altera saldos, histórico ou o estado da rotina automática.
+      </p>
+      <div className="bc-row">
+        <Button variant="outline" disabled={disabled || state.busy} onClick={preview}>
+          <ClipboardList size={16} />
+          {state.busy ? "Conferindo pedidos…" : "Testar leitura de pedidos"}
+        </Button>
+      </div>
+      {state.message && <p role="status">{state.message}</p>}
+      {state.error && (
+        <p role="alert" className="fl-attention">
+          {state.error}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function Automation({ organizationId: o, data, busy, run }: Props) {
   const [search, find] = useState("")
   const [selected, setSelected] = useState("")
@@ -1061,6 +1134,13 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
             </p>
           </div>
           {cfg?.lastError && <p className="fl-attention">{cfg.lastError}</p>}
+          {active && !live && !!cfg.lastError && !!data.sellerId && !data.accountConflict && (
+            <StockPreview
+              key={o + ":" + data.sellerId + ":" + cfg.lastSync}
+              organizationId={o}
+              disabled={busy}
+            />
+          )}
           {data.failed.map((f) => (
             <div className="bc-row" key={f._id}>
               <span className="fl-attention">
