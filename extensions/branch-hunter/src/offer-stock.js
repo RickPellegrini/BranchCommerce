@@ -227,6 +227,7 @@
     if (exact)
       return {
         value: row.stock,
+        units: Number(row.stock),
         hint: "Estoque confirmado da conta conectada.",
         style: "stockExact",
       }
@@ -285,7 +286,8 @@
         style: "stockRange",
       }
     return {
-      value: "≈ " + fmt(low),
+      value: String(low),
+      units: low,
       hint: "Quantidade indicada para esta oferta. Pode variar por destino e horário.",
       style: "stockReported",
     }

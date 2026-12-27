@@ -7,7 +7,7 @@
   const spacing = 1250
   const closed = (s) => !s.conflict && s.low + 1 === s.high
   const stock = globalThis.BranchOfferStock
-  let cooldown = 0
+  let nextProbeAt = 0
   let blockedUntil = 0
   const blocked = () => Date.now() < blockedUntil
   function pauseOnDenial(res) {
@@ -177,7 +177,7 @@
         primary?.high ?? Infinity,
         range?.[1] ?? Infinity,
       )
-      if (min > max || min >= maxQuantity) continue
+      if (min > max) continue
       states.set(row.itemId, {
         min,
         max,
@@ -209,6 +209,7 @@
       if (closed(s))
         return {
           style: "stockChecked",
+          units: s.low,
           value: String(s.low),
           hint:
             "Oferta disponível com " +
@@ -238,6 +239,7 @@
           return {
             value: String(s.low),
             style: "stockChecked",
+            units: s.low,
             hint: "Limite de compra observado. " + hint,
           }
         return {
@@ -350,16 +352,8 @@
           resume()
         })
       }
-      let requested = false
       globalThis.addEventListener?.("pagehide", abort, { once: true })
       try {
-        // Only the dialog the user just opened can resume. Never retry a
-        // denied request or carry a past observation to a new dialog.
-        while (current() && Date.now() < cooldown && !blocked()) {
-          const remaining = cooldown - Date.now()
-          update("Nova conferência em " + Math.ceil(remaining / 1000) + " s")
-          await pause(active, Math.min(remaining, 1000))
-        }
         if (!current()) return
         if (blocked()) {
           note = "Consulta pausada pelo Mercado Livre"
@@ -397,8 +391,8 @@
           const url = new URL(base.path === root + "/s" ? path + "/s" : base.path, origin)
           if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith(root + "/s")) break
           url.searchParams.set("quantity", String(quantity))
-          requested = true
           earliestStart = Date.now() + spacing
+          nextProbeAt = earliestStart
           const res = await fetch(url.href, {
             method: "GET",
             mode: "same-origin",
@@ -488,7 +482,6 @@
       } finally {
         clearTimeout(timeout)
         globalThis.removeEventListener?.("pagehide", abort)
-        if (requested) cooldown = Math.max(cooldown, Date.now() + 30000)
         if (!signal.aborted && valid()) update(note)
       }
     }
@@ -496,6 +489,12 @@
   }
   globalThis.BranchPurchaseLimits = {
     snapshot,
+    // Only the minimum gap after a request survives a normal close. No observations do.
+    async waitForFirst(signal) {
+      const remaining = nextProbeAt - Date.now()
+      if (remaining > 0) await pause(signal, remaining)
+      if (!signal.aborted && !blocked()) nextProbeAt = Date.now() + spacing
+    },
     create,
     blocked,
     pauseOnDenial,

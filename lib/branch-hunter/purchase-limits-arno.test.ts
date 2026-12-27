@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { createContext, runInContext } from "node:vm"
+import { JSDOM } from "jsdom"
 import { afterEach, expect, it, vi } from "vitest"
 
 const scripts = ["offer-stock", "purchase-limits"].map((file) =>
@@ -184,7 +185,8 @@ it("reaproveita a contagem explícita da mesma loja sem confundir o filtro de qu
   for (const changedSeller of [true, false]) {
     const view = open({ report: 92, changedSeller })
     await vi.advanceTimersByTimeAsync(1550)
-    expect(view.read().value).toBe(changedSeller ? "≥ 50" : "≈ 92")
+    expect(view.read().value).toBe(changedSeller ? "≥ 50" : "92")
+    expect(view.read().units).toBe(changedSeller ? undefined : 92)
     view.signal.abort()
     await view.finish()
   }
@@ -222,3 +224,105 @@ it("Arno com 12 ofertas inalteradas no teste 97 não replica 96 nem 100 nas linh
   expect(v.calls.at(-1)).toBe(100)
   expect(prices()).toEqual(original)
 })
+
+// Exercise the actual dialog as well as the quantity engine. The same seller
+// cards remain visible with a stock refusal, even after they stop accepting orders.
+it.each([
+  { product: "MLB68773047", name: "Ferro", initial: [4, 1], changed: [2, 5] },
+  { product: "MLB28257443", name: "Etiquetas", initial: [2, 6], changed: [1, 3] },
+])(
+  "refaz a consulta de $name desde 1 ao reabrir e encerra cada oferta separadamente",
+  async ({ product, name, initial, changed }) => {
+    vi.useFakeTimers()
+    const { window } = new JSDOM("", { url: origin + "/p/" + product, pretendToBeVisual: true })
+    const { document, location } = window
+    const requests: number[] = []
+    const timestamps: number[] = []
+    const modes: (RequestCache | undefined)[] = []
+    let limits = initial
+    const context = createContext({
+      document,
+      location,
+      AbortController,
+      AbortSignal,
+      clearTimeout,
+      setTimeout,
+      Date,
+      URL,
+      fetch: async (url: string, options: RequestInit) => {
+        const q = Number(new URL(url).searchParams.get("quantity"))
+        requests.push(q)
+        modes.push(options.cache)
+        timestamps.push(Date.now())
+        const selector = `<span class="ui-pdp-buybox__quantity__trigger" role="combobox">Quantidade: ${q} unidades</span>`
+        const cards = limits
+          .map(
+            (limit, i) => `
+        <div class="ui-pdp-s-table__row">
+          <div class="ui-pdp-s-table__seller"><a class="ui-pdp-seller__link" href="/loja/loja-${i}?item_id=MLB30${i}">Loja ${i}</a></div>
+          <div class="ui-pdp-price__second-line"><span class="andes-money-amount"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">${200 + i}</span></span></div>
+          ${q > limit ? "<p>Estoque indisponível</p>" : ""}
+          <button class="ui-pdp-action--primary" ${q > limit ? "disabled" : ""}>Comprar agora</button>
+        </div>`,
+          )
+          .join("")
+        return {
+          url,
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/html" }),
+          text: async () => selector + cards,
+        }
+      },
+    })
+    for (const script of scripts) runInContext(script, context)
+    for (const file of ["offer-logistics", "catalog-offers"])
+      runInContext(readFileSync(`extensions/branch-hunter/src/${file}.js`, "utf8"), context)
+    const catalog = context.BranchCatalog
+    document.body.innerHTML = catalog.button + catalog.dialog
+    const $ = (id: string) => document.getElementById(id)!
+    const modal = $("offers") as HTMLDialogElement
+    modal.showModal = () => {
+      modal.open = true
+    }
+    modal.close = () => {
+      modal.open = false
+    }
+    catalog.bind({
+      $,
+      alive: () => true,
+      company: () => "org",
+      money: String,
+      read: () => ({ product_id: product }),
+      request: async () => ({
+        ok: true,
+        organizationId: "org",
+        productId: product,
+        productName: name,
+        offers: [],
+        canCheckPurchaseLimits: true,
+        canCheckOfferShipping: false,
+      }),
+    })
+    const values = () =>
+      Array.from(document.querySelectorAll("#offerRows .stockData .units"), (el) => el.textContent)
+    for (const stock of [initial, changed]) {
+      limits = stock
+      requests.length = 0
+      $("seeOffers").click()
+      // The regular minimum spacing still applies across openings.
+      await vi.advanceTimersByTimeAsync(stock === initial ? 10 : 1200)
+      expect(requests).toEqual([1])
+      expect(values()).toEqual(["—", "—"])
+      const max = Math.max(...stock)
+      await vi.advanceTimersByTimeAsync(1250 * max + 100)
+      expect(requests).toEqual(Array.from({ length: max + 1 }, (_, i) => i + 1))
+      expect(values()).toEqual(stock.map(String))
+      expect($("colStock").getAttribute("aria-busy")).toBe("false")
+      $("closeOffers").click()
+    }
+    expect(timestamps.slice(1).every((time, i) => time - timestamps[i] >= 1250)).toBe(true)
+    expect(new Set(modes)).toEqual(new Set(["no-store"]))
+    window.close()
+  },
+)

@@ -105,6 +105,7 @@ async function simulate(
   expect(requests).toEqual(Array.from({ length: requests.length }, (_, i) => i + 2))
   const observed = rows.map((row) => {
     const result = compare.describe(row, { value: "1", style: "stockMuted" })
+    expect(result.units).toBe(result.style === "stockChecked" ? Number(result.value) : undefined)
     return [Number(result.value.match(/\d+/)?.[0]), result.style === "stockChecked"]
   })
   return { requests, elapsed, observed, status }
@@ -155,13 +156,21 @@ it("fecha os limites de 1, 2 e 3 na página seguinte e para ao confirmar a lista
   expect(report.status).toContain("Limites de compra conferidos")
 })
 it("encerra sem promover o limite técnico de 100 a estoque e só fecha a oferta que deixou de aparecer", async () => {
-  const report = await simulate([99, 147])
+  const report = await simulate([99, 100, 147])
+  expect(report.requests).toHaveLength(99)
   expect(report.requests.at(-1)).toBe(100)
   expect(report.observed).toEqual([
     [99, true],
     [1, false],
+    [1, false],
   ])
   expect(report.status).toContain("100")
+})
+it("confere toda a sequência mesmo com mínimo publicado de 100+ e não inventa uma contagem", async () => {
+  const report = await simulate([130], { minimum: 100 })
+  expect(report.requests).toHaveLength(99)
+  expect(report.requests.at(-1)).toBe(100)
+  expect(report.observed).toEqual([[1, false]])
 })
 it("não aplica uma resposta recebida após três minutos nem perde as anteriores", async () => {
   const report = await simulate([100], { delay: 3000 })

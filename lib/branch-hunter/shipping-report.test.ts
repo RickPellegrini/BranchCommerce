@@ -58,13 +58,14 @@ it("ignora sugestões antigas por prazo e registra a Coleta confirmada", () => {
   expect(latest.resumo.comModalidadeEspecifica).toBe(1)
 })
 
-it("separa fichas reaproveitadas de novas consultas e registra a origem", () => {
+it("registra apenas a ficha da consulta atual e a origem do sinal", () => {
   const { read, report } = setup()
-  const source = "Ficha recente nesta aba (até 15 min)"
-  report.individual("MLB12", "page_reused")
+  const source = "Página individual do anúncio"
+  report.individual("MLB12", "page_request")
   report.update([{ ...sample, modeSource: source, flexSource: source }])
   const data = read().report
-  expect(data.leituraIndividual).toMatchObject({ reaproveitadas: 1, solicitadas: 0 })
+  expect(data.leituraIndividual).toMatchObject({ solicitadas: 1 })
+  expect(data.leituraIndividual).not.toHaveProperty("reaproveitadas")
   expect(data.anuncios[0].origemDasEtiquetas).toMatchObject({ Flex: source })
 })
 

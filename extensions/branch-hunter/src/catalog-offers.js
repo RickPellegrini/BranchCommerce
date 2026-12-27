@@ -97,7 +97,6 @@
  #offers .units.low{background:#ffebeb;color:#a01f33}
  #offers .units.medium{background:#fff2c7;color:#805002}
  #offers .units.high{background:#dff7ea;color:#086043}
- #offers .units.partial{background:#e5efff;color:#205391}
  #offers .units.unknown{color:#64748b;font-weight:500}
  @media (forced-colors:active){#offers .units{outline:1px solid CanvasText}}
  #offers #colStock{white-space:nowrap;min-width:96px}
@@ -140,7 +139,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. O número sem prefixo é o limite de compra observado ou o estoque confirmado da sua conta. “Disp.” indica oferta disponível sem contagem. “Lim.” indica até onde a compra foi aceita antes de um bloqueio de entrega ou do botão. “Mín.” indica o mínimo da própria oferta. A quantidade em teste aparece no cabeçalho e no rodapé e não confirma o estoque. “Est.” indica a quantidade publicada no anúncio. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden><b>Estoque</b> · A cada abertura, a consulta começa em 1 e avança até 100. O número é a quantidade informada para o anúncio ou o limite de compra confirmado para este destino. Passe o mouse para ver a origem. O traço (—) indica que ainda não foi possível confirmar a quantidade. Aceitar 100 unidades, por si só, não confirma o total. Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -830,10 +829,12 @@
     if (location.origin !== origin || !/^MLB\d+$/.test(product)) return empty
     const suffix = "/p/" + product + "/s"
     try {
-      if (location.pathname.replace(/\/$/, "").endsWith(suffix))
-        return readPublic(document, product, new URL(location.href), trace)
       if (limits?.blocked()) return stop("page_denied")
-      const res = await fetch(origin + suffix, {
+      if (limits?.waitForFirst) await limits.waitForFirst(signal)
+      if (signal.aborted) return stop("page_cancel")
+      if (limits?.blocked()) return stop("page_denied")
+      // Never seed a new dialog with the quantity from the already open product.
+      const res = await fetch(origin + suffix + "?quantity=1", {
         mode: "same-origin",
         cache: "no-store",
         signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
@@ -1028,7 +1029,6 @@
     const matchesFilters = (row) =>
       filters.every(([select, , keys]) => !select.value || keys(row).includes(select.value))
     const stockBusy = (active) => $("colStock").setAttribute("aria-busy", String(active))
-    const reuse = globalThis.BranchOfferReuse?.create()
     const flexClient = globalThis.BranchOfferFlex?.create()
     let generation = 0,
       controller
@@ -1040,7 +1040,6 @@
     }
     const reset = (offer = {}) => {
       close()
-      reuse?.clear()
       flexClient?.clear()
       globalThis.BranchShippingReport?.clear()
       trigger.hidden = !(offer.product_id || offer.item_id)
@@ -1165,7 +1164,10 @@
       const initialDestination = limits?.destinationOf?.(document)
       const finishStock = () => {
         report?.task("estoque", false)
-        if (generation === seq) stockBusy(false)
+        if (generation === seq) {
+          stockBusy(false)
+          $("stockProgress").textContent = ""
+        }
       }
       let org = company(),
         product = product_id,
@@ -1269,46 +1271,26 @@
         return sellerId ? { ...shipping, sellerId } : shipping
       }
       function quantityFor(row) {
-        const original = stockTools.describe(row, mainUnits)
+        const original = stockTools.describe(row)
         return comparison?.describe(row, original) ?? original
       }
       function renderStock(chip, q) {
-        const source = q.value ?? ""
-        const minimum = source.startsWith("≥ ")
-        const estimated = source.startsWith("≈ ")
-        const raw = minimum || estimated ? source.slice(2) : source
-        const [lower, upper] = raw.split("–").map((n) => Number(n.replaceAll(".", "")))
-        const level = (n) => (n <= 3 ? "low" : n < 10 ? "medium" : "high")
-        const limit = minimum ? Infinity : (upper ?? lower)
-        const color = !raw ? "unknown" : level(lower) === level(limit) ? level(lower) : "partial"
-        const available = q.style === "stockMuted" && minimum && raw === "1"
-        const text =
-          q.style === "purchaseCeiling"
-            ? "Lim. " + raw
-            : available
-              ? "Disp."
-              : raw
-                ? (minimum ? "Mín. " : estimated ? "Est. " : "") + raw
-                : "—"
-        const css = "units " + (q.style === "purchaseCeiling" ? "partial" : color)
-        const hint = available
-          ? "Disponível, sem contagem confirmada para este anúncio. " + (q.hint ?? "")
-          : q.hint || "Sem confirmação para esta oferta"
+        // Bounds and delivery blocks are useful for the scan, never a count.
+        const count = q.units
+        const known = Number.isSafeInteger(count) && count >= 0
+        const text = known ? String(count) : "—"
+        const css =
+          "units " + (!known ? "unknown" : count <= 3 ? "low" : count < 10 ? "medium" : "high")
+        const hint = known
+          ? q.hint
+          : q.style === "purchaseCeiling"
+            ? "Entrega ou compra bloqueada neste destino. Quantidade não confirmada."
+            : "Quantidade não confirmada para esta oferta."
         if (chip.className !== css) chip.className = css
         if (chip.title !== hint || chip.textContent !== text) {
           chip.textContent = text
           chip.title = hint
-          chip.ariaLabel = available
-            ? hint
-            : (q.style === "stockChecked"
-                ? "Limite de compra observado de "
-                : minimum
-                  ? "Mínimo verificado de "
-                  : estimated
-                    ? "Estimativa de "
-                    : "") +
-              (raw ? raw + " un. " : "") +
-              hint
+          chip.ariaLabel = (known ? text + " un. " : "") + hint
         }
       }
       function updateStock(note, quantity) {
@@ -1318,10 +1300,10 @@
         $("offerTime").textContent = "Consulta das " + clock(Date.now()) + " · " + stockNote
         for (const { row, chip } of stockCells.values()) renderStock(chip, quantityFor(row))
       }
-      let mainUnits = !variation_id && product ? readMain(product, item_id, report?.aberta) : null
+      let mainShipping = null
       let openLookup = null
       const mergedRows = () =>
-        combine(rows, visible, winner, mainUnits, observed, openLookup, flexChecks)
+        combine(rows, visible, winner, mainShipping, observed, openLookup, flexChecks)
       function observeShipping(cards, reason) {
         if (!valid()) return
         const resetQuantities = !cards
@@ -1401,11 +1383,9 @@
             : !!last?.flexDenied
           if (!card.individual && (card.flexActive === false || card.flexConflict))
             trace?.(card.itemId, "quantity_flex_ignored")
-          const source = card.reused
-            ? "Ficha recente nesta aba (até 15 min)"
-            : card.individual
-              ? "Página individual do anúncio"
-              : "Página da oferta durante a conferência de estoque"
+          const source = card.individual
+            ? "Página individual do anúncio"
+            : "Página da oferta durante a conferência de estoque"
           observed.set(card.itemId, {
             me2,
             me2Source: last?.me2Source ?? (card.me2 ? source : null),
@@ -1453,12 +1433,11 @@
       $("offersTitle").textContent = "Concorrentes do catálogo"
       status.textContent = "Consultando ofertas…"
       $("offerTime").textContent = ""
-      $("stockProgress").textContent = ""
+      $("stockProgress").textContent = "Testando 1 un."
       const progressLabel = $("modeProgress")
       if (progressLabel) progressLabel.textContent = ""
-      function showProgress({ state, requests, total, reused }) {
+      function showProgress({ state, requests, total }) {
         if (!progressLabel || seq !== generation || signal.aborted) return
-        const recent = reused ? reused + (reused === 1 ? " ficha recente" : " fichas recentes") : ""
         const counters = requests + "/" + total
         const label =
           state === "cooldown"
@@ -1468,7 +1447,7 @@
               : state === "running"
                 ? "Fichas consultadas " + counters
                 : ""
-        progressLabel.textContent = [label, recent].filter(Boolean).join(" · ")
+        progressLabel.textContent = label
       }
       modal.showModal()
       stockBusy(true)
@@ -1838,7 +1817,7 @@
         org = result.organizationId
         product = result.productId
         report?.product(product)
-        if (first && !variation_id) mainUnits = readMain(product, item_id, report?.aberta)
+        if (first && !variation_id) mainShipping = readMain(product, item_id, report?.aberta)
         winnerId = result.winnerId
         const allowShipping =
           result.canCheckOfferShipping === undefined
@@ -1940,13 +1919,13 @@
               )
               if (opened) {
                 const { row, box } = opened
-                const existing = mainUnits
+                const existing = mainShipping
                 if (
                   !existing ||
                   (existing.id === row.itemId && (!existing.store || existing.store === row.store))
                 ) {
                   const shipping = readShipping(document, box, row)
-                  mainUnits = { ...existing, id: row.itemId, store: row.store, shipping }
+                  mainShipping = { ...existing, id: row.itemId, store: row.store, shipping }
                   noteShipping(row, true)
                 }
               }
@@ -1978,7 +1957,6 @@
                   product,
                   rows: mergedRows(),
                   observeShipping,
-                  main: mainUnits,
                   readPublic: (doc, id, url) => readPublic(doc, id, url, report?.quantidades),
                   valid,
                   signal,
@@ -2020,8 +1998,6 @@
               .scan({
                 organizationId: org,
                 product,
-                variant: base?.variant ?? variation_id,
-                destination: base?.destination ?? initialDestination,
                 rows: candidates,
                 request,
                 signal,
@@ -2042,9 +2018,6 @@
               .then(() =>
                 globalThis.BranchOfferPage.scan({
                   trace: report?.individual,
-                  product,
-                  organizationId: org,
-                  reuse,
                   progress: showProgress,
                   base: { ...base, cards: visible },
                   rows: mergedRows().sort(rank),

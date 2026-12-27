@@ -54,7 +54,6 @@
     flex_skipped: "Consulta de Flex interrompida antes deste anúncio",
     flex_failed: "Não foi possível validar o lote de respostas de Flex",
     flex_pause: "Consultas de Flex pausadas após falhas. A leitura das fichas continua.",
-    flex_reused: "Situação do Flex reaproveitada nesta aba por até 15 minutos",
     page_current: "Oferta validada na página aberta",
     page_request: "Leitura iniciada",
     page_read: "Página recebida",
@@ -167,7 +166,6 @@
     page_parse: "Falha na leitura da oferta",
     page_unavailable: "Página individual indisponível para esta consulta",
     page_skip: "Oferta fora dos critérios da leitura individual",
-    page_reused: "Ficha recente reaproveitada nesta aba",
     page_known: "Já conferida ou com sinal",
     page_cap: "Limite de páginas individuais",
     page_cooldown: "Intervalo entre consultas",
@@ -288,7 +286,6 @@
   }
 
   const origins = new Set([
-    "Ficha recente nesta aba (até 15 min)",
     "API de anúncios",
     "Flex por anúncio",
     "Página da oferta",
@@ -461,7 +458,6 @@
         },
         leituraIndividual: {
           solicitadas: count("page_request"),
-          reaproveitadas: count("page_reused"),
           foraPorLimiteDeConsultas: count("page_cap"),
           tempoEsgotado: general.get("individual")?.has(messages.page_limit) ?? false,
           recebidas: count("page_read"),

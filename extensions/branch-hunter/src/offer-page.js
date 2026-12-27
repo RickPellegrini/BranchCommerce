@@ -353,9 +353,6 @@
     needed,
     checked,
     trace,
-    reuse,
-    product,
-    organizationId,
     progress,
   }) {
     const limits = globalThis.BranchPurchaseLimits
@@ -364,22 +361,11 @@
     if (!base?.link || base.quantity !== 1) return note(trace, null, "page_unavailable")
     if (!valid()) return note(trace, null, "page_cancel")
     const todo = []
-    const reused = []
-    const context = {
-      product,
-      organizationId,
-      link: base.link,
-      variant: base.variant,
-      destination: base.destination,
-    }
     // A carrier badge alone doesn't answer whether Flex is also active.
     // Unknown services still take priority within the existing request budget.
     const priority = (row) => (row.logistics ? 1 : 0)
     for (const row of [...rows].sort((a, b) => priority(a) - priority(b))) {
       const original = base.cards.get(row.itemId)
-      // Validate even when the new listing already has a service. A newer
-      // conflicting signal must evict a prior result for subsequent opens.
-      const recent = reuse?.get(context, row)
       if (
         !original?.canBuy ||
         original.ignoreShipping ||
@@ -401,20 +387,9 @@
       } else if (!needed(row)) {
         note(trace, row.itemId, "page_known")
       } else {
-        // Cached shipping must not replace a fresher, conflicting signal.
-        if (
-          recent &&
-          !row.unclearMode &&
-          !row.flexConflict &&
-          !(row.logistics && recent.logistics && row.logistics !== recent.logistics) &&
-          !(row.flexActive === false && recent.flexActive === true)
-        ) {
-          note(trace, row.itemId, "page_reused")
-          reused.push({ ...row, ...recent, individual: true, reused: true })
-        } else todo.push(row)
+        todo.push(row)
       }
     }
-    if (reused.length && valid()) apply(reused)
     if (!valid()) return
     let requests = 0,
       skipped = 0,
@@ -424,7 +399,6 @@
         state,
         requests,
         total: Math.min(maxRequests, todo.length - skipped),
-        reused: reused.length,
       })
     }
     if (!todo.length) return notify("done")
@@ -616,14 +590,6 @@
         if (service?.unclearMode) note(trace, row.itemId, "page_conflict")
         if (hasSignal) note(trace, row.itemId, "page_signal")
         if (hasSignal || service?.unclearMode || service?.flexConflict) {
-          if (
-            hasSignal &&
-            !row.unclearMode &&
-            !row.flexConflict &&
-            !(row.logistics && service.logistics && row.logistics !== service.logistics) &&
-            !(row.flexActive === false && service.flexActive === true)
-          )
-            reuse?.set(context, row, service)
           apply([{ ...match.row, ...service, individual: true }])
         } else note(trace, row.itemId, "page_no_signal")
       }
