@@ -17,12 +17,10 @@ async function getActiveCartByHash(
     .withIndex("by_organization_token", (q) =>
       q.eq("organizationId", branchOrganizationId).eq("cartTokenHash", cartTokenHash),
     )
+    .order("desc")
     .take(10)
 
-  return (
-    carts.find((cart) => cart.status === "active" && cart.expiresAt > now) ??
-    carts.find((cart) => cart.status === "active")
-  )
+  return carts.find((cart) => cart.status === "active" && cart.expiresAt > now)
 }
 
 async function ensureActiveCart(

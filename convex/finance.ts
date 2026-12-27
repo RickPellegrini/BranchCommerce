@@ -1390,15 +1390,55 @@ const listingCostInput = v.object({
 })
 const validItem = (s: string) => /^MLB\d+$/.test(s)
 
+// The old stock table never distinguished variations. Only import simple listings
+// with one explicit MLB link (or alias) and an independent seller SKU.
+async function legacyCosts(ctx: FinanceCtx, organizationId: Id<"organizations">) {
+  const products = await ctx.db
+    .query("stockProducts")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+    .take(2001)
+  const byItem = new Map<string, Doc<"stockProducts"> | null>()
+  if (products.length <= 2000) {
+    for (const product of products) {
+      for (const id of new Set([product.mlItemId, ...(product.mlItemAliases ?? [])])) {
+        if (id) byItem.set(id, byItem.has(id) ? null : product)
+      }
+    }
+  }
+  return async ({ itemId, sku }: { itemId: string; sku?: string }) => {
+    const product = byItem.get(itemId)
+    if (product === undefined) return { legacy: null, conflict: false }
+    const key = sku?.trim().toUpperCase()
+    const conflict = { legacy: null, conflict: true }
+    if (
+      !product ||
+      !validItem(itemId) ||
+      !key ||
+      validItem(key) ||
+      key.startsWith("MANUAL:") ||
+      key !== product.sku.trim().toUpperCase()
+    )
+      return conflict
+    const legacy = Math.round(product.unitCost * 100) / 100
+    if (!Number.isFinite(legacy) || legacy <= 0 || legacy > 1e8)
+      return { legacy: null, conflict: false }
+    // Never use a non-variant legacy cost to fill a gap on a linked product.
+    const linked = await ctx.db
+      .query("supplyCostVersions")
+      .withIndex("by_organizationId_and_itemId", (q) =>
+        q.eq("organizationId", organizationId).eq("itemId", itemId),
+      )
+      .first()
+    return linked ? conflict : { legacy, conflict: false }
+  }
+}
+
 export const getListingCosts = query({
   args: { organizationId: v.id("organizations"), listings: v.array(listingCostInput) },
   handler: async (ctx, args) => {
     const org = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
     if (args.listings.length > 500) throw new Error("Limite de produtos excedido.")
-    const legacy = await ctx.db
-      .query("stockProducts")
-      .withIndex("by_organization", (q) => q.eq("organizationId", org.organizationId))
-      .take(2001)
+    const legacy = await legacyCosts(ctx, org.organizationId)
     const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
       new Date(),
     )
@@ -1437,18 +1477,6 @@ export const getListingCosts = query({
             : undefined,
           listing.sku,
         )
-        const candidates =
-          legacy.length > 2000
-            ? []
-            : legacy.filter(
-                (p) =>
-                  p.unitCost > 0 &&
-                  Number.isFinite(p.unitCost) &&
-                  (p.mlItemId === listing.itemId ||
-                    p.mlItemAliases?.includes(listing.itemId) ||
-                    (listing.sku && p.sku === listing.sku)),
-              )
-        const values = [...new Set(candidates.map((p) => Math.round(p.unitCost * 100) / 100))]
         const reference =
           listing.catalogId && validItem(listing.catalogId)
             ? await ctx.db
@@ -1470,8 +1498,7 @@ export const getListingCosts = query({
                   flexCost: selected.flexCost ?? null,
                 }
               : null,
-          legacy: !selected?.pending && values.length === 1 ? values[0] : null,
-          conflict: values.length > 1,
+          ...(selected ? { legacy: null, conflict: false } : await legacy(listing)),
           reference: reference?.unitCost ?? null,
         }
       }),
@@ -1492,6 +1519,7 @@ export const saveProductCosts = mutation({
     unitCost: v.number(),
     validFrom: v.string(),
     shareReference: v.boolean(),
+    fromLegacy: v.optional(v.boolean()),
     packaging: v.optional(v.number()),
     taxRate: v.optional(v.number()),
     flexCost: v.optional(v.number()),
@@ -1531,16 +1559,45 @@ export const saveProductCosts = mutation({
       if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > max))
         throw new Error("Custos complementares inválidos.")
     const unitCost = Math.round(args.unitCost * 100) / 100
+    const legacy = args.fromLegacy ? await legacyCosts(ctx, org.organizationId) : null
     for (const listing of args.listings) {
-      const existing = await ctx.db
-        .query("productCostVersions")
-        .withIndex("by_org_item_date", (q) =>
-          q
-            .eq("organizationId", org.organizationId)
-            .eq("itemId", listing.itemId)
-            .eq("validFrom", args.validFrom),
-        )
-        .unique()
+      if (legacy) {
+        // Revalidate in this transaction. A stale preview must not overwrite a newer edit.
+        const candidate = await legacy(listing)
+        if (candidate.legacy !== unitCost)
+          throw new ConvexError(
+            "O anúncio, o SKU ou o custo anterior mudou. Confira os dados antes de importar.",
+          )
+        const previous = await ctx.db
+          .query("productCostVersions")
+          .withIndex("by_org_item_date", (q) =>
+            q.eq("organizationId", org.organizationId).eq("itemId", listing.itemId),
+          )
+          .order("desc")
+          .first()
+        if (previous) {
+          if (
+            previous.sku === listing.sku &&
+            previous.validFrom === args.validFrom &&
+            previous.unitCost === unitCost
+          )
+            continue
+          throw new ConvexError(
+            "Já existe um custo registrado para este anúncio. Atualize a lista.",
+          )
+        }
+      }
+      const existing = legacy
+        ? null
+        : await ctx.db
+            .query("productCostVersions")
+            .withIndex("by_org_item_date", (q) =>
+              q
+                .eq("organizationId", org.organizationId)
+                .eq("itemId", listing.itemId)
+                .eq("validFrom", args.validFrom),
+            )
+            .unique()
       const record = {
         organizationId: org.organizationId,
         itemId: listing.itemId,

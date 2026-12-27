@@ -1,7 +1,7 @@
 "use client"
 
 import { useDeferredValue, useEffect, useState, type FormEvent } from "react"
-import { useMutation, useQuery } from "convex/react"
+import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import {
   ArrowRight,
   PackageCheck,
@@ -630,47 +630,73 @@ export function CheckoutPageClient() {
   )
 }
 
+const paymentLabels: Record<string, string> = {
+  pending: "Pendente",
+  paid: "Pago",
+  failed: "Recusado",
+  cancelled: "Cancelado",
+  expired: "Expirado",
+  review: "Em conferência",
+  refunded: "Estornado",
+}
+
+const fulfillmentLabels: Record<string, string> = {
+  unfulfilled: "Aguardando separação",
+  reserved: "Reservado",
+  processing: "Em preparação",
+  shipped: "Enviado",
+  delivered: "Entregue",
+  cancelled: "Cancelado",
+}
+
+const orderLabels: Record<string, string> = {
+  pending: "Pendente",
+  confirmed: "Confirmado",
+  cancelled: "Cancelado",
+  payment_expired: "Pagamento expirado",
+}
+
 export function OrderStatusClient({ orderNumber }: { orderNumber: string }) {
-  const [email, setEmail] = useState("")
+  const { isLoaded, user } = useUser()
+  if (!isLoaded) return <p role="status">Verificando sessão…</p>
+  return (
+    <OrderDetails
+      key={JSON.stringify([user?.id, orderNumber])}
+      orderNumber={orderNumber}
+      signedIn={!!user}
+    />
+  )
+}
+
+function OrderDetails({ orderNumber, signedIn }: { orderNumber: string; signedIn: boolean }) {
   const [order, setOrder] = useState<unknown>(null)
   const [error, setError] = useState("")
-
-  async function load(nextEmail = "") {
-    const suffix = nextEmail ? `&email=${encodeURIComponent(nextEmail)}` : ""
-    const response = await fetch(`/api/store/order-status?orderNumber=${orderNumber}${suffix}`, {
-      cache: "no-store",
-    })
-    const data = await response.json()
-    if (!response.ok) {
-      setError("Informe o email usado na compra para consultar este pedido.")
-      return
-    }
-    setOrder(data.order)
-    setError("")
-  }
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    let cancelled = false
-    const suffix = ""
-    fetch(`/api/store/order-status?orderNumber=${orderNumber}${suffix}`, { cache: "no-store" })
+    const controller = new AbortController()
+    fetch(`/api/store/order-status?orderNumber=${encodeURIComponent(orderNumber)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (response) => {
-        const data = await response.json()
-        if (cancelled) return
-        if (!response.ok) {
-          setError("Informe o email usado na compra para consultar este pedido.")
+        if (response.status === 404) {
+          if (!controller.signal.aborted)
+            setError(
+              "Use a conta da compra. Se comprou como visitante, abra o pedido no navegador usado na compra.",
+            )
           return
         }
-        setOrder(data.order)
-        setError("")
+        if (!response.ok) throw new Error()
+        const data = await response.json()
+        if (!controller.signal.aborted) setOrder(data.order)
       })
       .catch(() => {
-        if (cancelled) return
-        setError("Informe o email usado na compra para consultar este pedido.")
+        if (!controller.signal.aborted)
+          setError("Não foi possível consultar o pedido agora. Tente novamente.")
       })
-    return () => {
-      cancelled = true
-    }
-  }, [orderNumber])
+    return () => controller.abort()
+  }, [orderNumber, attempt])
 
   const publicOrder = order as {
     order: { status: string; paymentStatus: string; fulfillmentStatus: string; grandTotal: number }
@@ -687,9 +713,9 @@ export function OrderStatusClient({ orderNumber }: { orderNumber: string }) {
           {publicOrder ? (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
-                <Badge>Status: {publicOrder.order.status}</Badge>
-                <Badge>Pagamento: {publicOrder.order.paymentStatus}</Badge>
-                <Badge>Envio: {publicOrder.order.fulfillmentStatus}</Badge>
+                <Badge>Status: {orderLabels[publicOrder.order.status]}</Badge>
+                <Badge>Pagamento: {paymentLabels[publicOrder.order.paymentStatus]}</Badge>
+                <Badge>Envio: {fulfillmentLabels[publicOrder.order.fulfillmentStatus]}</Badge>
               </div>
               {publicOrder.items.map((item) => (
                 <div key={item.title} className="flex justify-between text-sm">
@@ -707,13 +733,21 @@ export function OrderStatusClient({ orderNumber }: { orderNumber: string }) {
             <div className="space-y-3">
               <p className="text-sm text-[#5c6d61]">{error || "Buscando pedido..."}</p>
               {error ? (
-                <div className="flex gap-2">
-                  <Input
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    placeholder="email da compra"
-                  />
-                  <Button onClick={() => load(email)}>Consultar</Button>
+                <div className="flex flex-wrap gap-2">
+                  {!signedIn && (
+                    <Button asChild>
+                      <Link href="/sign-in">Entrar</Link>
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setError("")
+                      setAttempt((n) => n + 1)
+                    }}
+                  >
+                    Tentar novamente
+                  </Button>
                 </div>
               ) : null}
             </div>
@@ -726,9 +760,10 @@ export function OrderStatusClient({ orderNumber }: { orderNumber: string }) {
 
 export function AccountOrdersClient() {
   const { user, isLoaded } = useUser()
+  const { isAuthenticated } = useConvexAuth()
   const orders = useQuery(
     api.storeOrders.listCustomerOrders,
-    user ? { clerkUserId: user.id, limit: 20 } : "skip",
+    isLoaded && isAuthenticated && user ? { clerkUserId: user.id, limit: 20 } : "skip",
   )
 
   if (isLoaded && !user) {
@@ -748,6 +783,7 @@ export function AccountOrdersClient() {
         Minha conta
       </h1>
       <div className="mt-6 space-y-3">
+        {!orders && <p role="status">Consultando seus pedidos…</p>}
         {(orders ?? []).map((row) => (
           <Card key={row.order.orderNumber} className="bg-white/85">
             <CardContent className="flex items-center justify-between gap-4 p-4">
@@ -759,7 +795,8 @@ export function AccountOrdersClient() {
                   {row.order.orderNumber}
                 </Link>
                 <p className="text-xs text-[#5c6d61]">
-                  {row.order.paymentStatus} / {row.order.fulfillmentStatus}
+                  {paymentLabels[row.order.paymentStatus]} /{" "}
+                  {fulfillmentLabels[row.order.fulfillmentStatus]}
                 </p>
               </div>
               <p className="font-black">{money(row.order.grandTotal)}</p>
@@ -964,7 +1001,8 @@ export function StoreAdminPage() {
                   <div>
                     <p className="font-semibold">{row.order.orderNumber}</p>
                     <p className="text-xs text-[#5c6d61]">
-                      {row.order.email} / {row.order.paymentStatus} / {row.order.fulfillmentStatus}
+                      {row.order.email} / {paymentLabels[row.order.paymentStatus]} /{" "}
+                      {fulfillmentLabels[row.order.fulfillmentStatus]}
                     </p>
                   </div>
                   <p className="font-black">{money(row.order.grandTotal)}</p>

@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 
 import { api } from "@/convex/_generated/api"
 import { hashStoreCartToken, STORE_CART_COOKIE } from "@/lib/store/cart-token"
-import { getStoreConvexClient } from "@/lib/store/convex-http"
+import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { getStoreServerKey } from "@/lib/store/server-key"
 
 type CheckoutPayload = {
@@ -28,6 +28,7 @@ type CheckoutPayload = {
 
 type MercadoPagoPreferenceResponse = {
   id: string
+  external_reference?: string
   init_point?: string
   sandbox_init_point?: string
 }
@@ -61,7 +62,7 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as CheckoutPayload
     const { userId } = await auth()
     const origin = new URL(request.url).origin
-    const client = getStoreConvexClient()
+    const client = await getConvexHttpClient({ requireAuth: Boolean(userId) })
     const serverKey = getStoreServerKey()
 
     const pending = await client.mutation(api.storeCheckout.createPendingOrder, {
@@ -88,58 +89,75 @@ export async function POST(request: NextRequest) {
     if (!pending.order) throw new Error("Pedido nao foi criado.")
 
     const orderUrl = `${origin}/loja/pedido/${pending.order.orderNumber}`
-    const mpResponse = await fetch("https://api.mercadopago.com/checkout/preferences", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        items: pending.items.map((item) => ({
-          id: String(item.storeProductId),
-          title: item.titleSnapshot,
-          quantity: item.quantity,
-          unit_price: item.unitPrice,
-          currency_id: "BRL",
-        })),
-        payer: {
-          name: body.customer?.name,
-          email: body.customer?.email,
-          phone: body.customer?.phone ? { number: body.customer.phone } : undefined,
-        },
-        shipments: {
-          cost: pending.order.shippingTotal,
-          mode: "not_specified",
-        },
-        external_reference: pending.order.orderNumber,
-        notification_url:
-          process.env.MERCADO_PAGO_STORE_NOTIFICATION_URL ??
-          process.env.MERCADO_PAGO_NOTIFICATION_URL ??
-          `${origin}/api/store/payments/mp-webhook`,
-        back_urls: {
-          success: orderUrl,
-          pending: orderUrl,
-          failure: `${origin}/loja/checkout?payment=failed`,
-        },
-        auto_return: "approved",
-        metadata: {
-          branch_channel: "storefront",
-          order_number: pending.order.orderNumber,
-        },
-      }),
-    })
-
-    if (!mpResponse.ok) {
-      const errorText = await mpResponse.text().catch(() => "")
-      throw new Error(`Mercado Pago recusou preference: ${mpResponse.status} ${errorText}`)
+    const endpoint = "https://api.mercadopago.com/checkout/preferences"
+    const orderNumber = pending.order.orderNumber
+    const readPreference = async (id: string) => {
+      const response = await fetch(endpoint + "/" + encodeURIComponent(id), {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+      })
+      if (!response.ok) throw new Error("Não foi possível recuperar o pagamento do pedido.")
+      const data = (await response.json()) as MercadoPagoPreferenceResponse
+      if (data.id !== id || data.external_reference !== orderNumber)
+        throw new Error("A referência do pagamento não corresponde ao pedido.")
+      return data
     }
+    let preference: MercadoPagoPreferenceResponse
+    if (pending.order.mpPreferenceId) {
+      preference = await readPreference(pending.order.mpPreferenceId)
+    } else {
+      const mpResponse = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          items: pending.items.map((item) => ({
+            id: String(item.storeProductId),
+            title: item.titleSnapshot,
+            quantity: item.quantity,
+            unit_price: item.unitPrice,
+            currency_id: "BRL",
+          })),
+          payer: {
+            name: body.customer?.name,
+            email: body.customer?.email,
+            phone: body.customer?.phone ? { number: body.customer.phone } : undefined,
+          },
+          shipments: {
+            cost: pending.order.shippingTotal,
+            mode: "not_specified",
+          },
+          external_reference: pending.order.orderNumber,
+          notification_url:
+            process.env.MERCADO_PAGO_STORE_NOTIFICATION_URL ??
+            process.env.MERCADO_PAGO_NOTIFICATION_URL ??
+            `${origin}/api/store/payments/mp-webhook`,
+          back_urls: {
+            success: orderUrl,
+            pending: orderUrl,
+            failure: `${origin}/loja/checkout?payment=failed`,
+          },
+          auto_return: "approved",
+          metadata: {
+            branch_channel: "storefront",
+            order_number: pending.order.orderNumber,
+          },
+        }),
+      })
 
-    const preference = (await mpResponse.json()) as MercadoPagoPreferenceResponse
-    await client.mutation(api.storeCheckout.attachPaymentPreference, {
+      if (!mpResponse.ok)
+        throw new Error("O Mercado Pago não iniciou o pagamento. Tente novamente.")
+      preference = (await mpResponse.json()) as MercadoPagoPreferenceResponse
+    }
+    const attached = await client.mutation(api.storeCheckout.attachPaymentPreference, {
       serverKey,
       orderId: pending.order._id,
       mpPreferenceId: preference.id,
     })
+    if (attached.preferenceId !== preference.id)
+      preference = await readPreference(attached.preferenceId)
 
     return NextResponse.json({
       ok: true,

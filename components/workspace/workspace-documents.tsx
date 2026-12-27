@@ -244,7 +244,7 @@ export function WorkspaceDocuments({
     }
   }
   return (
-    <div className="bc-stack">
+    <div className="bc-stack bc-documents">
       <PageHeader
         title={filter !== "all" ? filter : "Administrativo"}
         description={
@@ -522,7 +522,7 @@ export function WorkspaceDocuments({
             </p>
           </div>
         ) : (
-          <div className="bc-table-wrap">
+          <div className="bc-table-wrap bc-file-list">
             <table className="bc-table">
               <thead>
                 <tr>
@@ -539,13 +539,13 @@ export function WorkspaceDocuments({
               <tbody>
                 {filtered.map((d) => (
                   <tr key={d._id}>
-                    <td className="min-w-36 [overflow-wrap:anywhere]">
+                    <td className="bc-file-name min-w-36 [overflow-wrap:anywhere]">
                       <strong>{d.title}</strong>
                       <div className="bc-subtle">
                         {d.source === "operations" ? "Anexo da operação" : d.fileName}
                       </div>
                     </td>
-                    <td className="text-center">
+                    <td className="bc-file-icon text-center">
                       {tones.has(d.category) ? (
                         <span
                           role="img"
@@ -559,10 +559,12 @@ export function WorkspaceDocuments({
                         <span className="bc-subtle">{d.category ? "—" : "Sem pasta"}</span>
                       )}
                     </td>
-                    <td className="min-w-28 [overflow-wrap:anywhere]">{d.category || "—"}</td>
-                    <td>{formatDocumentFileSize(d.fileSize)}</td>
-                    <td>{formatDocumentDate(d.createdAt)}</td>
-                    <td>
+                    <td className="bc-file-category min-w-28 [overflow-wrap:anywhere]">
+                      {d.category || "—"}
+                    </td>
+                    <td className="bc-file-size">{formatDocumentFileSize(d.fileSize)}</td>
+                    <td className="bc-file-date">{formatDocumentDate(d.createdAt)}</td>
+                    <td className="bc-file-actions">
                       <div className="bc-row">
                         {d.source === "operations" ? (
                           <Button size="sm" variant="outline" asChild>

@@ -1563,3 +1563,86 @@ button.bc-market-stat[aria-pressed="true"] {
 .bc-doc-groups .bc-folder-card:has(+ .bc-folder-actions) > svg {
   display: none;
 }
+
+.bc-documents,
+.bc-documents .bc-stack {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.bc-documents .bc-row > * {
+  max-width: 100%;
+}
+.bc-file-list {
+  container-type: inline-size;
+}
+@container (max-width: 780px) {
+  .bc-file-list .bc-table,
+  .bc-file-list tbody {
+    display: block;
+  }
+  .bc-file-list thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .bc-file-list tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "icon name name"
+      "icon category category"
+      "date date size"
+      "actions actions actions";
+    align-items: center;
+    gap: 5px 10px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--bc-line);
+  }
+  .bc-file-list tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .bc-file-list .bc-table td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .bc-file-name {
+    grid-area: name;
+  }
+  .bc-file-name .bc-subtle {
+    margin-top: 2px;
+  }
+  .bc-file-icon {
+    grid-area: icon;
+    align-self: start;
+    max-width: 40px;
+  }
+  .bc-file-category {
+    grid-area: category;
+  }
+  .bc-file-size {
+    grid-area: size;
+  }
+  .bc-file-date {
+    grid-area: date;
+  }
+  .bc-file-size,
+  .bc-file-date {
+    color: var(--bc-muted);
+    font-size: 12px;
+  }
+  .bc-file-actions {
+    grid-area: actions;
+  }
+  .bc-file-actions .bc-row {
+    gap: 6px;
+    margin-top: 5px;
+  }
+  .bc-file-actions .bc-button {
+    flex: 1 1 auto;
+    min-height: 40px;
+  }
+}

@@ -137,7 +137,7 @@ export function ListingCostEditor({
               ? "Ajuste a referência compartilhada ao que sua empresa realmente pagou. "
               : ""}
             {info.some((x) => x.conflict) || legacy.length > 1
-              ? "Há custos antigos diferentes. Confira o valor antes de salvar."
+              ? "Confira o anúncio, o SKU e o custo anterior antes de salvar."
               : ""}
           </p>
           <div className="bc-cost-fields">

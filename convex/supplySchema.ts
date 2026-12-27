@@ -101,7 +101,8 @@ export const supplyTables = {
   })
     .index("by_purchaseId", ["purchaseId"])
     .index("by_productId", ["productId"])
-    .index("by_productId_and_pending", ["productId", "pending"]),
+    .index("by_productId_and_pending", ["productId", "pending"])
+    .index("by_organizationId_and_pending", ["organizationId", "pending"]),
   supplyCodes: defineTable({
     ...org,
     ...product,

@@ -1,4 +1,6 @@
 import { v } from "convex/values"
+import { businessDay } from "../lib/finance/payment-calendar"
+import { closeTask, openTask } from "./ops"
 
 import type { Doc, Id } from "./_generated/dataModel"
 import { mutation, type MutationCtx } from "./_generated/server"
@@ -7,6 +9,8 @@ import { requireBranchOrganizationId } from "./branchOrganization"
 const RESERVATION_TTL_MS = 1000 * 60 * 20
 
 const paymentStatusValidator = v.union(
+  v.literal("review"),
+  v.literal("refunded"),
   v.literal("pending"),
   v.literal("paid"),
   v.literal("failed"),
@@ -38,13 +42,13 @@ async function findCartByHash(ctx: MutationCtx, cartTokenHash: string) {
     .withIndex("by_organization_token", (q) =>
       q.eq("organizationId", branchOrganizationId).eq("cartTokenHash", cartTokenHash),
     )
+    .order("desc")
     .take(10)
 
   const now = Date.now()
   return (
     carts.find((cart) => cart.status === "active" && cart.expiresAt > now) ??
-    carts.find((cart) => cart.status === "ordered") ??
-    carts.find((cart) => cart.status === "active")
+    carts.find((cart) => cart.status === "ordered" && cart.expiresAt > now)
   )
 }
 
@@ -59,12 +63,29 @@ async function activeReservedQuantity(
     .withIndex("by_stock_product_status", (q) =>
       q.eq("stockProductId", stockProductId).eq("status", "active"),
     )
-    .take(200)
+    .take(201)
+  if (reservations.length > 200) return Infinity
 
   return reservations.reduce((total, reservation) => {
     if (reservation.expiresAt <= now || reservation.cartId === excludingCartId) return total
     return total + reservation.quantity
   }, 0)
+}
+
+// Stock managed by Operação must not be debited again through a legacy store balance.
+async function managedBySupply(ctx: MutationCtx, stock: Doc<"stockProducts">) {
+  return (
+    (await ctx.db
+      .query("supplyInventory")
+      .withIndex("by_legacyId", (q) => q.eq("legacyId", stock._id))
+      .first()) ??
+    (await ctx.db
+      .query("supplyInventory")
+      .withIndex("by_organizationId_and_sku_and_variation", (q) =>
+        q.eq("organizationId", stock.organizationId).eq("sku", stock.sku.trim().toUpperCase()),
+      )
+      .first())
+  )
 }
 
 async function loadCartItems(ctx: MutationCtx, cartId: Id<"storeCarts">) {
@@ -75,14 +96,27 @@ async function loadCartItems(ctx: MutationCtx, cartId: Id<"storeCarts">) {
 
   if (items.length === 0) throw new Error("Carrinho vazio.")
 
+  const organizationId = requireBranchOrganizationId()
   const rows: CartItemWithProduct[] = []
   for (const item of items) {
     const product = await ctx.db.get(item.storeProductId)
-    if (!product || product.status !== "published") {
+    if (
+      !product ||
+      product.organizationId !== organizationId ||
+      item.organizationId !== organizationId ||
+      product.status !== "published"
+    ) {
       throw new Error("Carrinho contem produto indisponivel.")
     }
     const stock = await ctx.db.get(product.stockProductId)
-    if (!stock) throw new Error("Produto de estoque nao encontrado.")
+    if (!stock || stock.organizationId !== organizationId || (await managedBySupply(ctx, stock)))
+      throw new Error("Estoque indisponível para a loja.")
+    if (
+      !Number.isSafeInteger(item.quantity) ||
+      item.quantity <= 0 ||
+      rows.some((r) => r.stock._id === stock._id)
+    )
+      throw new Error("Confira os itens do carrinho.")
     rows.push({ item, product, stock })
   }
 
@@ -90,14 +124,19 @@ async function loadCartItems(ctx: MutationCtx, cartId: Id<"storeCarts">) {
 }
 
 async function calculateShipping(ctx: MutationCtx, args: { state: string; subtotal: number }) {
+  const organizationId = requireBranchOrganizationId()
   const state = args.state.trim().toUpperCase()
   const stateRules = await ctx.db
     .query("storeShippingRules")
-    .withIndex("by_state_status", (q) => q.eq("state", state).eq("status", "active"))
+    .withIndex("by_organization_state_status", (q) =>
+      q.eq("organizationId", organizationId).eq("state", state).eq("status", "active"),
+    )
     .take(20)
   const genericRules = await ctx.db
     .query("storeShippingRules")
-    .withIndex("by_status", (q) => q.eq("status", "active"))
+    .withIndex("by_organization_status", (q) =>
+      q.eq("organizationId", organizationId).eq("status", "active"),
+    )
     .take(50)
 
   const rules = [...stateRules, ...genericRules.filter((rule) => !rule.state)]
@@ -134,7 +173,8 @@ async function upsertCustomer(
 ) {
   const email = args.email.trim().toLowerCase()
   const now = Date.now()
-  const byClerk = args.clerkUserId
+  // A delivery email does not authorize edits to another customer's profile.
+  const existing = args.clerkUserId
     ? await ctx.db
         .query("storeCustomers")
         .withIndex("by_organization_clerk_user", (q) =>
@@ -142,14 +182,6 @@ async function upsertCustomer(
         )
         .first()
     : null
-  const existing =
-    byClerk ??
-    (await ctx.db
-      .query("storeCustomers")
-      .withIndex("by_organization_email", (q) =>
-        q.eq("organizationId", args.organizationId).eq("email", email),
-      )
-      .first())
 
   if (existing) {
     await ctx.db.patch(existing._id, {
@@ -174,18 +206,19 @@ async function upsertCustomer(
   })
 }
 
-async function ensureIncomeCategoryForOrganization(
+async function ensureStoreCategory(
   ctx: MutationCtx,
   organizationId: Id<"organizations">,
   fallbackUserId: string,
+  kind: "expense" | "income",
 ) {
+  const name = kind === "income" ? "Vendas loja propria" : "Estornos da loja própria"
   const categories = await ctx.db
     .query("categories")
     .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
     .take(100)
   const existing = categories.find(
-    (category) =>
-      category.kind === "income" && category.name.toLowerCase() === "vendas loja propria",
+    (category) => category.kind === kind && category.name.toLowerCase() === name.toLowerCase(),
   )
   if (existing) return existing._id
 
@@ -194,8 +227,8 @@ async function ensureIncomeCategoryForOrganization(
     userId: fallbackUserId,
     organizationId,
     createdByUserId: fallbackUserId,
-    name: "Vendas loja propria",
-    kind: "income",
+    name,
+    kind,
     createdAt: now,
     updatedAt: now,
   })
@@ -244,6 +277,9 @@ export const createPendingOrder = mutation({
   },
   handler: async (ctx, args) => {
     const branchOrganizationId = requireBranchOrganizationId()
+    const clerkUserId = (await ctx.auth.getUserIdentity())?.subject
+    if (args.clerkUserId !== undefined && args.clerkUserId !== clerkUserId)
+      throw new Error("Sessão da compra inválida. Entre novamente.")
     if (!args.customer.email.includes("@")) throw new Error("Email invalido.")
     if (!args.customer.name.trim()) throw new Error("Nome obrigatorio.")
 
@@ -254,7 +290,14 @@ export const createPendingOrder = mutation({
       .query("storeOrders")
       .withIndex("by_cart", (q) => q.eq("cartId", cart._id))
       .first()
-    if (existingOrder && existingOrder.paymentStatus === "pending") {
+    if (existingOrder) {
+      if (
+        existingOrder.organizationId !== branchOrganizationId ||
+        existingOrder.clerkUserId !== clerkUserId ||
+        existingOrder.paymentStatus !== "pending" ||
+        existingOrder.createdAt + RESERVATION_TTL_MS <= Date.now()
+      )
+        throw new Error("Este carrinho não está disponível para a compra.")
       const items = await getOrderItems(ctx, existingOrder._id)
       return { order: existingOrder, items, reused: true }
     }
@@ -277,10 +320,10 @@ export const createPendingOrder = mutation({
       subtotal,
     })
     const discountTotal = 0
-    const grandTotal = subtotal + shipping.price - discountTotal
+    const grandTotal = Math.round((subtotal + shipping.price - discountTotal) * 100) / 100
     const customerId = await upsertCustomer(ctx, {
       organizationId: branchOrganizationId,
-      clerkUserId: args.clerkUserId,
+      clerkUserId,
       email: args.customer.email,
       name: args.customer.name,
       phone: args.customer.phone,
@@ -299,13 +342,13 @@ export const createPendingOrder = mutation({
       state: args.shippingAddress.state.trim().toUpperCase(),
     })
 
-    const orderNumber = `BC-${now.toString(36).toUpperCase()}-${String(cart._id).slice(-6).toUpperCase()}`
+    const orderNumber = `BC-${now.toString(36).toUpperCase()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`
     const orderId = await ctx.db.insert("storeOrders", {
       organizationId: branchOrganizationId,
       orderNumber,
       cartId: cart._id,
       customerId,
-      clerkUserId: args.clerkUserId,
+      clerkUserId,
       email: args.customer.email.trim().toLowerCase(),
       status: "pending",
       paymentStatus: "pending",
@@ -368,14 +411,114 @@ export const attachPaymentPreference = mutation({
   handler: async (ctx, args) => {
     requireStoreServerKey(args.serverKey)
     const order = await ctx.db.get(args.orderId)
-    if (!order) throw new Error("Pedido nao encontrado.")
+    if (
+      !order ||
+      order.organizationId !== requireBranchOrganizationId() ||
+      order.paymentStatus !== "pending" ||
+      order.createdAt + RESERVATION_TTL_MS <= Date.now() ||
+      !args.mpPreferenceId.trim()
+    )
+      throw new Error("Pedido pendente não encontrado.")
+    // Two checkout requests may finish out of order. Only expose the first preference.
+    if (order.mpPreferenceId) return { ok: true, preferenceId: order.mpPreferenceId }
     await ctx.db.patch(order._id, {
       mpPreferenceId: args.mpPreferenceId,
       updatedAt: Date.now(),
     })
-    return { ok: true }
+    return { ok: true, preferenceId: args.mpPreferenceId }
   },
 })
+
+type Order = Doc<"storeOrders">
+type PaymentStatus = Doc<"storePaymentAttempts">["status"]
+
+// Validate all lines before touching any reservation, movement or cash entry.
+async function reservedSale(ctx: MutationCtx, order: Order, now: number) {
+  if (
+    order.status !== "pending" ||
+    order.paymentStatus !== "pending" ||
+    order.fulfillmentStatus !== "reserved"
+  )
+    return null
+  const items = await ctx.db
+    .query("storeOrderItems")
+    .withIndex("by_order", (q) => q.eq("orderId", order._id))
+    .take(101)
+  const reservations = await ctx.db
+    .query("storeInventoryReservations")
+    .withIndex("by_order", (q) => q.eq("orderId", order._id))
+    .take(101)
+  if (!items.length || items.length > 100 || items.length !== reservations.length) return null
+  const remaining = new Map(reservations.map((r) => [r.stockProductId, r]))
+  const rows = []
+  for (const item of items) {
+    const r = remaining.get(item.stockProductId)
+    if (
+      !r ||
+      r.organizationId !== order.organizationId ||
+      r.cartId !== order.cartId ||
+      r.status !== "active" ||
+      r.expiresAt <= now ||
+      r.quantity !== item.quantity ||
+      item.organizationId !== order.organizationId ||
+      !Number.isSafeInteger(item.quantity) ||
+      item.quantity <= 0
+    )
+      return null
+    remaining.delete(item.stockProductId)
+    const stock = await ctx.db.get(item.stockProductId)
+    if (
+      !stock ||
+      stock.organizationId !== order.organizationId ||
+      stock.sku !== item.skuSnapshot ||
+      !Number.isSafeInteger(stock.quantity) ||
+      stock.quantity < item.quantity ||
+      stock.quantity < (await activeReservedQuantity(ctx, stock._id, now)) ||
+      (await managedBySupply(ctx, stock))
+    )
+      return null
+    rows.push({ item, stock, reservationId: r._id })
+  }
+  return rows
+}
+async function storeTransaction(ctx: MutationCtx, order: Order, line: "order" | "refund") {
+  return ctx.db
+    .query("transactions")
+    .withIndex("by_organization_external_order_item", (q) =>
+      q
+        .eq("organizationId", order.organizationId)
+        .eq("externalOrderId", order.orderNumber)
+        .eq("externalItemId", line),
+    )
+    .unique()
+}
+async function postTransaction(
+  ctx: MutationCtx,
+  order: Order,
+  userId: string,
+  original?: Doc<"transactions">,
+) {
+  const kind = original ? "expense" : "income"
+  const categoryId = await ensureStoreCategory(ctx, order.organizationId, userId, kind)
+  await ctx.db.insert("transactions", {
+    userId,
+    organizationId: order.organizationId,
+    createdByUserId: userId,
+    kind,
+    amount: Math.round(order.grandTotal * 100) / 100,
+    date: businessDay(),
+    description: (original ? "Estorno" : "Receita") + " loja propria " + order.orderNumber,
+    categoryId,
+    origin: "Loja propria",
+    createdAt: Date.now(),
+    // The buyer’s payment method is not a purchase on the company card.
+    payStatus: "paid",
+    externalSource: "store",
+    externalOrderId: order.orderNumber,
+    externalItemId: original ? "refund" : "order",
+    linkedSourceTransactionId: original?._id,
+  })
+}
 
 export const applyMercadoPagoPayment = mutation({
   args: {
@@ -386,174 +529,224 @@ export const applyMercadoPagoPayment = mutation({
     status: paymentStatusValidator,
     rawStatus: v.optional(v.string()),
     amount: v.number(),
+    currency: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     requireStoreServerKey(args.serverKey)
-    const existingAttempt = await ctx.db
+    const organizationId = requireBranchOrganizationId()
+    const { mpPaymentId, orderNumber, mpPreferenceId, status, amount, currency } = args
+    if (!mpPaymentId.trim() || mpPaymentId.length > 128 || !Number.isFinite(amount))
+      throw new Error("Pagamento inválido.")
+    const previous = await ctx.db
       .query("storePaymentAttempts")
-      .withIndex("by_provider_payment", (q) =>
-        q.eq("provider", "mercado_pago").eq("providerPaymentId", args.mpPaymentId),
+      .withIndex("by_organization_provider_payment", (q) =>
+        q
+          .eq("organizationId", organizationId)
+          .eq("provider", "mercado_pago")
+          .eq("providerPaymentId", mpPaymentId),
       )
-      .first()
-
-    if (existingAttempt?.status === "paid") {
-      return { ok: true, idempotent: true, orderId: existingAttempt.orderId }
-    }
-
-    const order = args.orderNumber
+      .unique()
+    const order = orderNumber
       ? await ctx.db
           .query("storeOrders")
-          .withIndex("by_order_number", (q) => q.eq("orderNumber", args.orderNumber!))
-          .first()
-      : args.mpPreferenceId
+          .withIndex("by_organization_order_number", (q) =>
+            q.eq("organizationId", organizationId).eq("orderNumber", orderNumber),
+          )
+          .unique()
+      : mpPreferenceId
         ? await ctx.db
             .query("storeOrders")
-            .withIndex("by_payment", (q) => q.eq("mpPreferenceId", args.mpPreferenceId!))
-            .first()
-        : null
-
-    if (!order) throw new Error("Pedido nao encontrado para o pagamento.")
-
+            .withIndex("by_organization_payment", (q) =>
+              q.eq("organizationId", organizationId).eq("mpPreferenceId", mpPreferenceId),
+            )
+            .unique()
+        : previous
+          ? await ctx.db.get(previous.orderId)
+          : null
+    if (!order || order.organizationId !== organizationId)
+      throw new Error("Pedido não encontrado para o pagamento.")
+    if (previous && previous.orderId !== order._id)
+      throw new Error("Pagamento já associado a outro pedido.")
     const now = Date.now()
-    if (existingAttempt) {
-      await ctx.db.patch(existingAttempt._id, {
-        organizationId: order.organizationId,
-        status: args.status,
-        amount: args.amount,
-        rawStatus: args.rawStatus,
-        updatedAt: now,
-      })
-    } else {
-      await ctx.db.insert("storePaymentAttempts", {
-        organizationId: order.organizationId,
-        orderId: order._id,
-        provider: "mercado_pago",
-        providerPreferenceId: args.mpPreferenceId ?? order.mpPreferenceId,
-        providerPaymentId: args.mpPaymentId,
-        status: args.status,
-        amount: args.amount,
-        rawStatus: args.rawStatus,
-        createdAt: now,
-        updatedAt: now,
-      })
+    const result = (idempotent: boolean) => ({ ok: true, idempotent, orderId: order._id })
+    const saveAttempt = async (next: PaymentStatus) => {
+      const change = { status: next, amount, currency, rawStatus: args.rawStatus, updatedAt: now }
+      if (previous) await ctx.db.patch(previous._id, change)
+      else
+        await ctx.db.insert("storePaymentAttempts", {
+          organizationId,
+          orderId: order._id,
+          provider: "mercado_pago",
+          providerPaymentId: mpPaymentId,
+          providerPreferenceId: mpPreferenceId ?? order.mpPreferenceId,
+          createdAt: now,
+          ...change,
+        })
     }
-
-    if (order.paymentStatus === "paid") {
-      return { ok: true, idempotent: true, orderId: order._id }
+    const release = async () => {
+      const holds = await ctx.db
+        .query("storeInventoryReservations")
+        .withIndex("by_order", (q) => q.eq("orderId", order._id))
+        .take(100)
+      for (const hold of holds)
+        if (hold.organizationId === organizationId && hold.status === "active")
+          await ctx.db.patch(hold._id, { status: "released" })
     }
-
-    if (args.status !== "paid") {
-      const orderStatus =
-        args.status === "expired"
-          ? "payment_expired"
-          : args.status === "cancelled"
-            ? "cancelled"
-            : order.status
-      if (args.status === "expired" || args.status === "cancelled" || args.status === "failed") {
-        const reservations = await ctx.db
-          .query("storeInventoryReservations")
-          .withIndex("by_order", (q) => q.eq("orderId", order._id))
-          .take(100)
-        for (const reservation of reservations) {
-          if (reservation.status === "active") {
-            await ctx.db.patch(reservation._id, { status: "released" })
-          }
+    const reviewRef = "store-payment:" + mpPaymentId
+    const pendingReview = (ref: string) =>
+      ctx.db
+        .query("opsTasks")
+        .withIndex("by_org_ref", (q) => q.eq("organizationId", organizationId).eq("ref", ref))
+        .first()
+    const review = async (reason: string, ref = reviewRef) => {
+      const task = await pendingReview(ref)
+      if (!task) {
+        await openTask(
+          ctx,
+          { organizationId, authUserId: "system:store" },
+          {
+            area: "finance",
+            kind: "discrepancy",
+            ref,
+            title: "Conferir pagamento da loja " + order.orderNumber,
+            detail:
+              reason +
+              " Confira o pagamento " +
+              mpPaymentId +
+              " no Mercado Pago antes de liberar o pedido ou registrar qualquer ajuste. Valor informado " +
+              (currency || "sem moeda") +
+              " " +
+              amount.toFixed(2) +
+              ". Total esperado R$ " +
+              order.grandTotal.toFixed(2) +
+              ".",
+          },
+        )
+        if (previous?.status !== "paid") await saveAttempt("review")
+        if (
+          order.paymentStatus !== "paid" &&
+          order.paymentStatus !== "refunded" &&
+          order.paymentStatus !== "review"
+        ) {
+          await release()
+          await ctx.db.patch(order._id, {
+            paymentStatus: "review",
+            fulfillmentStatus: "cancelled",
+            mpPaymentId,
+            updatedAt: now,
+          })
         }
       }
-      await ctx.db.patch(order._id, {
-        status: orderStatus,
-        paymentStatus: args.status,
-        fulfillmentStatus: orderStatus === "cancelled" ? "cancelled" : order.fulfillmentStatus,
-        mpPaymentId: args.mpPaymentId,
-        updatedAt: now,
-      })
-      return { ok: true, idempotent: false, orderId: order._id }
+      return { ...result(!!task), review: true }
     }
-
-    const orderItems = await getOrderItems(ctx, order._id)
-    const reservations = await ctx.db
-      .query("storeInventoryReservations")
-      .withIndex("by_order", (q) => q.eq("orderId", order._id))
-      .take(100)
-
-    for (const reservation of reservations) {
-      if (reservation.status === "active") {
-        await ctx.db.patch(reservation._id, { status: "consumed" })
-      }
+    if (previous?.status === "refunded") return result(true)
+    if (previous?.status === "review") return { ...result(true), review: true }
+    if (mpPreferenceId && order.mpPreferenceId && mpPreferenceId !== order.mpPreferenceId) {
+      if (status !== "paid" && status !== "refunded" && status !== "review") return result(true)
+      return review("A preferência não corresponde ao pedido.")
     }
-
-    const userIds = new Set<string>()
-    const orderOrganizationId = order.organizationId
-    for (const item of orderItems) {
-      const stock = await ctx.db.get(item.stockProductId)
-      if (!stock) continue
-      userIds.add(stock.userId)
-      await ctx.db.patch(stock._id, {
-        quantity: Math.max(0, stock.quantity - item.quantity),
-        updatedAt: now,
-      })
-      await ctx.db.insert("stockMovements", {
-        userId: stock.userId,
-        organizationId: orderOrganizationId,
-        createdByUserId: stock.userId,
-        productId: stock._id,
-        type: "sale",
-        quantity: item.quantity,
-        date: new Date(now).toISOString().slice(0, 10),
-        unitPrice: item.unitPrice,
-        note: `Pedido loja ${order.orderNumber}`,
-        externalSource: "store",
-        externalOrderId: order.orderNumber,
-        externalItemId: String(item._id),
-        createdAt: now,
-      })
-    }
-
-    const firstUserId = [...userIds][0]
-    if (firstUserId) {
-      const categoryId = await ensureIncomeCategoryForOrganization(
-        ctx,
-        orderOrganizationId,
-        firstUserId,
+    if (status === "review") return review("Pagamento com contestação ou devolução a conferir.")
+    const cents = Math.round(amount * 100)
+    if (
+      (status === "paid" || status === "refunded") &&
+      (currency !== "BRL" ||
+        !Number.isSafeInteger(cents) ||
+        cents <= 0 ||
+        Math.abs(amount * 100 - cents) > 1e-6 ||
+        cents !== Math.round(order.grandTotal * 100))
+    )
+      return review("Valor ou moeda divergente.")
+    if (status === "refunded") {
+      if (
+        order.paymentStatus !== "paid" ||
+        order.mpPaymentId !== mpPaymentId ||
+        previous?.status !== "paid"
       )
-      const existingTransaction = await ctx.db
-        .query("transactions")
-        .withIndex("by_organization_external_order_item", (q) =>
-          q
-            .eq("organizationId", orderOrganizationId)
-            .eq("externalOrderId", order.orderNumber)
-            .eq("externalItemId", "order"),
+        return review("Estorno sem pagamento confirmado correspondente.")
+      const original = await storeTransaction(ctx, order, "order")
+      if (
+        !original ||
+        original.kind !== "income" ||
+        original.externalSource !== "store" ||
+        Math.round(original.amount * 100) !== cents ||
+        (await storeTransaction(ctx, order, "refund"))
+      )
+        return review("Estorno exige conferência do lançamento original.")
+      const priorReview = await pendingReview(reviewRef)
+      if (priorReview && (priorReview.status !== "open" || priorReview.version !== 1))
+        return review(
+          "Estorno integral após intervenção manual. Concilie o ajuste anterior antes de lançar.",
+          reviewRef + ":refund",
         )
-        .first()
-      if (!existingTransaction) {
-        await ctx.db.insert("transactions", {
-          userId: firstUserId,
-          organizationId: orderOrganizationId,
-          createdByUserId: firstUserId,
-          kind: "income",
-          amount: order.grandTotal,
-          date: new Date(now).toISOString().slice(0, 10),
-          description: `Receita loja propria ${order.orderNumber}`,
-          categoryId,
-          origin: "Loja propria",
-          createdAt: now,
-          paymentMethod: "credit",
-          payStatus: "paid",
+      if (priorReview)
+        await closeTask(ctx, { organizationId, authUserId: "system:store" }, priorReview._id)
+      // Returning money does not establish that any physical item came back.
+      await postTransaction(ctx, order, original.userId, original)
+      await saveAttempt("refunded")
+      await ctx.db.patch(order._id, {
+        paymentStatus: "refunded",
+        status: "cancelled",
+        fulfillmentStatus:
+          order.fulfillmentStatus === "shipped" || order.fulfillmentStatus === "delivered"
+            ? order.fulfillmentStatus
+            : "cancelled",
+        updatedAt: now,
+      })
+      return result(false)
+    }
+    if (previous?.status === "paid") return result(true)
+    if (status === "paid") {
+      const rows = await reservedSale(ctx, order, now)
+      if (!rows || (await storeTransaction(ctx, order, "order")))
+        return review("Pagamento aprovado sem reserva válida, saldo livre ou pedido pendente.")
+      await saveAttempt("paid")
+      for (const { stock, item, reservationId } of rows) {
+        await ctx.db.patch(reservationId, { status: "consumed" })
+        await ctx.db.patch(stock._id, { quantity: stock.quantity - item.quantity, updatedAt: now })
+        await ctx.db.insert("stockMovements", {
+          userId: stock.userId,
+          organizationId,
+          createdByUserId: stock.userId,
+          productId: stock._id,
+          type: "sale",
+          quantity: item.quantity,
+          date: businessDay(),
+          unitPrice: item.unitPrice,
+          note: "Pedido loja " + order.orderNumber,
           externalSource: "store",
           externalOrderId: order.orderNumber,
-          externalItemId: "order",
+          externalItemId: String(item._id),
+          createdAt: now,
         })
       }
+      await postTransaction(ctx, order, rows[0].stock.userId)
+      await ctx.db.patch(order._id, {
+        status: "confirmed",
+        paymentStatus: "paid",
+        fulfillmentStatus: "processing",
+        mpPaymentId,
+        updatedAt: now,
+      })
+      return result(false)
     }
-
+    if (order.paymentStatus !== "pending" || previous?.status === status) return result(true)
+    await saveAttempt(status)
+    // A late rejection for a different attempt must not release the current hold.
+    if (status !== "pending" && order.mpPaymentId && order.mpPaymentId !== mpPaymentId)
+      return result(false)
+    if (status !== "pending") await release()
     await ctx.db.patch(order._id, {
-      status: "confirmed",
-      paymentStatus: "paid",
-      fulfillmentStatus: "processing",
-      mpPaymentId: args.mpPaymentId,
+      status:
+        status === "expired"
+          ? "payment_expired"
+          : status === "cancelled"
+            ? "cancelled"
+            : order.status,
+      paymentStatus: status,
+      fulfillmentStatus: status === "pending" ? order.fulfillmentStatus : "cancelled",
+      mpPaymentId,
       updatedAt: now,
     })
-
-    return { ok: true, idempotent: false, orderId: order._id }
+    return result(false)
   },
 })

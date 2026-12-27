@@ -3,6 +3,7 @@ import { HelpHint } from "./help-hint"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useQuery, useMutation } from "convex/react"
+import { ConvexError } from "convex/values"
 import { api } from "@/convex/_generated/api"
 import { ListingCostEditor } from "./listing-cost-editor"
 import { ListingMargin, useMarginTarget } from "./listing-margin"
@@ -296,13 +297,14 @@ export function WorkspaceListings({
                         listings: listings.slice(i, i + 100),
                         validFrom: importDate,
                         unitCost,
+                        fromLegacy: true,
                         shareReference: share,
                       })
                   setImportOpen(false)
                 } catch (err) {
                   setImportError(
-                    err instanceof Error
-                      ? err.message
+                    err instanceof ConvexError && typeof err.data === "string"
+                      ? err.data
                       : "Falha ao importar. Confira os custos já salvos.",
                   )
                 } finally {
@@ -323,8 +325,8 @@ export function WorkspaceListings({
                 />
               </label>
               <p className="bc-subtle">
-                Confira a data em que os valores realmente passaram a valer. Custos divergentes não
-                serão importados.
+                Confirme desde quando o custo vale. Só entram anúncios sem variações com o mesmo
+                código de anúncio e SKU do estoque anterior.
               </p>
               {costs.canShare && (
                 <label className="bc-row text-sm">

@@ -42,6 +42,8 @@ const storeOrderStatusValidator = v.union(
 )
 
 const storePaymentStatusValidator = v.union(
+  v.literal("review"),
+  v.literal("refunded"),
   v.literal("pending"),
   v.literal("paid"),
   v.literal("failed"),
@@ -848,6 +850,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_organization", ["organizationId"])
+    .index("by_organizationId_and_clerkUserId", ["organizationId", "clerkUserId"])
     .index("by_organization_order_number", ["organizationId", "orderNumber"])
     .index("by_organization_status", ["organizationId", "status"])
     .index("by_organization_payment", ["organizationId", "mpPreferenceId"])
@@ -916,6 +919,7 @@ export default defineSchema({
     status: storePaymentStatusValidator,
     amount: v.number(),
     rawStatus: v.optional(v.string()),
+    currency: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

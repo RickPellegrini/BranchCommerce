@@ -61,6 +61,8 @@ const status = {
   rejected: "Recusada",
   closed: "Encerrada",
 }
+const reconciliationClosed = (cycle: Cycle) =>
+  !!cycle.claimedOn || !!cycle.paidCents || cycle.status === "approved" || cycle.status === "paid"
 const errorText = (e: unknown) =>
   e instanceof ConvexError && typeof e.data === "string"
     ? e.data
@@ -1608,7 +1610,7 @@ function Invoice({
                 {brDate(i.date)} · {i.description} · {money(i.amount)} ·{" "}
                 {i.undone ? "Desfeito" : i.decision === "match" ? "Vinculado" : "Incluído"}
               </p>
-              {!i.undone && !cycle.claimedOn && !cycle.paidCents && (
+              {!i.undone && !reconciliationClosed(cycle) && (
                 <Entry
                   action="Desfazer"
                   run={async () => {
@@ -1751,7 +1753,11 @@ function Statement({
               Débitos negativos
             </label>
           </div>
-          {detail?.truncated ? (
+          {cycle && reconciliationClosed(cycle) ? (
+            <p role="status">
+              Conciliação encerrada. Escolha outra fatura para importar o extrato.
+            </p>
+          ) : detail?.truncated ? (
             <p role="alert">Fatura incompleta. Confira o detalhamento antes de importar.</p>
           ) : cycle && !detail ? (
             <p>Comparando a fatura…</p>

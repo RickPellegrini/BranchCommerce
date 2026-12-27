@@ -1153,6 +1153,27 @@ export const receive = mutation({
     })
   },
 })
+const incomingLineLimit = 100
+async function incomingByProduct(ctx: QueryCtx, organizationId: OrgId) {
+  const limit = 5000
+  const lines = await ctx.db
+    .query("supplyLines")
+    .withIndex("by_organizationId_and_pending", (q) =>
+      q.eq("organizationId", organizationId).gt("pending", 0),
+    )
+    .take(limit + 1)
+  // A partial batch cannot establish even which products have no incoming units.
+  // Fall back to the bounded product index without mixing in partial totals.
+  if (lines.length > limit) return null
+  const totals = new Map<Product["_id"], { count: number; units: number }>()
+  for (const { productId, pending } of lines) {
+    const total = totals.get(productId) ?? { count: 0, units: 0 }
+    total.count++
+    total.units += pending
+    totals.set(productId, total)
+  }
+  return totals
+}
 export const inventory = query({
   args: orgArg,
   handler: async (ctx, { organizationId }) => {
@@ -1161,8 +1182,9 @@ export const inventory = query({
       .query("supplyInventory")
       .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
       .take(501)
+    const canViewStock = stock(o)
     const sellerId =
-      stock(o) && list.length
+      canViewStock && list.length
         ? (await fullAccount(ctx, { organizationId })).account?.mlUserId
         : undefined
     const links = sellerId
@@ -1186,37 +1208,44 @@ export const inventory = query({
       matches.push({ itemId, variationId, thumbnail, permalink, issue })
       byProduct.set(productId, matches)
     }
+    const totals =
+      canViewStock && list.length ? await incomingByProduct(ctx, organizationId) : undefined
     const products = await Promise.all(
       list.slice(0, 500).map(async (p) => {
-        const reserved = p.reserved + (await storeReserved(ctx, p))
-        const pending = stock(o)
-          ? await ctx.db
-              .query("supplyLines")
-              .withIndex("by_productId_and_pending", (q) =>
-                q.eq("productId", p._id).gt("pending", 0),
-              )
-              .take(101)
-          : []
-        const visible = pending.filter((r) => r.organizationId === organizationId)
+        const reserved = canViewStock ? p.reserved + (await storeReserved(ctx, p)) : null
+        let total = totals?.get(p._id)
+        if (totals === null) {
+          const lines = await ctx.db
+            .query("supplyLines")
+            .withIndex("by_productId_and_pending", (q) => q.eq("productId", p._id).gt("pending", 0))
+            .take(incomingLineLimit + 1)
+          total = {
+            count: lines.length,
+            units: lines.reduce(
+              (n, r) => n + (r.organizationId === organizationId ? r.pending : 0),
+              0,
+            ),
+          }
+        }
         return {
           _id: p._id,
           name: p.name,
           sku: p.sku,
           variation: p.variation,
-          photoId: stock(o) ? p.photoId : undefined,
-          photoReference: stock(o) ? p.photoReference : undefined,
+          photoId: canViewStock ? p.photoId : undefined,
+          photoReference: canViewStock ? p.photoReference : undefined,
           barcode: p.barcode,
           boxSize: p.boxSize,
           version: p.version,
           updatedAt: p.updatedAt,
-          quantity: stock(o) ? p.quantity : null,
-          reserved: stock(o) ? reserved : null,
-          blocked: stock(o) ? p.blocked : null,
-          full: stock(o) ? p.full : null,
-          transit: stock(o) ? p.transit : null,
-          fullBlocked: stock(o) ? p.fullBlocked : null,
-          coverageDays: stock(o) ? p.coverageDays : null,
-          incoming: pending.length > 100 ? null : visible.reduce((n, r) => n + r.pending, 0),
+          quantity: canViewStock ? p.quantity : null,
+          reserved,
+          blocked: canViewStock ? p.blocked : null,
+          full: canViewStock ? p.full : null,
+          transit: canViewStock ? p.transit : null,
+          fullBlocked: canViewStock ? p.fullBlocked : null,
+          coverageDays: canViewStock ? p.coverageDays : null,
+          incoming: total && total.count > incomingLineLimit ? null : (total?.units ?? 0),
           unitCost: finance(o) ? p.unitCost : undefined,
           pendingCost: finance(o) ? p.pendingCost : undefined,
           listings: byProduct.get(p._id),
@@ -1225,7 +1254,7 @@ export const inventory = query({
     )
     return {
       admin: admin(o),
-      stock: stock(o),
+      stock: canViewStock,
       finance: finance(o),
       purchasing: purchasing(o),
       products,

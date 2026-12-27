@@ -21,8 +21,12 @@ function identity(subject: string) {
     tokenIdentifier: "https://supply.example.test|" + subject,
   }
 }
-async function fixture() {
-  const t = convexTest(schema, modules)
+async function fixture(queryLimit?: number) {
+  const t = convexTest({
+    schema,
+    modules,
+    transactionLimits: queryLimit ? { databaseQueries: queryLimit } : false,
+  })
   const owner = t.withIdentity(identity("owner"))
   const organizationId = await owner.mutation(api.organizations.createOwned, { name: "Depósito" })
   const scope = { organizationId }
@@ -311,6 +315,70 @@ describe("Operação da filial", () => {
       expect(await ctx.db.query("supplyOrders").first()).toBeNull()
       expect((await ctx.db.get(legacyId))?.quantity).toBe(10)
     })
+  })
+  it("soma as pendências por SKU e empresa com um orçamento fixo de consultas", async () => {
+    // The number of SKUs exceeds the query budget. A per-SKU lookup must fail.
+    const { t, scope, owner, stock, buyer, finance, productId, data } = await fixture(20)
+    const other = t.withIdentity(identity("outside"))
+    const organizationId = await other.mutation(api.organizations.createOwned, { name: "Outra" })
+    const variants: Id<"supplyInventory">[] = []
+    for (let i = 0; i < 25; i++) {
+      const id = await owner.mutation(api.supply.product, {
+        ...scope,
+        requestId: "v" + i,
+        sku: "test-a",
+        variation: String(i),
+        name: "Variante " + i,
+      })
+      variants.push(id as Id<"supplyInventory">)
+    }
+    const extra = [
+      { productId, quantity: 3 },
+      { productId: variants[0], quantity: 3 },
+    ]
+    const purchaseId = (await owner.mutation(api.supply.purchase, {
+      ...scope,
+      requestId: "order",
+      data: { ...data, items: [...data.items, ...extra] },
+    })) as Id<"supplyOrders">
+    // Even a stale cross-company reference must not change the stock forecast.
+    await t.run((ctx) =>
+      ctx.db.insert("supplyLines", {
+        organizationId,
+        productId,
+        purchaseId,
+        quantity: 4,
+        received: 1,
+        damaged: 0,
+        pending: 3,
+      }),
+    )
+    const { products } = await stock.query(api.supply.inventory, scope)
+    expect(products).toHaveLength(26)
+    expect(products.find((p) => p._id === productId)?.incoming).toBe(8)
+    expect(products.find((p) => p.variation === "0")?.incoming).toBe(3)
+    expect(products.filter((p) => p.incoming === 0)).toHaveLength(24)
+    for (const role of [buyer, finance]) {
+      const { products } = await role.query(api.supply.inventory, scope)
+      expect(products.every((p) => p.incoming === 0 && p.reserved === null)).toBe(true)
+    }
+  })
+  it("mantém a conferência manual com mais de 100 linhas abertas por SKU", async () => {
+    const { owner, scope, data, get, productId } = await fixture()
+    const order = (number: string, size: number) =>
+      owner.mutation(api.supply.purchase, {
+        ...scope,
+        requestId: number,
+        data: {
+          ...data,
+          number,
+          items: Array.from({ length: size }, () => ({ productId, quantity: 1 })),
+        },
+      })
+    for (let i = 1; i <= 4; i++) await order("P" + i, 25)
+    expect((await get()).incoming).toBe(100)
+    await order("P5", 1)
+    expect((await get()).incoming).toBeNull()
   })
   it("separa o pedido, a chegada parcial e a cobrança, com média ponderada e NF reutilizável", async () => {
     const { t, owner, buyer, stock, finance, scope, file, get, count, data } = await fixture()

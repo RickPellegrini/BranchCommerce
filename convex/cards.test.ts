@@ -262,6 +262,47 @@ describe("Cartões e reembolsos", () => {
       owner.mutation(api.cards.credit, { ...credit, requestId: "b", amount: 40001 }),
     ).rejects.toThrow()
   })
+  it("preserva os vínculos, crédito e aprovação ao tentar alterar o CSV de uma fatura aprovada", async () => {
+    const { owner, finance, add, card, org, list, bills } = await setup()
+    await owner.mutation(api.cards.add, add)
+    const [cycle] = await list()
+    const detail = () => finance.query(api.cards.detail, { ...org, cycleId: cycle._id })
+    const lineId = (await detail()).lines[0]._id
+    const row = { date: add.date, description: "Compra", stock: false, separate: false }
+    const input = {
+      ...card,
+      month: cycle.month,
+      batch: "extrato",
+      rows: [
+        { ...row, lineId, amount: add.amountCents },
+        { ...row, description: "Crédito", creditFor: lineId, amount: -1203 },
+      ],
+    }
+    await finance.mutation(api.cards.reconcile, input)
+    const [bill] = await bills()
+    const payment = await approved(owner, {
+      ...org,
+      billId: bill._id,
+      recordCash: true,
+      paidOn: "2024-02-10",
+    })
+    const before = await detail()
+    expect(before.imports).toHaveLength(2)
+    for (const { _id: id } of before.imports)
+      await expect(finance.mutation(api.cards.undoImport, { ...org, id })).rejects.toThrow(
+        /aprovada/,
+      )
+    await expect(
+      finance.mutation(api.cards.reconcile, { ...input, rows: [{ ...row, amount: 200 }] }),
+    ).rejects.toThrow(/aprovada/)
+    expect(await detail()).toEqual(before)
+    expect(await bills()).toMatchObject([{ approval: "approved", amount: 587.97 }])
+    await owner.mutation(api.payables.pay, payment)
+    expect(await list()).toMatchObject([{ status: "paid", paidCents: 58797 }])
+    await expect(
+      finance.mutation(api.cards.undoImport, { ...org, id: before.imports[0]._id }),
+    ).rejects.toThrow(/encerrada/)
+  })
   it("concilia crédito do CSV uma vez, recompõe o limite e os juros ao desfazer", async () => {
     const { owner, stock, foreign, add, card, org, list, bills, cash } = await setup()
     await owner.mutation(api.cards.add, { ...add, interest: 1000 })

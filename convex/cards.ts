@@ -515,6 +515,17 @@ export const credit = mutation({
   },
 })
 
+// Check in the same transaction as the CSV change, including a match with no balance change.
+async function requireOpenReconciliation(ctx: QueryCtx, cycle: Doc<"cardCycles">) {
+  const bill = await cycleBill(ctx, cycle)
+  guard(!cycle.claimant && !bill?.paidCents && bill?.status !== "paid", "Conciliação encerrada.")
+  if (bill?.approvalId) {
+    const task = await ctx.db.get(bill.approvalId)
+    guard(task?.organizationId === cycle.organizationId, "Aprovação inválida.")
+    guard(task.status !== "approved", "A fatura já foi aprovada. A conciliação está encerrada.")
+  }
+}
+
 const importRow = v.object({
   date: v.string(),
   description: v.string(),
@@ -594,9 +605,9 @@ export const reconcile = mutation({
           continue
       }
       const cycle = await ensureCycle(ctx, card, cycleDay(args.month, card.due))
-      guard(!cycle.claimant, "Solicitação já enviada.")
       guard(row.date <= cycle.dueDate, "Registro posterior ao vencimento da fatura.")
       if (!loaded) {
+        await requireOpenReconciliation(ctx, cycle)
         const existing = await ctx.db
           .query("cardLines")
           .withIndex("by_organization_and_cycle", (q) =>
@@ -696,7 +707,7 @@ export const undoImport = mutation({
     guard(record?.organizationId === args.organizationId && !record.undone, "Vínculo indisponível.")
     const { cycle, card } = await getCycle(ctx, org, record.cycleId)
     guard(!card.mixed || card.holder === org.authUserId, "Ação reservada ao titular.")
-    guard(!cycle.claimant && !(await cycleBill(ctx, cycle))?.paidCents, "Conciliação encerrada.")
+    await requireOpenReconciliation(ctx, cycle)
     if (record.decision === "new") {
       const line = await ctx.db.get(record.lineId)
       guard(

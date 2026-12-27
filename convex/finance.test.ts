@@ -1116,6 +1116,121 @@ describe("finance", () => {
   })
 })
 
+describe("Recuperação de custos do estoque anterior", () => {
+  async function source() {
+    const { user1, db } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const org = { organizationId }
+    const insert = (mlItemId: string, sku: string, mlItemAliases?: string[]) =>
+      db.run((ctx) =>
+        ctx.db.insert("stockProducts", {
+          ...org,
+          userId: "user1",
+          name: "Produto",
+          category: "Teste",
+          quantity: 1,
+          minStock: 0,
+          unitCost: 25,
+          createdAt: 1,
+          updatedAt: 1,
+          mlItemId,
+          mlItemAliases,
+          sku,
+        }),
+      )
+    type Listing = { itemId: string; sku?: string }
+    const read = async (listings: Listing[]) =>
+      (await user1.query(api.finance.getListingCosts, { ...org, listings })).results
+    const input = { ...org, unitCost: 25, validFrom: "2024-01-01", shareReference: false }
+    const save = (listings: Listing[]) =>
+      user1.mutation(api.finance.saveProductCosts, { ...input, listings, fromLegacy: true })
+    const history = () => user1.query(api.finance.getProductCostHistory, org)
+    return { user1, db, insert, org, input, read, save, history }
+  }
+  it("separa o SKU trocado do mesmo MLB e revalida o lote sem duplicar o histórico", async () => {
+    const { insert, read, save, history } = await source()
+    const valid = Array.from({ length: 36 }, (_, i) => ({
+      itemId: "MLB" + (1000 + i),
+      sku: "SKU" + i,
+    }))
+    const changed = { itemId: "MLB1036", sku: "SKU36-X" }
+    for (const row of valid) await insert(row.itemId, row.sku)
+    await insert(changed.itemId, "SKU36")
+    const rows = [...valid, changed]
+    const preview = await read(rows)
+    expect(preview.filter((x) => x.legacy === 25)).toHaveLength(36)
+    expect(preview.at(-1)).toMatchObject({ legacy: null, conflict: true, current: null })
+    await expect(save(rows)).rejects.toThrow(/SKU/)
+    expect(await history()).toHaveLength(0)
+    await save(valid)
+    const first = await history()
+    expect(first).toHaveLength(36)
+    await save(valid)
+    expect(await history()).toEqual(first)
+    expect((await read(rows)).every((x) => x.legacy === null)).toBe(true)
+  })
+  it("exige anúncio ou alias e SKU real, sem misturar variação, duplicata ou chave automática", async () => {
+    const { insert, read, save, db, user1, org } = await source()
+    await insert("MLB1000", "verde", ["MLB1001"])
+    await insert("MLB1002", "MLB1002")
+    await insert("MLB1003", "")
+    await insert("MLB1004", "azul", ["MLB1005"])
+    await insert("MLB1005", "azul")
+    await insert("MLB1006", "roxo")
+    await user1.mutation(api.supply.product, {
+      ...org,
+      sku: "roxo",
+      name: "Teste",
+      variation: "M",
+      requestId: "variante",
+    })
+    const productId = (await user1.query(api.supply.inventory, org)).products[0]._id
+    await db.run((ctx) =>
+      ctx.db.insert("supplyCostVersions", {
+        ...org,
+        productId,
+        actor: "user1",
+        sku: "ROXO",
+        itemId: "MLB1006",
+        variationId: "11",
+        unitCost: 20,
+        effectiveAt: 10,
+      }),
+    )
+    const alias = { itemId: "MLB1001", sku: " Verde " }
+    const invalid = [
+      { itemId: "MLB1000" },
+      { itemId: "MLB1001", sku: "roxo" },
+      { itemId: "MLB1002", sku: "MLB1002" },
+      { itemId: "MLB1003", sku: "  " },
+      { itemId: "MLB1005", sku: "azul" },
+      { itemId: "MLB1006", sku: "roxo" },
+      { itemId: "MLB9999", sku: "verde" },
+    ]
+    expect((await read(invalid)).every((x) => x.legacy === null)).toBe(true)
+    for (const row of invalid) await expect(save([row])).rejects.toThrow(/SKU/)
+    expect((await read([alias]))[0]).toMatchObject({ legacy: 25, conflict: false })
+    await save([alias])
+    expect((await read([alias]))[0].current?.unitCost).toBe(25)
+  })
+  it("preserva mudanças posteriores à prévia e permite cadastrar o custo manualmente", async () => {
+    const { user1, db, insert, input, read, save } = await source()
+    const listing = { itemId: "MLB1000", sku: "verde" }
+    const id = await insert(listing.itemId, listing.sku)
+    expect((await read([listing]))[0].legacy).toBe(25)
+    await db.run((ctx) => ctx.db.patch(id, { unitCost: 29 }))
+    await expect(save([listing])).rejects.toThrow(/custo anterior/)
+    await user1.mutation(api.finance.saveProductCosts, {
+      ...input,
+      listings: [listing],
+      unitCost: 30,
+    })
+    await db.run((ctx) => ctx.db.patch(id, { unitCost: 25 }))
+    await expect(save([listing])).rejects.toThrow(/custo registrado/)
+    expect((await read([listing]))[0].current?.unitCost).toBe(30)
+  })
+})
+
 it("devolve o SKU registrado no custo, mesmo quando o SKU atual do anúncio mudou", async () => {
   const { user1 } = await setup()
   const org = await user1.query(api.organizations.getCurrent, {})
