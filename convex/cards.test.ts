@@ -3,6 +3,7 @@
 import { convexTest } from "convex-test"
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest"
 import schema from "./schema"
+import crons from "./crons"
 import { api, internal } from "./_generated/api"
 import { sampleFile, approved } from "../tests/cards-helper"
 import {
@@ -407,6 +408,29 @@ it("permite solicitação do titular fora do financeiro sem abrir dados da conta
 })
 
 describe("Assinaturas mensais no cartão", () => {
+  it("registra o agendamento e renova só as assinaturas ativas vencidas", async () => {
+    expect(
+      Object.values(crons.crons).some((job) => job.name === "cards:scheduleSubscriptions"),
+    ).toBe(true)
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    clock(subscription.date)
+    const { db, card, owner, list } = await setup()
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    async function tick(date: string) {
+      clock(date)
+      await db.mutation(internal.cards.scheduleSubscriptions, {})
+      await db.finishAllScheduledFunctions(vi.runAllTimers)
+    }
+    await tick("2024-02-04")
+    expect(await list()).toHaveLength(1)
+    await tick("2024-02-05")
+    await tick("2024-02-05")
+    expect((await list()).map((c) => c.total)).toEqual([3999, 3999])
+    await owner.mutation(api.cards.cancelSubscription, { ...card, id })
+    await tick("2024-03-05")
+    expect(await list()).toHaveLength(2)
+  })
   const subscription = {
     requestId: "mensal",
     title: "Hospedagem",
