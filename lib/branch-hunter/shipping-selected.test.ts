@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
-import { load } from "cheerio"
+import { JSDOM } from "jsdom"
 import { it, expect } from "vitest"
 
 const source = readFileSync("extensions/branch-hunter/src/shipping-selected.js", "utf8")
@@ -27,23 +27,7 @@ const nordic = (initialState: unknown) => {
   )
 }
 function parse(html: string, trace?: (...args: unknown[]) => unknown) {
-  const $ = load(html)
-  return read(
-    {
-      querySelectorAll: (selector: string) =>
-        $(selector)
-          .toArray()
-          .map((el) => ({
-            getAttribute: (k: string) => $(el).attr(k),
-            closest: (s: string) => $(el).closest(s).length > 0,
-            textContent: $(el).text(),
-          })),
-    },
-    product,
-    row,
-    row.sellerId,
-    trace,
-  )
+  return read(JSDOM.fragment(html), product, row, row.sellerId, trace)
 }
 it.each(["self_service", "cross_docking", "fulfillment", "xd_drop_off", "drop_off", "turbo"])(
   "reconhece declaração %s sem o selo visual",

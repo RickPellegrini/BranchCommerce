@@ -55,9 +55,10 @@ const product = z.object({
       item_id: id,
       user_product_id: z.unknown().optional(),
       seller_id: numeric.nullish(),
-      listing_type_id: z.unknown(),
-      shipping: z.unknown(),
-      seller_address: z.unknown(),
+      // The summary may only identify the winner. Validate each detail separately when present.
+      listing_type_id: z.unknown().optional(),
+      shipping: z.unknown().optional(),
+      seller_address: z.unknown().optional(),
       catalog_product_id: id.nullish(),
       site_id: z.literal("MLB").nullish(),
       status: z.literal("active").nullish(),

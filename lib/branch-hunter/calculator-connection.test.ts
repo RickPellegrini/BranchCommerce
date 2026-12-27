@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
-import { load } from "cheerio"
+import { JSDOM } from "jsdom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import manifest from "@/extensions/branch-hunter/manifest.json"
 
@@ -268,24 +268,17 @@ describe("Leitura da oferta aberta na calculadora", () => {
   const path = "/ferro-arno/p/MLB68773047"
   const title = "Ferro Arno"
   function page(link: string) {
-    const $ = load(
+    const { document, location } = new JSDOM(
       '<h1 class="ui-pdp-title">Ferro Arno</h1><aside><a href="/MLB-9999999999-outro">Outro vendedor</a></aside>',
-    )
-    const querySelectorAll = (selector: string) =>
-      $(selector)
-        .toArray()
-        .map((el) => ({
-          value: $(el).val(),
-          textContent: $(el).text(),
-          content: $(el).attr("content"),
-        }))
+      { url: "https://www.mercadolivre.com.br" + link },
+    ).window
     const readOffer = runInNewContext(source + "\nBranchHunterPageUtils.readOffer", {
       URL,
       URLSearchParams,
-      location: { href: "https://www.mercadolivre.com.br" + link },
-      document: { querySelectorAll, querySelector: (s: string) => querySelectorAll(s)[0] },
+      location,
+      document,
     })
-    return { $, readOffer }
+    return { document, readOffer }
   }
 
   it.each([
@@ -304,12 +297,18 @@ describe("Leitura da oferta aberta na calculadora", () => {
   })
 
   it("relê a oferta quando o anúncio aparece depois do título e ignora recomendações", () => {
-    const { $, readOffer } = page(path)
+    const { document, readOffer } = page(path)
     expect(readOffer().item_id).toBeUndefined()
-    $("body").append('<div class="ui-pdp-actions__item">Anúncio #1234567890</div>')
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<div class="ui-pdp-actions__item">Anúncio #1234567890</div>',
+    )
     expect(readOffer().item_id).toBe("MLB1234567890")
-    $("head").append('<meta name="category_id" content="MLB789">')
-    $("body").append('<form action="/checkout"><input name="item_id" value="MLB456"></form>')
+    document.head.insertAdjacentHTML("beforeend", '<meta name="category_id" content="MLB789">')
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      '<form action="/checkout"><input name="item_id" value="MLB456"></form>',
+    )
     expect(readOffer()).toEqual({
       item_id: "MLB456",
       category_id: "MLB789",

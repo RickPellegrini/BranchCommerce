@@ -1,5 +1,5 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server"
-import type { NextRequest } from "next/server"
+import type { NextRequest, NextFetchEvent } from "next/server"
 import { NextResponse } from "next/server"
 
 const isPublicRoute = createRouteMatcher([
@@ -29,7 +29,7 @@ function getStoreHosts() {
   return new Set([...DEFAULT_STORE_HOSTS, ...envHosts])
 }
 
-export default clerkMiddleware(async (auth, req: NextRequest) => {
+const withSession = clerkMiddleware(async (auth, req: NextRequest) => {
   const host = req.headers.get("host")?.split(":")[0]?.toLowerCase()
   const isStoreHost = Boolean(host && getStoreHosts().has(host))
   const shouldBypassStoreRewrite = STORE_HOST_PASSTHROUGH_PREFIXES.some(
@@ -55,6 +55,13 @@ export default clerkMiddleware(async (auth, req: NextRequest) => {
     await auth.protect({ unauthenticatedUrl: signInUrl.toString() })
   }
 })
+
+export default function proxy(req: NextRequest, event: NextFetchEvent) {
+  // A public empty HEAD probe must never invoke the document handler or the identity provider.
+  if (req.method === "HEAD" && req.nextUrl.pathname === "/api/files" && !req.nextUrl.search)
+    return NextResponse.next()
+  return withSession(req, event)
+}
 
 export const config = {
   matcher: [

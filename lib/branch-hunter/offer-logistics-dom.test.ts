@@ -1,28 +1,22 @@
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
-import { load } from "cheerio"
+import { JSDOM } from "jsdom"
 import { expect, it } from "vitest"
 
 const source = readFileSync("extensions/branch-hunter/src/offer-logistics.js", "utf8")
 const { labels, resolve } = runInNewContext(source + "\n;BranchOfferLogistics", {})
 
 function signals(attrs: string, contents = "", rendered = false, sellerId?: string | number) {
-  const $ = load('<div id="row" ' + attrs + ">" + contents + "</div>")
-  function element(node: ReturnType<typeof $>) {
-    return {
-      textContent: node.text(),
-      closest: (selector: string) => node.closest(selector).length > 0,
-      getAttribute: (key: string) => node.attr(key),
-      getClientRects: () => (node.attr("data-no-size") ? [] : [1]),
-      querySelector: (selector: string) => node.find(selector).length > 0,
-      querySelectorAll: (selector: string): unknown[] =>
-        node
-          .find(selector)
-          .toArray()
-          .map((el) => element($(el))),
+  const fragment = JSDOM.fragment('<div id="row" ' + attrs + ">" + contents + "</div>")
+  // jsdom has no layout engine. Only rendered fixtures have a visible rectangle.
+  if (rendered) {
+    for (const element of fragment.querySelectorAll("*")) {
+      Object.defineProperty(element, "getClientRects", {
+        value: () => (element.getAttribute("data-no-size") ? [] : [1]),
+      })
     }
   }
-  return [...labels(element($("#row")), rendered, undefined, "MLB123", sellerId)]
+  return [...labels(fragment.getElementById("row"), rendered, undefined, "MLB123", sellerId)]
 }
 
 it.each([

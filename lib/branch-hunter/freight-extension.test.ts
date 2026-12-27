@@ -1,6 +1,6 @@
 import { createContext, runInContext } from "node:vm"
-import { load } from "cheerio"
 import { unzipSync, strFromU8 } from "fflate"
+import { JSDOM } from "jsdom"
 import { it, expect, vi, beforeAll, afterEach, describe } from "vitest"
 const pilot = vi.hoisted(() => vi.fn(async () => true))
 vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: pilot }))
@@ -29,6 +29,19 @@ beforeAll(async () => {
   }
 })
 afterEach(() => vi.useRealTimers())
+
+// Keep layout mocks in this DOM only. jsdom parses the templates and resolves
+// their selectors, but does not render boxes or compute visible text.
+const dom = new JSDOM().window
+Object.defineProperty(dom.Element.prototype, "getClientRects", {
+  value: () => [new dom.DOMRect(0, 0, 1, 1)],
+})
+Object.defineProperty(dom.HTMLElement.prototype, "innerText", {
+  get(this: HTMLElement) {
+    return this.textContent
+  },
+})
+
 class ElementStub {
   value?: string
   title?: string
@@ -82,27 +95,25 @@ function calculator(
   // Minimal DOM for the content scripts actually shipped by the download route.
   const shadow = {
     set innerHTML(html: string) {
-      const $ = load(html)
-      $("[id]").each((_, node) => {
-        const attr = $(node).attr()!
+      for (const node of JSDOM.fragment(html).querySelectorAll("[id]")) {
         const events: Field["events"] = {}
         const el = Object.assign(new ElementStub(), {
-          id: attr.id,
+          id: node.id,
           events,
-          value: attr.value ?? "",
-          inputMode: attr.inputmode,
-          checked: "checked" in attr,
-          textContent: $(node).text(),
-          hidden: "hidden" in attr,
+          value: node.getAttribute("value") ?? "",
+          inputMode: node.getAttribute("inputmode") ?? undefined,
+          checked: node.hasAttribute("checked"),
+          textContent: node.textContent ?? "",
+          hidden: node.hasAttribute("hidden"),
           classList: { toggle: vi.fn() },
           setAttribute: vi.fn(),
           addEventListener: (type: string, fn: () => void) => {
             events[type] = fn
           },
         })
-        widgets[attr.id] = el
-        if (node.tagName === "input") inputs.push(el)
-      })
+        widgets[node.id] = el
+        if (node.localName === "input") inputs.push(el)
+      }
     },
     addEventListener: vi.fn(),
     getElementById: (id: string) => widgets[id],
@@ -125,7 +136,7 @@ function calculator(
     getElementById: (id: string) => (host?.id === id ? host : null),
     createElement: (tag: string) =>
       tag === "template"
-        ? new TestTemplate()
+        ? dom.document.createElement("template")
         : Object.assign(new ElementStub(), {
             isConnected: true,
             attachShadow: () => shadow,
@@ -142,7 +153,7 @@ function calculator(
           : q === 'meta[itemprop="price"]'
             ? { getAttribute: () => String(price) }
             : null,
-    querySelectorAll: (q: string) =>
+    querySelectorAll: (q: string): ArrayLike<unknown> =>
       q.startsWith("tr,") && weight
         ? [{ children: [{ textContent: "Peso" }, { textContent: weight }] }]
         : [],
@@ -261,7 +272,7 @@ describe("ZIP baixado no site", () => {
       })
       expect(app.text("pageKind")).toBe("Tradicional")
       await vi.advanceTimersByTimeAsync(10)
-      expect(load(app.widgets.pageKind.innerHTML!).text()).toBe(expected)
+      expect(JSDOM.fragment(app.widgets.pageKind.innerHTML!).textContent).toBe(expected)
     },
   )
   it("aceita catalogListing falso para o item selecionado e mantém o plano independente", async () => {
@@ -272,7 +283,7 @@ describe("ZIP baixado no site", () => {
     expect(app.text("pageKind")).toBe("Catálogo")
     await vi.advanceTimersByTimeAsync(10)
     app.widgets.gold_pro.onclick?.()
-    expect(load(app.widgets.pageKind.innerHTML!).text()).toBe("Tradicional")
+    expect(JSDOM.fragment(app.widgets.pageKind.innerHTML!).textContent).toBe("Tradicional")
   })
   it("descarta o preço dentro da tabela enquanto o navegador ainda exibe a URL do produto", () => {
     const app = calculator("Ferro", 269.99)
@@ -463,28 +474,6 @@ it("descarta a consulta fechada e nenhuma linha aparece com falha", async () => 
   expect(widgets.offerTable.hidden).toBe(true)
 })
 
-class TestTemplate {
-  content: unknown
-  set innerHTML(html: string) {
-    const $ = load(html)
-    function wrap(el: import("cheerio").Cheerio<import("domhandler").AnyNode>): unknown {
-      return {
-        textContent: el.text(),
-        innerText: el.text(),
-        getClientRects: () => [1],
-        getAttribute: (k: string) => el.attr(k),
-        closest: (q: string) => el.closest(q).length > 0,
-        querySelector: (q: string) => (el.find(q).length ? wrap(el.find(q).first()) : null),
-        querySelectorAll: (q: string) =>
-          el
-            .find(q)
-            .toArray()
-            .map((n) => wrap($(n))),
-      }
-    }
-    this.content = wrap($.root())
-  }
-}
 const publicCard = (id: string, store: string, price: string, cents = "", full = false) => `
 <div class="ui-pdp-s-table__row">
  <div class="ui-pdp-s-shipping-summary"><span class="ui-pdp-media__title">Chegará grátis amanhã</span></div>
@@ -580,9 +569,9 @@ describe("Destaque da oferta e logística por anúncio", () => {
   async function view(html: string, offers: Record<string, unknown>[] = []) {
     const { document, readPage, widgets, sendMessage } = calculator("Ferro", 259.99, () => ({}))
     await vi.advanceTimersByTimeAsync(25)
-    const template = new TestTemplate()
+    const template = dom.document.createElement("template")
     template.innerHTML = html
-    const elements = template.content as Pick<typeof document, "querySelectorAll">
+    const elements = template.content
     const original = document.querySelectorAll
     document.querySelectorAll = (q) =>
       q.startsWith(".ui-pdp-buybox,") ? elements.querySelectorAll(q) : original(q)
@@ -1935,10 +1924,10 @@ describe("Estoque automático no ZIP", () => {
   it("só usa o mínimo da oferta principal na loja e no anúncio correspondentes", async () => {
     const { document, readPage, widgets, sendMessage } = calculator("Ferro", 259.99, () => ({}))
     await vi.advanceTimersByTimeAsync(25)
-    const buybox = new TestTemplate()
+    const buybox = dom.document.createElement("template")
     buybox.innerHTML =
       '<div class="ui-pdp-buybox"><a href="/loja/arno?item_id=MLB1">Loja oficial</a><span class="ui-pdp-buybox__quantity__available">(+10 disponíveis)</span></div>'
-    const elements = buybox.content as Pick<typeof document, "querySelectorAll">
+    const elements = buybox.content
     const original = document.querySelectorAll
     document.querySelectorAll = (q) =>
       q.startsWith(".ui-pdp-buybox,") ? elements.querySelectorAll(q) : original(q)
@@ -2209,9 +2198,9 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       const simulation = () => ["profit", "margin", "roi", "freight"].map(api.text)
       const before = simulation()
       if (openHTML) {
-        const template = new TestTemplate()
+        const template = dom.document.createElement("template")
         template.innerHTML = openHTML
-        const doc = template.content as Pick<typeof document, "querySelectorAll" | "querySelector">
+        const doc = template.content
         const original = api.document.querySelector
         Object.assign(api.document, {
           querySelectorAll: (q: string) => doc.querySelectorAll(q),

@@ -5,9 +5,21 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      operacao:
+        type: choice
+        required: true
+        description: Validar não altera a produção. Preparar instala a rota. Publicar atualiza o sistema.
+        default: validar
+        options: [validar, preparar, publicar]
+
+permissions:
+  contents: read
 
 env:
   NODE_VERSION: "20"
+  VERCEL_CLI_VERSION: "69.10.0"
 
 jobs:
   # ─────────────────────────────────────────────
@@ -44,18 +56,6 @@ jobs:
     name: 🧪 Testes
     runs-on: ubuntu-latest
     needs: lint
-    env:
-      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-      CONVEX_DEPLOYMENT: ${{ secrets.CONVEX_DEPLOYMENT }}
-      MERCADO_LIVRE_CLIENT_ID: ${{ secrets.MERCADO_LIVRE_CLIENT_ID }}
-      MERCADO_LIVRE_CLIENT_SECRET: ${{ secrets.MERCADO_LIVRE_CLIENT_SECRET }}
-      MERCADO_LIVRE_NOTIFICATION_URL: ${{ secrets.MERCADO_LIVRE_NOTIFICATION_URL }}
-      MERCADO_LIVRE_REDIRECT_URI: ${{ secrets.MERCADO_LIVRE_REDIRECT_URI }}
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-      NEXT_PUBLIC_CONVEX_SITE_URL: ${{ secrets.NEXT_PUBLIC_CONVEX_SITE_URL }}
-      NEXT_PUBLIC_CONVEX_URL: ${{ secrets.NEXT_PUBLIC_CONVEX_URL }}
-      TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
-      VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
@@ -68,42 +68,38 @@ jobs:
       - name: Instalar dependências
         run: npm ci
 
-      - name: Rodar testes
-        run: npx jest --coverage --ci
+      - name: Testes de negócio, integrações simuladas e permissões
+        run: npx vitest run
+
+      - name: Teste de fumaça do Jest
+        run: npm run test:jest -- --runInBand
 
       - name: Upload cobertura
         uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-report
-          path: coverage/
+          path: coverage-jest/
 
   # ─────────────────────────────────────────────
   # 3. BUILD — Compila o projeto Next.js
   # ─────────────────────────────────────────────
   build:
+    strategy:
+      matrix:
+        node: ["20", "24"]
     name: 🏗️ Build
     runs-on: ubuntu-latest
     needs: test
     env:
-      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-      CONVEX_DEPLOYMENT: ${{ secrets.CONVEX_DEPLOYMENT }}
-      MERCADO_LIVRE_CLIENT_ID: ${{ secrets.MERCADO_LIVRE_CLIENT_ID }}
-      MERCADO_LIVRE_CLIENT_SECRET: ${{ secrets.MERCADO_LIVRE_CLIENT_SECRET }}
-      MERCADO_LIVRE_NOTIFICATION_URL: ${{ secrets.MERCADO_LIVRE_NOTIFICATION_URL }}
-      MERCADO_LIVRE_REDIRECT_URI: ${{ secrets.MERCADO_LIVRE_REDIRECT_URI }}
       NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-      NEXT_PUBLIC_CONVEX_SITE_URL: ${{ secrets.NEXT_PUBLIC_CONVEX_SITE_URL }}
-      NEXT_PUBLIC_CONVEX_URL: ${{ secrets.NEXT_PUBLIC_CONVEX_URL }}
-      TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
-      VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: ${{ matrix.node }}
           cache: "npm"
 
       - name: Instalar dependências
@@ -111,12 +107,6 @@ jobs:
 
       - name: Build Next.js
         run: npm run build
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: nextjs-build
-          path: .next/
 
   # ─────────────────────────────────────────────
   # 4. SECURITY — Auditoria de dependências
@@ -134,41 +124,83 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: "npm"
 
-      - name: Instalar dependências
-        run: npm ci
+      - name: Auditar dependências de produção
+        run: npm audit --omit=dev --audit-level=high
 
-      - name: Audit de dependências
+      - name: Auditar toda a árvore do npm
         run: npm audit --audit-level=high
-        continue-on-error: true
 
   # ─────────────────────────────────────────────
-  # 5. DEPLOY — Deploy para produção (só na main)
-  # ─────────────────────────────────────────────
+  # 5. A main passa pela validação. Só a execução manual pode atualizar a produção.
   deploy:
-    name: 🚀 Deploy
+    name: Verificar e liberar
     runs-on: ubuntu-latest
-    needs: [build]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [build, security]
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     environment: production
+    timeout-minutes: 30
+    env:
+      MODE: ${{ inputs.operacao }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      VERCEL_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: "npm"
-
-      - name: Instalar dependências
-        run: npm ci
-
-      - name: Deploy Convex functions
-        run: npx convex deploy --yes
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Conferir a credencial e o projeto sem alterar a produção
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+          node scripts/release-check.mjs "$MODE"
+      - name: Verificar o destino do Convex sem publicar
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-
-      - name: Deploy to Vercel
-        run: npx vercel --prod --token=${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Compare just the public cloud URL with the destination verified on Vercel.
+          [[ "$CONVEX_DEPLOY_KEY" =~ ^prod:([a-z0-9-]+)[|].+$ ]] || { echo "Chave de produção inválida."; exit 1; }
+          digest="$(printf 'https://%s.convex.cloud' "${BASH_REMATCH[1]}" | sha256sum | cut -d' ' -f1)"
+          [[ "$digest" = "17db049501f391aef55017de01cb28d282a51b0df467d8be8e124256587e9074" ]] || { echo "O destino do Convex difere do painel."; exit 1; }
+          npm ci --ignore-scripts
+          ./node_modules/.bin/convex deploy --dry-run --yes --codegen disable > /dev/null
+      - name: Montar painel compatível com o servidor atual
+        if: inputs.operacao == 'preparar'
+        run: bash scripts/prepare-file-route.sh "$RUNNER_TEMP/bridge"
+      - name: Preparar painel sem trocar o domínio
+        if: inputs.operacao == 'preparar' || inputs.operacao == 'publicar'
+        id: stage
         env:
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          source_dir="$GITHUB_WORKSPACE"
+          if [[ "$MODE" = preparar ]]; then source_dir="$RUNNER_TEMP/bridge"; fi
+          url="$(npx --yes "vercel@$VERCEL_CLI_VERSION" deploy "$source_dir" --prod --skip-domain --yes --token="$VERCEL_TOKEN")"
+          [[ "$url" =~ ^https://[a-zA-Z0-9-]+[.]vercel[.]app/?$ ]] || exit 1
+          test "$GITHUB_SHA" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+          STAGED_URL="$url" node scripts/release-check.mjs "$MODE"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Versão em espera: $url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publicar o servidor somente com a rota disponível
+        if: inputs.operacao == 'publicar'
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: ./node_modules/.bin/convex deploy --yes --codegen disable
+      - name: Ativar e conferir o painel preparado
+        if: inputs.operacao == 'preparar' || inputs.operacao == 'publicar'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          STAGED_URL: ${{ steps.stage.outputs.url }}
+        run: |
+          set -euo pipefail
+          npx --yes "vercel@$VERCEL_CLI_VERSION" promote "$STAGED_URL" --yes --token="$VERCEL_TOKEN"
+          node scripts/release-check.mjs confirmar

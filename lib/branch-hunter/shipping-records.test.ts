@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
-import { load } from "cheerio"
+import { JSDOM } from "jsdom"
 import { expect, it } from "vitest"
 
 const source = readFileSync("extensions/branch-hunter/src/shipping-records.js", "utf8")
@@ -27,21 +27,7 @@ const paged = (results: unknown[]) => ({
 })
 type Trace = (id: string | null, code: string, signal?: Record<string, unknown>) => void
 function page(html: string, trace?: Trace, reader = read) {
-  const $ = load(html)
-  return reader(
-    {
-      querySelectorAll: (selector: string) =>
-        $(selector)
-          .toArray()
-          .map((el) => ({
-            getAttribute: (key: string) => $(el).attr(key),
-            closest: (selector: string) => $(el).closest(selector).length > 0,
-            textContent: $(el).text(),
-          })),
-    },
-    product,
-    trace,
-  )
+  return reader(JSDOM.fragment(html), product, trace)
 }
 it("registra apenas decisões locais, incluindo a confirmação tardia do vendedor", () => {
   const events: unknown[] = []
