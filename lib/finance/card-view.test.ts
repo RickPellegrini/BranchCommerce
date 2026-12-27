@@ -109,3 +109,17 @@ it("preserva a edição em caso de erro e só confirma quando salvo", async () =
   expect(save.mock.calls[1][0].requestId).toEqual(save.mock.calls[0][0].requestId)
   expect(JSON.stringify(sessionStorage)).not.toContain("Compra teste")
 })
+it("sugere a próxima fatura quando já há parcelas pagas", async () => {
+  mount()
+  click("Registrar compra")
+  fill("Fornecedor ou descrição", "Teste")
+  fill("Principal (R$)", "700")
+  fill("Parcelas", "7")
+  fill("Já pagas", "6")
+  expect(screen.getByDisplayValue("2027-01-05")).toBeTruthy()
+  click("Confirmar compra")
+  await screen.findByText(/Compra salva em Um/)
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ firstDate: "2027-01-05", alreadyPaid: 6 }),
+  )
+})

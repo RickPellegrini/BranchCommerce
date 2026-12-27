@@ -243,6 +243,13 @@ export const detail = query({
         .filter((l) => !l.voided)
         .map((l) => ({
           ...l,
+          canReschedule:
+            canFinance(org) &&
+            l.requestId.startsWith("manual:") &&
+            !l.legacyId &&
+            !l.credited &&
+            !!l.fingerprint &&
+            JSON.parse(l.fingerprint)[3] === l.installment - 1,
           actor: undefined,
           requestId: undefined,
           fingerprint: undefined,
@@ -819,5 +826,123 @@ export const scheduleSubscriptions = internalMutation({
     for (const { _id: id } of due)
       await ctx.scheduler.runAfter(0, internal.cards.renewSubscription, { id, today })
     return null
+  },
+})
+
+// Move the original lines atomically. No reversal, payment or new purchase is recorded.
+export const reschedule = mutation({
+  args: {
+    ...cycleArg,
+    lineId: v.id("cardLines"),
+    date: v.string(),
+    firstMonth: v.string(),
+    stock: v.boolean(),
+    updatedAt: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId, true)
+    const { cycle, card } = await getCycle(ctx, org, args.cycleId)
+    guard(
+      !card.archived && card.payer === "company" && cycle.updatedAt === args.updatedAt,
+      "Confira a fatura atualizada.",
+    )
+    const selected = await ctx.db.get(args.lineId)
+    guard(
+      selected &&
+        selected.organizationId === org.organizationId &&
+        selected.cardId === card._id &&
+        selected.cycleId === cycle._id &&
+        selected.requestId.startsWith("manual:"),
+      "Compra manual não encontrada.",
+    )
+    cardDate(args.date)
+    const first = cycleDay(args.firstMonth, card.due)
+    guard(args.date <= businessDay() && first >= args.date, "Confira a data de compra e a fatura.")
+    const lines = (
+      await ctx.db
+        .query("cardLines")
+        .withIndex("by_organization_and_request", (q) =>
+          q.eq("organizationId", org.organizationId).eq("requestId", selected.requestId),
+        )
+        .take(61)
+    ).sort((a, b) => a.installment - b.installment)
+    guard(
+      lines[0]?._id === selected._id &&
+        lines.length === selected.count - selected.installment + 1 &&
+        lines.length <= 60,
+      "Selecione a primeira parcela registrada.",
+    )
+    const message =
+      "Só é possível ajustar faturas abertas sem pagamento, aprovação, extrato ou estorno."
+    async function editable(c: Doc<"cardCycles">) {
+      const b = await cycleBill(ctx, c)
+      guard(
+        c.organizationId === org.organizationId &&
+          c.cardId === card._id &&
+          !c.statementId &&
+          !c.claimant &&
+          (!b || (b.status === "pending" && !b.approvalId && !b.paidCents)),
+        message,
+      )
+      if (b)
+        guard(
+          !(await ctx.db
+            .query("billPayments")
+            .withIndex("by_organization_and_bill", (q) =>
+              q.eq("organizationId", org.organizationId).eq("billId", b._id),
+            )
+            .first()),
+          message,
+        )
+      guard(
+        !(await ctx.db
+          .query("cardImports")
+          .withIndex("by_organization_and_cycle", (q) =>
+            q.eq("organizationId", org.organizationId).eq("cycleId", c._id),
+          )
+          .first()),
+        message,
+      )
+    }
+    for (const [i, l] of lines.entries()) {
+      guard(
+        l.cardId === card._id &&
+          l.installment === selected.installment + i &&
+          l.count === selected.count &&
+          !l.voided &&
+          !l.creditFor &&
+          !l.credited &&
+          !l.legacyId &&
+          !l.purchaseId &&
+          l.amount > 0,
+        message,
+      )
+      const old = await ctx.db.get(l.cycleId)
+      guard(old, message)
+      await editable(old)
+      const due = cycleDay(args.firstMonth, card.due, i)
+      const target = await ensureCycle(ctx, card, due)
+      guard(target.dueDate === due, "O vencimento da fatura de destino mudou.")
+      const stock = l.amount - l.interest
+      if (old._id !== target._id) {
+        await editable(target)
+        await balance(ctx, org, card, old, -l.amount, l.stock ? -stock : 0, -l.interest)
+        await balance(ctx, org, card, target, l.amount, args.stock ? stock : 0, l.interest)
+      } else if (l.stock !== args.stock) {
+        await balance(ctx, org, card, old, 0, args.stock ? stock : -stock, 0)
+      }
+      await ctx.db.patch(l._id, { cycleId: target._id, date: args.date, stock: args.stock })
+      await ctx.db.insert("cardLineCorrections", {
+        organizationId: org.organizationId,
+        actor: org.authUserId,
+        lineId: l._id,
+        previousCycle: old._id,
+        nextCycle: target._id,
+        previousDate: l.date,
+        nextDate: args.date,
+        previousStock: l.stock,
+        nextStock: args.stock,
+      })
+    }
   },
 })

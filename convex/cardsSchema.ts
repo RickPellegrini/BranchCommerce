@@ -38,6 +38,17 @@ export const cardInput = {
   budgetCents: v.optional(v.number()),
 }
 export const cardsTables = {
+  cardLineCorrections: defineTable({
+    ...org,
+    actor: v.string(),
+    lineId: v.id("cardLines"),
+    previousCycle: v.id("cardCycles"),
+    nextCycle: v.id("cardCycles"),
+    previousDate: v.string(),
+    nextDate: v.string(),
+    previousStock: v.boolean(),
+    nextStock: v.boolean(),
+  }).index("by_organization_and_line", ["organizationId", "lineId"]),
   cardSubscriptions: defineTable({
     ...card,
     title: v.string(),

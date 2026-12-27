@@ -571,6 +571,10 @@ type CardEntryProps = {
   show: (month: string) => void
 }
 
+function nextBill(today: string, due: number) {
+  const month = today.slice(0, 7)
+  return cycleDay(month, due, cycleDay(month, due) < today ? 1 : 0)
+}
 function Purchase({
   card,
   today,
@@ -600,7 +604,7 @@ function Purchase({
     first = ""
   try {
     const start = firstDue(date, card.closes, card.due)
-    first = override || cycleDay(start.slice(0, 7), card.due, paid)
+    first = override || (paid > 0 ? nextBill(today, card.due) : start)
     const parts = divideCents(parseCents(amount), count),
       charges = divideCents(parseCents(fees || "0"), count)
     const active = parts.map((a, i) => a + charges[i]).slice(paid)
@@ -631,7 +635,7 @@ function Purchase({
             amountCents: parseCents(amount),
             installments: count,
             interest: parseCents(fees || "0"),
-            firstDate: override || undefined,
+            firstDate: paid > 0 ? first : override || undefined,
             alreadyPaid: paid,
             stock: d.has("stock"),
             fileId,
@@ -717,6 +721,12 @@ function Purchase({
             onChange={(e) => setOverride(e.target.value)}
           />
         </label>
+        {paid > 0 && first && (
+          <p className="cc-wide">
+            A parcela {paid + 1}/{count} entra na fatura de {brDate(first)}. Confira a data da
+            compra e altere o primeiro vencimento se necessário.
+          </p>
+        )}
         <label>
           Nota (opcional)
           <input type="file" accept={accept} name="doc" />
@@ -947,6 +957,11 @@ function Invoice({
   const organizationId = card.organizationId
   const target = { organizationId, cycleId: cycle._id }
   const info = useQuery(api.cards.detail, target)
+  const reschedule = useMutation(api.cards.reschedule)
+  const [editing, setEditing] = useState<Id<"cardLines"> | null>(null)
+  const [notice, setNotice] = useState("")
+  const line = info?.lines.find((l) => l._id === editing && l.canReschedule)
+  const canEdit = finance && !card.archived && card.payer === "company" && cycle.status === "draft"
   const claim = useMutation(api.cards.claim),
     statement = useMutation(api.cards.statement),
     credit = useMutation(api.cards.credit),
@@ -1020,6 +1035,20 @@ function Invoice({
                         </OpsFileLink>
                       </>
                     )}
+                    {canEdit && l.canReschedule && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={"Ajustar parcelas de " + l.title}
+                        onClick={() => {
+                          setNotice("")
+                          setEditing(l._id)
+                        }}
+                      >
+                        Ajustar parcelas
+                      </Button>
+                    )}
                     {!!l.credited && <small> · Estorno de {money(l.credited)}</small>}
                   </td>
                   <td>
@@ -1032,6 +1061,68 @@ function Invoice({
             </tbody>
           </table>
         </div>
+        {notice && <p role="status">{notice}</p>}
+        {canEdit && line && (
+          <Entry
+            key={line._id}
+            action="Salvar ajuste"
+            run={async (d) => {
+              const firstMonth = str(d, "firstMonth")
+              await reschedule({
+                ...target,
+                lineId: line._id,
+                updatedAt: cycle.updatedAt,
+                date: str(d, "date"),
+                firstMonth,
+                stock: d.has("stock"),
+              })
+              setEditing(null)
+              setNotice(
+                "Parcelas de " +
+                  line.title +
+                  " ajustadas a partir de " +
+                  firstMonth.slice(5) +
+                  "/" +
+                  firstMonth.slice(0, 4) +
+                  ".",
+              )
+            }}
+          >
+            <p className="cc-wide">
+              Ajustar {line.title} · da parcela {line.installment}/{line.count} até a última,
+              mantendo os valores e os pagamentos anteriores.
+            </p>
+            <label>
+              Data original da compra
+              <input
+                type="date"
+                name="date"
+                required
+                min="2000-01-01"
+                max={today}
+                defaultValue={line.date}
+              />
+            </label>
+            <label>
+              Fatura da parcela {line.installment}/{line.count}
+              <input
+                type="month"
+                name="firstMonth"
+                min="2000-01"
+                max="2099-12"
+                required
+                defaultValue={cycle.month}
+              />
+            </label>
+            <label>
+              <input type="checkbox" name="stock" defaultChecked={line.stock} />
+              Mercadoria para revenda
+            </label>
+            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+              Cancelar ajuste
+            </Button>
+          </Entry>
+        )}
         <div className="bc-row">
           {cycle.sourceFile && (
             <OpsFileLink organizationId={organizationId} id={cycle.sourceFile}>

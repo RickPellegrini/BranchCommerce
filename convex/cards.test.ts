@@ -755,3 +755,37 @@ describe("Assinaturas mensais no cartão", () => {
     expect(await owner.query(api.cards.subscriptions, card)).toEqual([])
   })
 })
+it("move somente parcelas manuais em aberto, recalcula contas e preserva o histórico", async () => {
+  const { owner, org, add, list, stock, foreign, bills } = await setup()
+  await owner.mutation(api.cards.add, {
+    ...add,
+    installments: 10,
+    alreadyPaid: 7,
+    stock: false,
+    firstDate: "2024-08-10",
+  })
+  const [cycle] = await list()
+  const target = { ...org, cycleId: cycle._id }
+  const [line] = (await owner.query(api.cards.detail, target)).lines
+  expect(line.canReschedule).toBe(true)
+  const edit = {
+    ...target,
+    lineId: line._id,
+    updatedAt: cycle.updatedAt,
+    date: "2023-07-04",
+    stock: true,
+    firstMonth: "2024-02",
+  }
+  for (const other of [stock, foreign])
+    await expect(other.mutation(api.cards.reschedule, edit)).rejects.toThrow()
+  await owner.mutation(api.cards.reschedule, edit)
+  await expect(owner.mutation(api.cards.reschedule, edit)).rejects.toThrow()
+  expect(
+    (await list()).filter((c) => c.total).map((c) => [c.month, c.total, c.stockCents]),
+  ).toEqual(["02", "03", "04"].map((m) => ["2024-" + m, 6000, 6000]))
+  expect((await owner.query(api.cards.detail, target)).lines).toHaveLength(0)
+  expect(await bills()).toHaveLength(1)
+  expect(
+    await owner.run(async (ctx) => (await ctx.db.query("cardLineCorrections").collect()).length),
+  ).toBe(3)
+})
