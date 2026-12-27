@@ -1133,6 +1133,14 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           ? "Em simulação"
           : "Pausada"
   const linkCount = data.products.reduce((n, p) => n + (p.links?.length ?? 0), 0)
+  const disputed = data.products.filter((p) => p.needsReview || p.countReview)
+  const needsBalanceReview = !!disputed.length
+  const blocked =
+    !linkCount ||
+    linkCount > 500 ||
+    needsBalanceReview ||
+    !!data.reviews.length ||
+    data.accountConflict
   const errors = data.failed.length > 0 || !!cfg?.lastError || !!cfg?.lastWarning || stale
   return (
     <>
@@ -1230,7 +1238,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           )}
         </div>
       </details>
-      <details className="bc-panel fl-fold" open={errors}>
+      <details className="bc-panel fl-fold" open={errors || (!!active && !live && !!blocked)}>
         <summary>
           <span className="bc-section-icon">
             <RefreshCw size={17} />
@@ -1238,7 +1246,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           Baixa automática
           <span className={errors || data.accountConflict ? "fl-badge fl-attention" : "fl-badge"}>
             {status}
-            {errors ? " · Conferir" : ""}
+            {errors ? " · Conferir" : active && !live && blocked ? " · Revisão pendente" : ""}
           </span>
           <ChevronDown size={17} />
         </summary>
@@ -1256,6 +1264,26 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
               Sem sincronização completa há pelo menos 30 minutos. Confira a conexão antes de
               alterar o estoque.
             </p>
+          )}
+          {active && !live && blocked && (
+            <div className="fl-attention" role="status">
+              <strong>Antes de ativar a baixa automática</strong>
+              {(!linkCount || linkCount > 500) && (
+                <p>Confira os vínculos dos anúncios com o estoque.</p>
+              )}
+              {needsBalanceReview && (
+                <p>
+                  Confira os saldos e vínculos do Full em{" "}
+                  {disputed
+                    .slice(0, 5)
+                    .map((p) => p.sku)
+                    .join(", ")}
+                  {disputed.length > 5 ? " e outros produtos" : ""}. As sugestões desses produtos
+                  ficam suspensas.
+                </p>
+              )}
+              {!!data.reviews.length && <p>Resolva as pendências na seção Conferir pedidos.</p>}
+            </div>
           )}
           {cfg?.lastError && <p className="fl-attention">{cfg.lastError}</p>}
           {cfg?.lastWarning && <p className="fl-attention">{cfg.lastWarning}</p>}
@@ -1316,6 +1344,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                     disabled={
                       busy ||
                       !data.sellerId ||
+                      !!blocked ||
                       !cfg.lastSuccessAt ||
                       stale ||
                       !!cfg.lastError ||
@@ -1351,11 +1380,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           )}
         </div>
       </details>
-      <details
-        id="conferencias-full"
-        className="bc-panel fl-fold"
-        open={data.products.some((p) => !!p.countReview)}
-      >
+      <details id="conferencias-full" className="bc-panel fl-fold" open={needsBalanceReview}>
         <summary>
           <span className="bc-section-icon">
             <Warehouse size={17} />
@@ -1432,7 +1457,10 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                 )}
                 {p.plan?.late && <p>Há remessas de fornecedor após o período da meta.</p>}
                 <details open={!!p.countReview}>
-                  <summary>{p.links?.length || 0} anúncios · conferir estoque Full</summary>
+                  <summary>
+                    {p.links?.length === 1 ? "1 anúncio" : (p.links?.length || 0) + " anúncios"} ·
+                    conferir estoque Full
+                  </summary>
                   {p.links?.map((l) => (
                     <div className="fl-line" key={l._id}>
                       <div className="bc-row">

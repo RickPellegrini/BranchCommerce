@@ -9,19 +9,21 @@ const state = vi.hoisted(() => ({
   admin: true,
   mutate: vi.fn(),
   count: null as number | null,
+  active: false,
   reviews: [] as object[],
 }))
 vi.mock("convex/react", () => ({
   useQueries: () => ({
     result: {
       admin: state.admin,
+      cfg: state.active ? { enabled: true, lastSync: Date.now(), lastSuccessAt: Date.now() } : null,
       sellerId: "42",
       products: [
         {
           sku: "SKU-TEST",
           productId: "id1",
           name: "Produto",
-          links: [],
+          links: state.active ? [{ _id: "link", itemId: "MLB12345", verifiedAt: Date.now() }] : [],
           available: 2,
           ...(state.count === null
             ? {}
@@ -61,6 +63,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   state.admin = true
+  state.active = false
   state.count = null
   state.reviews = []
   state.mutate.mockReset()
@@ -168,3 +171,19 @@ it("mantém a quantidade contestada visível sem oferecer conciliação nem disp
   expect(screen.queryByText(/Conciliar saldo Full/)).toBeNull()
   expect(state.mutate).not.toHaveBeenCalled()
 })
+
+it.each([true, false])(
+  "com sincronização recente respeita o bloqueio por contagem pendente (%s)",
+  (pending) => {
+    state.active = true
+    state.count = pending ? 8 : null
+    open()
+    const label = screen.getByText("Ativar baixa automática") as HTMLButtonElement
+    expect(label.disabled).toBe(pending)
+    if (pending) {
+      expect(screen.getByText(/Confira os saldos e vínculos do Full em SKU-TEST/)).toBeTruthy()
+      fireEvent.click(label)
+      expect(state.mutate).not.toHaveBeenCalled()
+    }
+  },
+)
