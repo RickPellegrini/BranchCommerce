@@ -13,12 +13,10 @@ import {
   Boxes,
   PackageCheck,
   Truck,
-  CalendarClock,
   Building2,
   ShoppingCart,
   CreditCard,
   HandCoins,
-  FolderArchive,
   Menu,
   X,
 } from "lucide-react"
@@ -36,7 +34,7 @@ import { allowedPage, landing, routes } from "@/lib/tenant/navigation"
 import { SupplyWorkspace } from "./supply-workspace"
 import { FullWorkspace } from "./full-workspace"
 import { CardsWorkspace } from "./cards-workspace"
-import { TaskQueue, OpsBell, OpsArchive, OpsOverview } from "./ops-workspace"
+import { TaskQueue, OpsBell, OpsOverview } from "./ops-workspace"
 import "./ops.css"
 import { PayableNotice } from "./payable-notice"
 import { WorkspaceFinance } from "./workspace-finance"
@@ -56,13 +54,11 @@ const nav = [
   { key: "stock", name: "Estoque", icon: Boxes, group: "Operação" },
   { key: "receipts", name: "Recebimentos", icon: PackageCheck, group: "Operação" },
   { key: "full", name: "Envios Full", icon: Truck, group: "Operação" },
-  { key: "automation", name: "Reposição e baixas", icon: CalendarClock, group: "Operação" },
   { key: "suppliers", name: "Fornecedores", icon: Building2, group: "Compras" },
   { key: "purchases", name: "Compras", icon: ShoppingCart, group: "Compras" },
-  { key: "finance", name: "Caixa e contas", icon: Wallet, group: "Financeiro" },
+  { key: "finance", name: "Caixa", icon: Wallet, group: "Financeiro" },
   { key: "cards", name: "Cartões e faturas", icon: CreditCard, group: "Financeiro" },
   { key: "reimbursements", name: "Reembolsos", icon: HandCoins, group: "Financeiro" },
-  { key: "files", name: "Arquivo da operação", icon: FolderArchive, group: "Documentos" },
   { key: "administrative", name: "Administrativo", icon: Briefcase, group: "Documentos" },
 ] as const
 export function Workspace({ module: requested, administrativeCategory }: Props) {
@@ -82,7 +78,8 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   if (current === undefined || organizations === undefined) return <ConnectionStatus />
   if (!current) return <Onboarding />
   const role = current.membership.role
-  const activePage = requested === "home" ? landing(role) : requested
+  const activePage =
+    requested === "home" ? landing(role) : requested === "files" ? "administrative" : requested
   const showQueue = allowedPage(role, "queue")
   const organizationId = current.organization._id
   const canFinance = ["owner", "admin", "finance"].includes(role)
@@ -144,8 +141,6 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
     )
   else if (activePage === "queue")
     content = <TaskQueue key={scope} organizationId={organizationId} />
-  else if (activePage === "files")
-    content = <OpsArchive key={scope} organizationId={organizationId} />
   else if (activePage === "finance")
     content = <WorkspaceFinance key={organizationId} organizationId={organizationId} home={false} />
   else if (activePage === "home")
@@ -179,7 +174,7 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   else if (activePage === "administrative")
     content = (
       <WorkspaceDocuments
-        key={`${organizationId}:${administrativeCategory ?? "all"}`}
+        key={`${scope}:${administrativeCategory ?? "all"}`}
         organizationId={organizationId}
         initialCategory={administrativeCategory}
       />
@@ -252,7 +247,11 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
                     key={item.key}
                     onClick={() => setMenu(false)}
                     href={routes[item.key]}
-                    aria-current={item.key === activePage ? "page" : undefined}
+                    aria-current={
+                      item.key === (activePage === "automation" ? "stock" : activePage)
+                        ? "page"
+                        : undefined
+                    }
                   >
                     <item.icon size={17} />
                     {item.key === "reimbursements" && !canFinance
@@ -293,7 +292,9 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
               /{" "}
               {activePage === "settings"
                 ? "Configurações"
-                : (nav.find((n) => n.key === activePage)?.name ?? "Ferramentas")}
+                : activePage === "automation"
+                  ? "Sincronização de estoque"
+                  : (nav.find((n) => n.key === activePage)?.name ?? "Ferramentas")}
             </span>
           </div>
           <div className="bc-row">

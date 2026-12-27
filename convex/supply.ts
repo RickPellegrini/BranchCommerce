@@ -7,6 +7,8 @@ import { bindFile, openTask, closeTask } from "./ops"
 import { registerPurchase } from "./cardsCore"
 import { paymentMethod } from "./supplySchema"
 import { fullAccount } from "./fullAccount"
+import { isOnlyFileReference } from "./privateFiles"
+import { maxOpsBytes } from "../lib/administrativo/ops-files"
 
 type Ctx = QueryCtx | MutationCtx
 type Product = Doc<"supplyInventory">
@@ -352,12 +354,28 @@ export const configureProduct = mutation({
     coverageDays: v.number(),
     version: v.number(),
     unitCents: v.optional(v.number()),
+    photoId: file,
+    photoReference: v.optional(v.boolean()),
+    confirmPhoto: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const org = await access(ctx, args.organizationId, admin)
     const p = scoped(org, await ctx.db.get(args.productId))
     check(p.version === args.version, "Saldo alterado. Atualize a conferência.")
+    if (args.photoId) {
+      if (!args.confirmPhoto) {
+        const linked = await ctx.db
+          .query("fullLinks")
+          .withIndex("by_productId", (q) => q.eq("productId", p._id))
+          .first()
+        check(!p.photoId && !linked, "Confirme a troca da foto deste produto.")
+      }
+      await bindProductPhoto(ctx, org, p._id, args.photoId)
+    }
     const patch = {
+      ...(args.photoId
+        ? { photoId: args.photoId, photoReference: args.photoReference ?? false }
+        : {}),
       boxSize: args.boxSize === undefined ? undefined : number(args.boxSize, 1),
       barcode: label(args.barcode, 90),
       coverageDays: number(args.coverageDays, 1, 730),
@@ -382,6 +400,33 @@ export const configureProduct = mutation({
     } else await ctx.db.patch(p._id, patch)
   },
 })
+
+async function bindProductPhoto(
+  ctx: MutationCtx,
+  org: ActiveOrg,
+  productId: Product["_id"],
+  photoId: Id<"opsFiles">,
+) {
+  await bindFile(ctx, org, photoId, productId, undefined, "evidence")
+  const f = scoped(org, await ctx.db.get(photoId))
+  // The upload endpoint records the MIME after checking the file signature.
+  // Storage metadata may omit it, but a conflicting MIME must never be accepted.
+  const meta = await ctx.db.system.get("_storage", f.storageId)
+  const mime = f.contentType ?? meta?.contentType
+  check(
+    meta &&
+      meta.size === f.size &&
+      meta.size > 0 &&
+      meta.size <= maxOpsBytes &&
+      (!meta.contentType || meta.contentType === mime) &&
+      ((mime === "image/jpeg" && /\.jpe?g$/i.test(f.name)) ||
+        (mime === "image/png" && /\.png$/i.test(f.name)) ||
+        (mime === "image/webp" && /\.webp$/i.test(f.name))) &&
+      (await isOnlyFileReference(ctx, f.storageId, photoId)),
+    "Envie uma foto do produto em PNG, JPEG ou WebP de até 4 MB.",
+  )
+  await ctx.db.patch(photoId, { photoProductId: productId })
+}
 
 async function attach(
   ctx: MutationCtx,
@@ -1067,6 +1112,8 @@ export const inventory = query({
           name: p.name,
           sku: p.sku,
           variation: p.variation,
+          photoId: stock(o) ? p.photoId : undefined,
+          photoReference: stock(o) ? p.photoReference : undefined,
           barcode: p.barcode,
           boxSize: p.boxSize,
           version: p.version,

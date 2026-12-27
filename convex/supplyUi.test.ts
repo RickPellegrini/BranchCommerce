@@ -102,6 +102,7 @@ it("mostra a foto de cada variação, os anúncios por SKU e mantém um único s
   const pictures = () =>
     Array.from(container.querySelectorAll("article img"), (el) => el.getAttribute("src"))
   expect(pictures()).toEqual([first.thumbnail, second.thumbnail])
+  fireEvent.click(screen.getAllByText("Detalhes")[0])
   expect(screen.getByRole("link", { name: /MLB10001 · Var. 71/ }).getAttribute("href")).toBe(
     first.permalink,
   )
@@ -201,6 +202,7 @@ it.each(["full", "automation"] as const)(
 it("mostra depósito sem custos e permite simular a conversão de caixas antes de salvar", () => {
   show("stock")
   expect(screen.queryByText("Custo médio")).toBeNull()
+  fireEvent.click(screen.getByText("Detalhes"))
   expect(screen.getByText("35")).toBeTruthy()
   expect(screen.getByText("55")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Contar estoque" }))
@@ -280,4 +282,71 @@ it("financeiro confirma a situação e escolhe a fatura antes do lançamento", a
     cardId: "cc",
     prices: [{ unitCents: 1000 }],
   })
+})
+
+it("destaca só o saldo físico bom e deixa as compras e o Full em detalhes", () => {
+  const { container } = show("stock")
+  const row = container.querySelector("article summary")!
+  expect(row.querySelector(".sp-units strong")?.textContent).toBe("40")
+  expect(row.textContent).toContain(product.name)
+  expect(row.textContent).toContain(product.sku)
+  expect(row.textContent).not.toMatch(/60 dias|Full|Reservado|Histórico|A receber|35|55/)
+  expect(screen.getByText("1 produto · 40 un. no depósito")).toBeTruthy()
+  expect(screen.queryByRole("link", { name: "Sincronização" })).toBeNull()
+  const details = row.closest("details")!
+  expect(details.open).toBe(false)
+  fireEvent.click(row)
+  expect(details.open).toBe(true)
+  expect(details.textContent).toContain("Disponível no Full")
+  expect(details.textContent).toContain("A receber")
+  expect(details.textContent).toContain("Disponível para venda")
+  fireEvent.click(row)
+  expect(details.open).toBe(false)
+})
+
+it("prioriza a foto do anúncio sobre a referência e libera a imagem privada ao sair", async () => {
+  const official = "https://http2.mlstatic.com/produto.jpg"
+  const request = vi.fn(
+    async () => new Response(new Uint8Array([255, 216, 255, 240]), { status: 200 }),
+  )
+  vi.stubGlobal("fetch", request)
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:produto")
+  mock.queries.set("supply:inventory", {
+    stock: true,
+    admin: true,
+    products: [
+      {
+        ...product,
+        photoId: "ref",
+        photoReference: true,
+        listings: [{ itemId: "MLB40004", variationId: "", thumbnail: official }],
+      },
+      {
+        ...product,
+        _id: "sku2",
+        sku: "TEST-SKU-B",
+        photoId: "local",
+        photoReference: true,
+        quantity: 0,
+        reserved: 0,
+      },
+    ],
+  })
+  const { container, unmount } = show("stock")
+  expect(screen.getByRole("link", { name: "Sincronização" }).getAttribute("href")).toBe(
+    "/reposicao",
+  )
+  expect(container.querySelector("summary img")?.getAttribute("src")).toBe(official)
+  await waitFor(() =>
+    expect(screen.getByAltText("Foto de referência").getAttribute("src")).toBe("blob:produto"),
+  )
+  expect(request).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledWith(
+    "/api/files?source=operations&organizationId=company&id=local",
+    expect.objectContaining({ cache: "no-store", redirect: "error" }),
+  )
+  expect(container.querySelector(".is-empty strong")?.textContent).toBe("0")
+  unmount()
+  expect(revoke).toHaveBeenCalledWith("blob:produto")
 })

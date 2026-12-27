@@ -70,15 +70,22 @@ export const opsTables = {
     storageId: v.id("_storage"),
     kind: fileKind,
     name: v.string(),
+    contentType: v.optional(v.string()),
     size: v.number(),
     author: v.string(),
     reader: v.optional(v.string()),
     ref: v.optional(v.string()),
+    photoProductId: v.optional(v.id("supplyInventory")),
     boundAt: v.optional(v.number()),
   })
     .index("by_storageId", ["storageId"])
     .index("by_org_ref", ["organizationId", "ref"])
-    .index("by_org_kind_bound", ["organizationId", "kind", "boundAt"])
+    .index("by_organizationId_and_kind_and_photoProductId_and_boundAt", [
+      "organizationId",
+      "kind",
+      "photoProductId",
+      "boundAt",
+    ])
     .index("by_boundAt", ["boundAt"]),
   opsSettings: defineTable({
     organizationId,

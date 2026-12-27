@@ -10,6 +10,7 @@ import type { Id } from "./_generated/dataModel"
 import schema from "./schema"
 import { allocateFreight, syncLinkedCost } from "./supply"
 import { requireActiveOrg, type OrganizationRole } from "./tenant"
+import { privateFileUrl } from "./privateFiles"
 
 const modules = import.meta.glob("./**/*.ts")
 const when = "2025-02-04"
@@ -87,8 +88,171 @@ async function fixture() {
     number: "102",
     items: [{ productId, quantity: 5, unitCents: 10800 }],
   }
-  return { t, owner, buyer, stock, finance, viewer, scope, file, productId, get, count, data }
+  async function uploadPhoto(user = owner, kind = "evidence", org = organizationId) {
+    const response = await user.fetch("/api/files", {
+      method: "POST",
+      headers: { "x-file-org": org, "x-file-name": "foto.png", "x-file-kind": kind },
+      body: Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+    })
+    expect(response.status).toBe(200)
+    return ((await response.json()) as { id: Id<"opsFiles"> }).id
+  }
+  return {
+    t,
+    owner,
+    buyer,
+    stock,
+    finance,
+    viewer,
+    scope,
+    file,
+    productId,
+    get,
+    count,
+    data,
+    uploadPhoto,
+  }
 }
+
+describe("Fotos privadas de produto", () => {
+  it("autoriza somente estoque e administração, sem abrir as outras evidências", async () => {
+    const { t, scope, owner, stock, buyer, finance, viewer, uploadPhoto, file, productId } =
+      await fixture()
+    const photoId = await uploadPhoto()
+    const input = {
+      ...scope,
+      productId,
+      version: 1,
+      coverageDays: 60,
+      photoId,
+      photoReference: true,
+    }
+    const url = privateFileUrl("operations", scope.organizationId, photoId)
+    expect((await stock.fetch(url)).status).toBe(404)
+    for (const user of [stock, buyer, finance, viewer]) {
+      await expect(user.mutation(api.supply.configureProduct, input)).rejects.toThrow()
+    }
+    await owner.mutation(api.supply.configureProduct, input)
+    for (const user of [owner, stock]) {
+      const product = (await user.query(api.supply.inventory, scope)).products[0]
+      expect(product).toMatchObject({ photoId, photoReference: true, quantity: 0 })
+      const response = await user.fetch(url)
+      expect(response.status).toBe(200)
+      expect(response.headers.get("cache-control")).toContain("no-store")
+      expect(response.headers.get("content-type")).toBe("application/octet-stream")
+    }
+    for (const user of [finance, buyer]) {
+      const product = (await user.query(api.supply.inventory, scope)).products[0]
+      expect(product.photoId).toBeUndefined()
+      expect(product.photoReference).toBeUndefined()
+    }
+    const stranger = t.withIdentity(identity("stranger"))
+    await stranger.mutation(api.organizations.createOwned, { name: "Outra empresa" })
+    for (const user of [buyer, finance, viewer, stranger])
+      expect((await user.fetch(url)).status).toBe(404)
+    const evidence = await file("evidence", "owner")
+    await owner.mutation(api.supply.product, {
+      ...scope,
+      requestId: "sku2",
+      sku: "test-b",
+      name: "B",
+      openingCount: 1,
+      fileId: evidence,
+    })
+    const other = privateFileUrl("operations", scope.organizationId, evidence)
+    expect((await stock.fetch(other)).status).toBe(404)
+    expect((await finance.fetch(other)).status).toBe(200)
+    // Newer photos must not consume a page of the finance evidence archive.
+    await owner.mutation(api.supply.configureProduct, {
+      ...input,
+      photoId: await uploadPhoto(),
+      version: 2,
+      confirmPhoto: true,
+    })
+    const archive = await finance.query(api.ops.archive, {
+      ...scope,
+      kind: "evidence",
+      paginationOpts: { cursor: null, numItems: 1 },
+    })
+    expect(archive.page.map((f) => f.id)).toEqual([evidence])
+  })
+  it("exige confirmação para substituir fotos e anúncios e revoga o acesso à foto anterior", async () => {
+    const { t, scope, owner, stock, uploadPhoto, productId, get } = await fixture()
+    await t.run((ctx) =>
+      ctx.db.insert("fullLinks", {
+        ...scope,
+        productId,
+        itemId: "MLB12345",
+        variationId: "",
+        sellerId: "42",
+        createdBy: "owner",
+      }),
+    )
+    const input = { ...scope, productId, coverageDays: 60 }
+    const first = { ...input, version: 1, photoId: await uploadPhoto(), photoReference: true }
+    const configure = api.supply.configureProduct
+    await expect(owner.mutation(configure, first)).rejects.toThrow("Confirme")
+    await owner.mutation(configure, { ...first, confirmPhoto: true })
+    await owner.mutation(configure, { ...input, version: 2 })
+    expect(await get()).toMatchObject({ photoId: first.photoId, photoReference: true })
+    const change = { ...input, version: 3, photoId: await uploadPhoto() }
+    await expect(owner.mutation(configure, change)).rejects.toThrow("Confirme")
+    await expect(
+      owner.mutation(configure, { ...change, version: 2, confirmPhoto: true }),
+    ).rejects.toThrow("Saldo alterado")
+    await owner.mutation(configure, { ...change, confirmPhoto: true })
+    expect(await get()).toMatchObject({
+      photoId: change.photoId,
+      photoReference: false,
+      version: 4,
+    })
+    const read = (id: string) => stock.fetch(privateFileUrl("operations", scope.organizationId, id))
+    expect((await read(first.photoId)).status).toBe(404)
+    expect((await read(change.photoId)).status).toBe(200)
+    await expect(
+      owner.mutation(configure, { ...first, version: 4, confirmPhoto: true }),
+    ).rejects.toThrow("Anexo")
+  })
+  it("rejeita PDF, arquivo de outra finalidade, de outro autor ou de outra empresa", async () => {
+    const { t, scope, owner, stock, uploadPhoto, productId, get, file } = await fixture()
+    const stranger = t.withIdentity(identity("another"))
+    const org = await stranger.mutation(api.organizations.createOwned, { name: "Outra empresa" })
+    const pdf = await file("evidence", "owner")
+    const foreign = await uploadPhoto(stranger, "evidence", org)
+    const copy = await uploadPhoto()
+    await t.run(async (ctx) => {
+      const existing = (await ctx.db.get(copy))!
+      await ctx.db.insert("opsFiles", {
+        ...scope,
+        storageId: existing.storageId,
+        author: existing.author,
+        size: existing.size,
+        name: "cópia.png",
+        kind: "evidence",
+      })
+    })
+    for (const photoId of [
+      pdf,
+      foreign,
+      copy,
+      await uploadPhoto(stock),
+      await uploadPhoto(owner, "invoice"),
+    ]) {
+      await expect(
+        owner.mutation(api.supply.configureProduct, {
+          ...scope,
+          productId,
+          version: 1,
+          coverageDays: 60,
+          photoId,
+        }),
+      ).rejects.toThrow()
+      expect((await t.run((ctx) => ctx.db.get(photoId)))?.ref).toBeUndefined()
+    }
+    expect((await get()).photoId).toBeUndefined()
+    expect((await get()).version).toBe(1)
+  })
+})
 
 describe("Operação da filial", () => {
   it("abre somente o saldo físico comprovado, sem somar o legado nem registrar compras", async () => {

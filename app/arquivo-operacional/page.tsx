@@ -1,4 +1,5 @@
-import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
+import { redirect } from "next/navigation"
+
 export default function Page() {
-  return <AuthenticatedModulePage module="files" />
+  redirect("/administrativo")
 }

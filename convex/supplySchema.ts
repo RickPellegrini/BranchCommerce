@@ -20,6 +20,8 @@ export const supplyTables = {
     sku: v.string(),
     variation: v.string(),
     name: v.string(),
+    photoId: optionalFile,
+    photoReference: v.optional(v.boolean()),
     legacyId: v.optional(v.id("stockProducts")),
     boxSize: v.optional(n),
     barcode: optional,

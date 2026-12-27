@@ -1,12 +1,16 @@
 "use client"
 
-import { useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import Link from "next/link"
+import { privateFileUrl } from "@/lib/administrativo/private-files"
+import { fileMime } from "@/lib/administrativo/ops-files"
 import { usePaginatedQuery, useQuery, useMutation } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import {
   Archive,
   ArrowUpRight,
-  Boxes,
+  ChevronDown,
+  Settings2,
   CalendarDays,
   Check,
   Download,
@@ -331,6 +335,7 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
   const [id, setId] = useState("")
   const selected = old?.find((x) => x._id === id)
   const [opening, setOpening] = useState("")
+  const [photo, setPhoto] = useState<File>()
   const counted = !p && inventory.admin && (!!selected || !!opening)
   const different = !!selected && !!opening && Number(opening) !== selected.quantity
   return (
@@ -346,7 +351,21 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
           boxSize: opt(fd, "size") ? Number(opt(fd, "size")) : undefined,
           unitCents: cents(str(fd, "cost")),
         }
-        if (p) return edit({ ...data, productId: p._id, version: p.version })
+        if (p) {
+          const photoId = await file("photo", "evidence")
+          return edit({
+            ...data,
+            productId: p._id,
+            version: p.version,
+            ...(photoId
+              ? {
+                  photoId,
+                  confirmPhoto: fd.has("replacePhoto"),
+                  photoReference: fd.has("photoReference"),
+                }
+              : {}),
+          })
+        }
         if (id && !selected) throw new Error("O cadastro antigo mudou. Confira a origem.")
         return create({
           ...data,
@@ -446,8 +465,35 @@ function ProductForm({ organizationId, onExit, inventory, p }: EditProps & { p?:
           </>
         )}
       </div>
+      {p && inventory.admin && (
+        <div className="sp-photo-fields">
+          <label>
+            Foto do produto
+            <input
+              type="file"
+              name="photo"
+              accept="image/png,image/webp,image/jpeg"
+              onChange={(e) => setPhoto(e.target.files?.[0])}
+            />
+            <small>
+              PNG, JPEG ou WebP de até 4 MB. A foto aparece somente no estoque da empresa.
+            </small>
+          </label>
+          {photo && (
+            <div key={photo.name + photo.lastModified}>
+              <label className="sp-inline-check">
+                <input type="checkbox" name="photoReference" /> Foto de referência do catálogo
+              </label>
+              <label className="sp-inline-check">
+                <input type="checkbox" required name="replacePhoto" /> Usar esta foto no estoque
+                deste SKU
+              </label>
+            </div>
+          )}
+        </div>
+      )}
       {different && (
-        <label key={id + ":" + opening + ":" + selected.quantity}>
+        <label className="sp-inline-check" key={id + ":" + opening + ":" + selected.quantity}>
           <input type="checkbox" required /> Confirmo a contagem de {opening} un. no lugar das{" "}
           {selected.quantity} un. do cadastro antigo.
         </label>
@@ -1215,51 +1261,132 @@ function stockPhoto(p: StockProduct) {
   return { src, fallback }
 }
 
+function PrivateStockPhoto({
+  path,
+  reference,
+  fallback,
+}: {
+  path: string
+  reference: boolean
+  fallback?: string | null
+}) {
+  const target = useRef<HTMLSpanElement>(null)
+  const [url, setUrl] = useState("")
+  useEffect(() => {
+    const ctrl = new AbortController()
+    let local = ""
+    async function load() {
+      try {
+        const response = await fetch(path, {
+          cache: "no-store",
+          redirect: "error",
+          signal: ctrl.signal,
+        })
+        if (!response.ok) return
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        const type = [".jpg", ".png", ".webp"]
+          .map((ext) => fileMime(bytes, "produto" + ext, "evidence"))
+          .find(Boolean)
+        if (!type || ctrl.signal.aborted) return
+        local = URL.createObjectURL(new Blob([bytes], { type }))
+        setUrl(local)
+      } catch {
+        /* A missing photo must not hide the product or its quantity. */
+      }
+    }
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(
+            (entries) => {
+              if (entries.some((entry) => entry.isIntersecting)) {
+                observer?.disconnect()
+                void load()
+              }
+            },
+            { rootMargin: "240px" },
+          )
+    if (target.current && observer) observer.observe(target.current)
+    else void load()
+    return () => {
+      ctrl.abort()
+      observer?.disconnect()
+      if (local) URL.revokeObjectURL(local)
+    }
+  }, [path])
+  return (
+    <span
+      ref={target}
+      className="sp-local-photo"
+      title={reference ? "Foto de referência" : "Foto do produto"}
+    >
+      {url ? (
+        <span className="bc-product-image">
+          <img
+            src={url}
+            alt={reference ? "Foto de referência" : "Foto do produto"}
+            onError={() => setUrl("")}
+          />
+        </span>
+      ) : (
+        <ProductImage src={fallback} />
+      )}
+    </span>
+  )
+}
+
+function StockListings({ product: p }: { product: StockProduct }) {
+  return (
+    <div className="sp-listings" role="group" aria-label="Anúncios vinculados no Mercado Livre">
+      {p.listings?.map((listing) => {
+        const { itemId, variationId, issue } = listing
+        const href = !issue && safeListingUrl(listing.permalink)
+        const label = itemId + (variationId ? " · Var. " + variationId : "")
+        const key = itemId + ":" + variationId
+        return href ? (
+          <a key={key} href={href} target="_blank" rel="noopener noreferrer">
+            {label} <ArrowUpRight size={14} aria-hidden="true" />
+          </a>
+        ) : (
+          <span key={key} className={issue ? "sp-attention" : undefined}>
+            {label}
+            {issue ? " · Revisar vínculo" : ""}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
 function StockIdentity({
   product: p,
   images,
+  organizationId,
 }: {
   product: StockProduct
   images: Record<string, string>
+  organizationId: Org
 }) {
   const { src, fallback } = stockPhoto(p)
+  const ml = src ?? (fallback && images[fallback])
+  const path =
+    p.photoId && (!p.photoReference || !ml)
+      ? privateFileUrl("operations", organizationId, p.photoId)
+      : null
   return (
-    <div className="sp-identity">
-      <ProductImage src={src ?? (fallback && images[fallback])} />
-      <div>
+    <>
+      {path ? (
+        <PrivateStockPhoto key={path} path={path} reference={!!p.photoReference} fallback={ml} />
+      ) : (
+        <ProductImage src={ml} />
+      )}
+      <span className="sp-stock-name">
         <strong>
-          {p.name} {p.variation}
+          {p.name} {p.variation && <span>{p.variation}</span>}
         </strong>
-        <small>
-          {p.sku} {p.barcode && " · " + p.barcode} · Meta de {p.coverageDays} dias
-          {p.boxSize && " · " + p.boxSize + " un./caixa"}
-        </small>
-        {!!p.listings?.length && (
-          <div
-            className="sp-listings"
-            role="group"
-            aria-label="Anúncios vinculados no Mercado Livre"
-          >
-            {p.listings.map((listing) => {
-              const { itemId, variationId, issue } = listing
-              const href = !issue && safeListingUrl(listing.permalink)
-              const label = itemId + (variationId ? " · Var. " + variationId : "")
-              const key = itemId + ":" + variationId
-              return href ? (
-                <a key={key} href={href} target="_blank" rel="noopener noreferrer">
-                  {label} <ArrowUpRight size={14} aria-hidden="true" />
-                </a>
-              ) : (
-                <span key={key} className={issue ? "sp-attention" : undefined}>
-                  {label}
-                  {issue ? " · Revisar vínculo" : ""}
-                </span>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </div>
+        <small>SKU {p.sku}</small>
+      </span>
+    </>
   )
 }
 
@@ -1306,22 +1433,14 @@ function StockList({
           close={() => setHistory("")}
         />
       )}
-      <Section
-        title="Saldos por produto"
-        description="Livre é o saldo de unidades boas menos as reservas. O projetado soma as compras pendentes ao livre local."
-        icon={<Boxes />}
-      >
+      <section className="bc-panel sp-inventory" aria-label="Produtos em estoque">
         {failed && (
           <p role="status" className="sp-warning">
             Sugestões de reposição indisponíveis no momento. Os saldos continuam disponíveis.
           </p>
         )}
         <div className="sp-tools">
-          <Search
-            value={filter}
-            set={setFilter}
-            placeholder="Nome, SKU, MLB, variação ou código de barras"
-          />
+          <Search value={filter} set={setFilter} placeholder="Buscar produto, SKU ou anúncio" />
           <select
             aria-label="Filtrar saldos"
             value={balanceFilter}
@@ -1380,69 +1499,106 @@ function StockList({
               : "Comece cadastrando um produto ou importando um saldo já conferido."}
           </p>
         )}
-        {rows.map((p) => (
-          <article key={p._id} className="sp-card">
-            <div className="bc-row bc-between">
-              <StockIdentity product={p} images={images} />
-              <div className="sp-links">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setHistory(p._id)
-                    window.scrollTo({ top: 0, behavior: "smooth" })
-                  }}
-                >
-                  <History />
-                  Histórico
-                </Button>
-                {inventory.admin && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => open({ kind: "product", product: p })}
-                  >
-                    Configurar
-                  </Button>
-                )}
-                <Button size="sm" onClick={() => open({ kind: "count", product: p })}>
-                  Contar estoque
-                </Button>
-              </div>
-            </div>
-            <div className="sp-stats">
-              <Stat label="Físico bom" value={p.quantity} />
-              <Stat label="Reservado" value={p.reserved} />
-              <Stat label="Livre local" value={free(p)} attention={free(p) <= 0} />
-              <Stat label="Avariado" value={p.blocked} attention={!!p.blocked} />
-              <Stat label="A receber" value={p.incoming ?? "Conferir"} />
-              <Stat
-                label="Projetado local"
-                value={p.incoming === null ? "—" : free(p) + p.incoming}
-              />
-              <Stat label="A caminho do Full" value={p.transit} />
-              <Stat label="Disponível Full" value={p.full} />
-              <Stat label="Bloqueado Full" value={p.fullBlocked} attention={!!p.fullBlocked} />
-              {inventory.finance && (
-                <Stat
-                  label={p.pendingCost ? "Último custo · revisar" : "Custo médio"}
-                  value={real(p.unitCost)}
-                  attention={p.pendingCost}
-                />
+        {rows.map((p) => {
+          const suggestions = alerts?.filter((a) => a.productId === p._id)
+          return (
+            <article key={p._id} className="sp-stock-row">
+              <details>
+                <summary>
+                  <StockIdentity organizationId={organizationId} product={p} images={images} />
+                  <span className={"sp-units" + (p.quantity === 0 ? " is-empty" : "")}>
+                    <strong>{p.quantity?.toLocaleString("pt-BR") ?? "—"}</strong>
+                    <span>un.</span>
+                  </span>
+                  <span className="sp-disclose">
+                    <span>Detalhes</span>
+                    <ChevronDown aria-hidden="true" />
+                  </span>
+                </summary>
+                <div className="sp-more">
+                  <div className="sp-locations">
+                    <div>
+                      <h3>Depósito</h3>
+                      <Stat label="Reservado" value={p.reserved} />
+                      <Stat label="Disponível para venda" value={free(p)} attention={free(p) < 0} />
+                      <Stat label="Com avaria" value={p.blocked} attention={!!p.blocked} />
+                    </div>
+                    <div>
+                      <h3>Compras</h3>
+                      <Stat label="A receber" value={p.incoming ?? "Conferir"} />
+                      <Stat
+                        label="Disponível após receber"
+                        value={p.incoming === null ? "—" : free(p) + p.incoming}
+                      />
+                      <Stat label="Meta de estoque" value={String(p.coverageDays) + " dias"} />
+                    </div>
+                    <div>
+                      <h3>Mercado Livre Full</h3>
+                      <Stat label="Em trânsito" value={p.transit} />
+                      <Stat label="Disponível no Full" value={p.full} />
+                      <Stat label="Bloqueado" value={p.fullBlocked} attention={!!p.fullBlocked} />
+                    </div>
+                  </div>
+                  <div className="sp-extra">
+                    {inventory.finance && (
+                      <small>
+                        Custo médio por unidade · {p.pendingCost ? "A conferir" : real(p.unitCost)}
+                      </small>
+                    )}
+                    {p.barcode && <small>Código de barras · {p.barcode}</small>}
+                    {p.boxSize && <small>{p.boxSize} unidades por caixa</small>}
+                    {p.photoReference && !stockPhoto(p).src && (
+                      <small>Foto de referência do catálogo</small>
+                    )}
+                  </div>
+                  {p.listings?.length ? (
+                    <StockListings product={p} />
+                  ) : (
+                    <small>Sem anúncio vinculado</small>
+                  )}
+                  <div className="sp-links">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setHistory(p._id)
+                        window.scrollTo({ top: 0, behavior: "smooth" })
+                      }}
+                    >
+                      <History />
+                      Histórico
+                    </Button>
+                    {inventory.admin && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => open({ kind: "product", product: p })}
+                      >
+                        Configurar
+                      </Button>
+                    )}
+                    <Button size="sm" onClick={() => open({ kind: "count", product: p })}>
+                      Contar estoque
+                    </Button>
+                  </div>
+                </div>
+              </details>
+              {!!p.reserved && (
+                <small className={free(p) <= 0 ? "sp-attention" : ""}>
+                  {free(p) <= 0 ? "Sem unidades livres" : free(p) + " livres após reservas"}
+                </small>
               )}
-            </div>
-            {alerts
-              ?.filter((a) => a.productId === p._id)
-              .map((a) => (
+              {suggestions?.map((a) => (
                 <p key={a.kind} className="sp-warning">
                   Sugestão de reposição · {a.kind === "purchase" ? "Comprar" : "Enviar ao Full"}{" "}
                   {a.quantity} un.
                 </p>
               ))}
-          </article>
-        ))}
+            </article>
+          )
+        })}
         {inventory.truncated && <small>Lista parcial com até 500 produtos.</small>}
-      </Section>
+      </section>
     </>
   )
 }
@@ -1876,10 +2032,29 @@ function Screen({ section, organizationId }: Props) {
     <div className="bc-stack sp-root">
       <PageHeader
         title={titles[section]}
-        description={descriptions[section]}
+        description={
+          stock && !inventory.truncated && inventory.products.every((p) => p.quantity !== null)
+            ? [
+                inventory.products.length === 1
+                  ? "1 produto"
+                  : inventory.products.length + " produtos",
+                inventory.products
+                  .reduce((n, p) => n + (p.quantity ?? 0), 0)
+                  .toLocaleString("pt-BR") + " un. no depósito",
+              ].join(" · ")
+            : descriptions[section]
+        }
         action={
           !active && (
             <div className="sp-links">
+              {stock && inventory.admin && (
+                <Button asChild variant="outline">
+                  <Link href="/reposicao">
+                    <Settings2 />
+                    Sincronização
+                  </Link>
+                </Button>
+              )}
               {allowSKU && (
                 <Button
                   variant={stock ? "default" : "outline"}

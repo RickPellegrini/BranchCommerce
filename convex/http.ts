@@ -53,6 +53,7 @@ http.route({
         const id = await ctx.runMutation(internal.ops.registerUpload, {
           ...args,
           name: data.name,
+          contentType: type,
           storageId,
         })
         return Response.json({ id }, { headers: privateHeaders })

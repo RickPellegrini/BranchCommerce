@@ -12,7 +12,6 @@ import {
   Check,
   ChevronDown,
   ClipboardCheck,
-  FileText,
   History,
   Inbox,
   PackageSearch,
@@ -22,7 +21,6 @@ import {
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { brDate } from "@/lib/finance/payment-calendar"
-import { fileKinds, type FileKind } from "@/lib/administrativo/ops-files"
 import { Button, Input, Section, PageHeader } from "./primitives"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { formatReais, useBusinessDay } from "./payable-notice"
@@ -127,7 +125,7 @@ export function OpsOverview({ organizationId }: Props) {
         <ArrowRight size={17} />
       </Link>
       {failed && (
-        <Link href="/reposicao">
+        <Link href="/estoque">
           <AlertTriangle size={21} />
           <div>
             <strong>Reposição</strong>
@@ -136,7 +134,7 @@ export function OpsOverview({ organizationId }: Props) {
         </Link>
       )}
       {a && alerts && (
-        <Link href="/reposicao">
+        <Link href="/estoque">
           <PackageSearch size={21} />
           <div>
             <strong>{a.kind === "purchase" ? "Reposição sugerida" : "Enviar ao Full"}</strong>
@@ -593,93 +591,5 @@ export function OpsPreferences({ organizationId }: Props) {
         </div>
       </form>
     </Section>
-  )
-}
-export function OpsArchive({ organizationId }: Props) {
-  const [kind, setKind] = useState<FileKind>("invoice")
-  const [term, search] = useState("")
-  const [stack, push] = useState<string[]>([])
-  const result = useQuery(api.ops.archive, {
-    organizationId,
-    kind,
-    paginationOpts: { numItems: 60, cursor: stack.at(-1) ?? null },
-  })
-  const rows = result?.page
-  return (
-    <div className="bc-stack">
-      <PageHeader
-        title="Arquivo da operação"
-        description="Documentos vinculados às compras, recebimentos, pagamentos e conferências."
-      />
-      <Section title="Documentos" icon={<FileText size={18} />}>
-        <div className="ops-filters">
-          <label>
-            Pasta
-            <select
-              value={kind}
-              onChange={(e) => {
-                setKind(e.target.value as FileKind)
-                push([])
-                search("")
-              }}
-            >
-              {Object.entries(fileKinds).map(([id, title]) => (
-                <option key={id} value={id}>
-                  {title}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Buscar nesta página
-            <Input
-              value={term}
-              onChange={(e) => search(e.target.value)}
-              placeholder="Nome do arquivo"
-            />
-          </label>
-        </div>
-        {!rows ? (
-          <p>Buscando arquivos…</p>
-        ) : rows.length === 0 ? (
-          <p>Nenhum documento nesta pasta.</p>
-        ) : (
-          rows
-            .filter((f) => f.name.toLowerCase().includes(term.toLowerCase()))
-            .map((f) => (
-              <div key={f.id} className="ops-file">
-                <FileText size={17} />
-                <OpsFileLink organizationId={organizationId} id={f.id}>
-                  {f.name}
-                </OpsFileLink>
-                <span>
-                  {Math.ceil(f.size / 1024)} KB · {stamp.format(f.at)}
-                </span>
-              </div>
-            ))
-        )}
-        <div className="bc-row">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!stack.length}
-            onClick={() => push(stack.slice(0, -1))}
-          >
-            Anterior
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!result || result.isDone}
-            onClick={() => {
-              const last = result?.continueCursor
-              if (last) push([...stack, last])
-            }}
-          >
-            Próxima
-          </Button>
-        </div>
-      </Section>
-    </div>
   )
 }

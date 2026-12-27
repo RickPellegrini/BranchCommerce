@@ -1509,3 +1509,57 @@ button.bc-market-stat[aria-pressed="true"] {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.bc-doc-groups {
+  display: grid;
+  gap: 1.1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+}
+.bc-doc-groups h3 {
+  font-size: 0.84rem;
+  color: var(--bc-muted);
+  font-weight: 650;
+  margin: 0 0 0.62rem;
+}
+.bc-doc-grid {
+  display: grid;
+  gap: 0.45rem;
+}
+.bc-doc-groups .bc-folder-tile {
+  display: flex;
+  border-radius: 10px;
+  align-items: stretch;
+  min-width: 0;
+}
+.bc-doc-groups .bc-folder-card {
+  min-width: 0;
+  padding: 0.6rem 0.72rem;
+  gap: 0.65rem;
+}
+.bc-doc-groups .bc-folder-card:hover {
+  background: var(--bc-soft);
+}
+.bc-doc-groups .bc-folder-card strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.bc-doc-groups .bc-folder-icon {
+  height: 34px;
+  width: 34px;
+  border-radius: 9px;
+}
+.bc-doc-groups .bc-folder-icon svg {
+  height: 19px;
+  width: 19px;
+}
+.bc-doc-groups .bc-folder-actions {
+  border-top: 0;
+  border-left: 1px solid var(--bc-line);
+  padding: 0 0.2rem;
+  gap: 0;
+  align-items: center;
+}
+.bc-doc-groups .bc-folder-card:has(+ .bc-folder-actions) > svg {
+  display: none;
+}

@@ -435,7 +435,13 @@ export const authorizeUpload = internalQuery({
   },
 })
 export const registerUpload = internalMutation({
-  args: { organizationId: org, kind: fileKind, name: v.string(), storageId: v.id("_storage") },
+  args: {
+    organizationId: org,
+    kind: fileKind,
+    name: v.string(),
+    contentType: v.string(),
+    storageId: v.id("_storage"),
+  },
   handler: async (ctx, args) => {
     const who = await selected(ctx, args.organizationId)
     const meta = await ctx.db.system.get("_storage", args.storageId)
@@ -495,8 +501,12 @@ export const archive = query({
     if (args.paginationOpts.numItems > 100) throw new Error("Até 100 documentos por página.")
     const docs = await ctx.db
       .query("opsFiles")
-      .withIndex("by_org_kind_bound", (q) =>
-        q.eq("organizationId", who.organizationId).eq("kind", args.kind).gt("boundAt", 0),
+      .withIndex("by_organizationId_and_kind_and_photoProductId_and_boundAt", (q) =>
+        q
+          .eq("organizationId", who.organizationId)
+          .eq("kind", args.kind)
+          .eq("photoProductId", undefined)
+          .gt("boundAt", 0),
       )
       .order("desc")
       .paginate(args.paginationOpts)

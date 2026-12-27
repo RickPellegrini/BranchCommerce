@@ -1,4 +1,5 @@
 "use client"
+import Link from "next/link"
 import { useRef, useState, type FormEvent } from "react"
 import { useMutation, useQuery } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
@@ -6,6 +7,9 @@ import {
   Box,
   CalendarDays,
   ClipboardList,
+  ChevronDown,
+  Link2,
+  ArrowLeft,
   FileUp,
   PackageCheck,
   Plus,
@@ -20,7 +24,7 @@ import { extractSheet, readSheet } from "@/lib/mercadolivre/full-sheet"
 import type { StockMatch } from "@/lib/mercadolivre/stock-links"
 import { ProductImage } from "./product-image"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
-import { Button, Section } from "./primitives"
+import { Button, Section, PageHeader } from "./primitives"
 import { useFullRead } from "./use-full-read"
 import "./full-workspace.css"
 
@@ -772,12 +776,12 @@ function SkuSearch({
       sku: product.sku,
       sellerId,
     })
-  async function search() {
+  async function search(mlb = "") {
     setSearching(true)
     setResults(undefined)
     setError(false)
     try {
-      const key = item.trim().toUpperCase().replace(/^MLB-/, "MLB")
+      const key = mlb.trim().toUpperCase().replace(/^MLB-/, "MLB")
       const response = await fetch(key ? path + "&itemId=" + encodeURIComponent(key) : path, {
         cache: "no-store",
       })
@@ -802,27 +806,37 @@ function SkuSearch({
   return (
     <div className="fl-stack">
       <div className="bc-row">
-        <label>
-          Restringir busca a um anúncio
-          <input
-            value={item}
-            disabled={searching || busy}
-            placeholder="MLB opcional"
-            onChange={(e) => {
-              setItem(e.target.value)
-              setResults(undefined)
-              setError(false)
-            }}
-          />
-        </label>
-        <Button type="button" disabled={busy || searching} onClick={search}>
-          {searching ? "Buscando…" : item.trim() ? "Conferir MLB" : "Buscar por SKU"}
+        <Button type="button" disabled={busy || searching} onClick={() => search()}>
+          {searching ? "Buscando…" : "Buscar por SKU"}
         </Button>
-        <p>
-          Anúncios da conta com o SKU {product.sku}, inclusive pausados. Confira o modelo e a
-          variação.
-        </p>
+        <p>Inclui anúncios pausados. Confira o modelo e a variação antes de vincular.</p>
       </div>
+      <details>
+        <summary>Conferir um anúncio pelo código MLB</summary>
+        <div className="fl-fields fl-inset">
+          <label>
+            Código do anúncio
+            <input
+              value={item}
+              disabled={searching || busy}
+              placeholder="MLB123456789"
+              onChange={(e) => {
+                setItem(e.target.value)
+                setResults(undefined)
+                setError(false)
+              }}
+            />
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!item.trim() || busy || searching}
+            onClick={() => search(item)}
+          >
+            Conferir MLB
+          </Button>
+        </div>
+      </details>
       {error && <p role="alert">Não foi possível consultar o Mercado Livre. Tente novamente.</p>}
       {results && !results.complete && (
         <p role="status" className="fl-attention">
@@ -910,24 +924,127 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
     full: "Full",
   }
   if (!data.admin) return <p>Área exclusiva da administração.</p>
+  const status = data.accountConflict
+    ? "Bloqueada"
+    : !data.sellerId
+      ? "Sem conexão"
+      : live
+        ? "Ativa"
+        : active
+          ? "Em simulação"
+          : "Pausada"
+  const linkCount = data.products.reduce((n, p) => n + (p.links?.length ?? 0), 0)
+  const errors = data.failed.length > 0 || !!cfg?.lastError
   return (
     <>
-      <Section
-        title="Reposição e baixas"
-        description="O planejamento usa os últimos 30 dias completos de vendas pagas. Nenhum alerta realiza compras nem altera os anúncios."
-        icon={<RefreshCw size={17} />}
-      >
+      <PageHeader
+        title="Sincronização de estoque"
+        description="Vincule anúncios do Mercado Livre para reservar unidades nas vendas locais e dar baixa só no despacho confirmado, sem descontar vendas Full do depósito."
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link href="/estoque">
+              <ArrowLeft size={15} />
+              Voltar ao estoque
+            </Link>
+          </Button>
+        }
+      />
+      <details className="bc-panel fl-fold" open>
+        <summary>
+          <span className="bc-section-icon">
+            <Link2 size={17} />
+          </span>
+          Vincular anúncios
+          <span className="fl-badge">
+            {linkCount === 1 ? "1 vínculo" : linkCount + " vínculos"}
+          </span>
+          <ChevronDown size={17} />
+        </summary>
+        <div className="fl-stack">
+          {!data.sellerId ? (
+            <p>Confira a conta do Mercado Livre em Integrações.</p>
+          ) : !data.products.length ? (
+            <p>Cadastre um produto no Estoque para vincular anúncios.</p>
+          ) : (
+            <>
+              <label>
+                Produto do estoque
+                <select
+                  disabled={busy}
+                  name="product"
+                  value={selected}
+                  onChange={(e) => setSelected(e.target.value)}
+                >
+                  <Choices data={data} />
+                </select>
+              </label>
+              {product && data.sellerId && (
+                <SkuSearch
+                  key={[o, data.sellerId, product.productId, product.sku].join(":")}
+                  product={product}
+                  organizationId={o}
+                  sellerId={data.sellerId}
+                  busy={busy}
+                  run={run}
+                />
+              )}
+
+              {product && (
+                <details key={product.productId}>
+                  <summary>Avançado · Vínculo manual</summary>
+                  <p className="fl-inset">
+                    Use quando o SKU do anúncio for diferente. Confira os códigos antes de salvar.
+                  </p>
+                  <form
+                    className="fl-fields fl-inset"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const form = e.currentTarget,
+                        fd = new FormData(form)
+                      run(async () => {
+                        await link({
+                          organizationId: o,
+                          productId: product.productId,
+                          itemId: s(fd, "item"),
+                          variationId: s(fd, "variation"),
+                        })
+                        form.reset()
+                        setSelected("")
+                      }, "Vínculo salvo para validação.")
+                    }}
+                  >
+                    <label>
+                      Anúncio
+                      <input required name="item" placeholder="MLB123456789" />
+                    </label>
+                    <label>
+                      ID da variação, se houver
+                      <input inputMode="numeric" name="variation" />
+                    </label>
+                    <Button disabled={!data.sellerId || busy} variant="outline">
+                      Vincular anúncio
+                    </Button>
+                  </form>
+                </details>
+              )}
+            </>
+          )}
+        </div>
+      </details>
+      <details className="bc-panel fl-fold" open={errors}>
+        <summary>
+          <span className="bc-section-icon">
+            <RefreshCw size={17} />
+          </span>
+          Baixa automática
+          <span className={errors || data.accountConflict ? "fl-badge fl-attention" : "fl-badge"}>
+            {status}
+            {errors ? " · Conferir" : ""}
+          </span>
+          <ChevronDown size={17} />
+        </summary>
         <div className="fl-stack">
           <div className="bc-row">
-            <strong>
-              {data.accountConflict
-                ? "Automação bloqueada"
-                : live
-                  ? "Baixa automática ativa"
-                  : active
-                    ? "Simulação ativa"
-                    : "Automação pausada"}
-            </strong>
             <p>
               {cfg?.lastSync
                 ? "Última tentativa em " + stamp(cfg.lastSync)
@@ -953,8 +1070,10 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           ))}
           <p>
             {live
-              ? "Novas vendas locais reservam o produto. O despacho confirmado baixa o físico. Vendas Full não baixam o depósito."
-              : "A simulação registra o que ocorreria em cada venda sem movimentar o depósito. Confira os vínculos e conte o saldo antes de ativar."}
+              ? "A baixa vale para novas vendas do depósito. Ao pausar, as reservas já feitas são mantidas."
+              : active
+                ? "A simulação mantém o saldo intacto. Confira o histórico e o estoque físico antes de ativar as baixas."
+                : "Vincule os anúncios e inicie uma simulação para ver como as vendas afetariam o depósito. A simulação mantém o saldo intacto."}
           </p>
           <div className="bc-row">
             {!active && (
@@ -996,7 +1115,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                         run(() => change({ organizationId: o, mode: "live", confirmed: true }))
                     }}
                   >
-                    Ativar baixas futuras
+                    Ativar baixa automática
                   </Button>
                 )}
                 <Button
@@ -1015,64 +1134,20 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           {!data.sellerId && !data.accountConflict && (
             <p>Conecte o Mercado Livre em Integrações.</p>
           )}
-          <form
-            className="fl-fields"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const form = e.currentTarget,
-                fd = new FormData(form)
-              run(async () => {
-                await link({
-                  organizationId: o,
-                  productId: s(fd, "product") as Item["productId"],
-                  itemId: s(fd, "item"),
-                  variationId: s(fd, "variation"),
-                })
-                form.reset()
-                setSelected("")
-              }, "Vínculo salvo para validação.")
-            }}
-          >
-            <label>
-              Estoque
-              <select
-                required
-                name="product"
-                value={selected}
-                onChange={(e) => setSelected(e.target.value)}
-              >
-                <Choices data={data} />
-              </select>
-            </label>
-            <label>
-              Anúncio
-              <input required name="item" placeholder="MLB123456789" />
-            </label>
-            <label>
-              ID da variação, se houver
-              <input inputMode="numeric" name="variation" />
-            </label>
-            <Button disabled={!data.sellerId || busy} variant="outline">
-              Vincular anúncio
-            </Button>
-          </form>
-          {product && data.sellerId && (
-            <SkuSearch
-              key={[o, data.sellerId, product.productId, product.sku].join(":")}
-              product={product}
-              organizationId={o}
-              sellerId={data.sellerId}
-              busy={busy}
-              run={run}
-            />
-          )}
         </div>
-      </Section>
-      <Section
-        title="Cobertura e recomendações"
-        icon={<Warehouse size={17} />}
-        description="Confira a média da demanda, o saldo e as compras previstas. Quantidades atrasadas ou sem data não entram na sugestão."
-      >
+      </details>
+      <details className="bc-panel fl-fold">
+        <summary>
+          <span className="bc-section-icon">
+            <Warehouse size={17} />
+          </span>
+          Sugestões de reposição
+          <ChevronDown size={17} />
+        </summary>
+        <p>
+          As sugestões usam as vendas pagas dos últimos 30 dias completos e as entregas previstas
+          dentro do prazo. Você decide o que comprar.
+        </p>
         <div className="fl-stack">
           <label>
             Buscar produto
@@ -1202,12 +1277,20 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
               </article>
             ))}
         </div>
-      </Section>
-      <Section
-        title="Últimos movimentos do ML"
-        icon={<ClipboardList size={17} />}
-        description="Até 50 linhas por ordem de consulta. Um novo evento do mesmo item atualiza a linha."
-      >
+      </details>
+      <details className="bc-panel fl-fold">
+        <summary>
+          <span className="bc-section-icon">
+            <ClipboardList size={17} />
+          </span>
+          Histórico de vendas e simulações
+          <ChevronDown size={17} />
+        </summary>
+        {data.recent.length > 0 && (
+          <p>
+            Até 50 itens recentes. Cada linha mostra a última atualização do pedido e da variação.
+          </p>
+        )}
         {!data.recent.length && <p>Nenhum pedido sincronizado.</p>}
         {data.recent.map((r) => (
           <div key={r._id} className="fl-line">
@@ -1250,7 +1333,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
             )}
           </div>
         ))}
-      </Section>
+      </details>
     </>
   )
 }
@@ -1274,13 +1357,24 @@ function WorkspaceSession({
   if (unavailable)
     return (
       <div className="bc-alert error" role="alert">
-        <p>Não foi possível carregar os envios e saldos do Full.</p>
+        <p>
+          {section === "automation"
+            ? "Não foi possível carregar a sincronização de estoque."
+            : "Não foi possível carregar os envios e saldos do Full."}
+        </p>
         <Button variant="outline" onClick={() => window.location.reload()}>
           Tentar novamente
         </Button>
       </div>
     )
-  if (!data) return <p role="status">Carregando envios e saldos…</p>
+  if (!data)
+    return (
+      <p role="status">
+        {section === "automation"
+          ? "Carregando sincronização de estoque…"
+          : "Carregando envios e saldos…"}
+      </p>
+    )
   const run: Props["run"] = async (action, success) => {
     if (busy) return
     setBusy(true)

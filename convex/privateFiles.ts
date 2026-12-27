@@ -108,6 +108,20 @@ export const resolveDownload = internalQuery({
       )
         return null
       const { role, authUserId } = current.membership
+      // Only the active photo of this exact SKU is available to stock operators.
+      // Do not fall through to the wider finance/author rules for evidence.
+      if (f.photoProductId) {
+        if (
+          f.kind !== "evidence" ||
+          f.ref !== f.photoProductId ||
+          !hasOrgPermission(role, "stock:manage")
+        )
+          return null
+        const product = await ctx.db.get(f.photoProductId)
+        return product?.organizationId === f.organizationId && product.photoId === f._id
+          ? { storageId: f.storageId, name: f.name }
+          : null
+      }
       const mayRead =
         role === "admin" ||
         role === "owner" ||

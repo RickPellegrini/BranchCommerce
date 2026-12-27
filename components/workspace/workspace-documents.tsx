@@ -1,6 +1,6 @@
 "use client"
 import { useUser } from "@clerk/nextjs"
-import { useConvex, useMutation, useQuery } from "convex/react"
+import { useConvex, useMutation, useQuery, usePaginatedQuery } from "convex/react"
 import Link from "next/link"
 import {
   FileText,
@@ -25,8 +25,38 @@ import {
   type AdminDocumentCategory,
 } from "@/lib/administrativo/documents"
 import type { AdministrativeDocument as BaseDocument } from "@/components/administrativo/types"
+import { fileKinds, type FileKind } from "@/lib/administrativo/ops-files"
+import { privateFileUrl } from "@/lib/administrativo/private-files"
 import { Button, Input, PageHeader, Section } from "./primitives"
 type AdministrativeDocument = Omit<BaseDocument, "category"> & { category: string }
+const folderTones = ["amber", "green", "purple", "teal", "rose"] as const
+
+function useOpsFolder(organizationId: Id<"organizations">, kind: FileKind, enabled: boolean) {
+  const result = usePaginatedQuery(api.ops.archive, enabled ? { organizationId, kind } : "skip", {
+    initialNumItems: 60,
+  })
+  return { kind, enabled, ...result }
+}
+
+function folderKey(name: string) {
+  return name.trim().normalize("NFKC").toLocaleLowerCase("pt-BR")
+}
+
+const folderSets = [
+  {
+    title: "Empresa",
+    names: ["Sociedade", "CCMEI", "Certificados", "Contratos", "Compliance", "Políticas"],
+  },
+  {
+    title: "Financeiro",
+    names: ["Financeiro", fileKinds.proof, fileKinds.boleto, fileKinds.statement],
+  },
+  {
+    title: "Operação",
+    names: ["Fornecedores", fileKinds.invoice, fileKinds.evidence, fileKinds.label],
+  },
+]
+
 export function WorkspaceDocuments({
   organizationId,
   initialCategory,
@@ -37,21 +67,58 @@ export function WorkspaceDocuments({
   const { user } = useUser(),
     userId = user?.id
   const client = useConvex(),
-    docs = useQuery(
+    registered = useQuery(
       api.administrativeDocuments.listDocuments,
       userId ? { userId, organizationId, status: "active" } : "skip",
     ) as AdministrativeDocument[] | undefined
   const current = useQuery(api.organizations.getCurrent, {})
-  const customFolders =
-    current?.organization._id === organizationId
-      ? (current.organization.customDocumentFolders ?? [])
-      : []
-  const folders = [
+  const organization = current?.organization._id === organizationId ? current.organization : null
+  const manual = [
     ...ADMIN_DOCUMENT_CATEGORIES.filter(
-      (name) => !current?.organization.hiddenDefaultDocumentFolders?.includes(name),
+      (name) => !organization?.hiddenDefaultDocumentFolders?.includes(name),
     ),
-    ...customFolders,
+    ...(organization?.customDocumentFolders ?? []),
   ]
+  const role = organization ? current?.membership?.role : undefined
+  const manager = role === "owner" || role === "admin"
+  const permitted = !!userId && (manager || role === "finance")
+  const archives = [
+    useOpsFolder(organizationId, "invoice", permitted),
+    useOpsFolder(organizationId, "evidence", permitted),
+    useOpsFolder(organizationId, "proof", permitted),
+    useOpsFolder(organizationId, "label", permitted && manager),
+    useOpsFolder(organizationId, "boleto", permitted),
+    useOpsFolder(organizationId, "statement", permitted),
+  ].filter((a) => a.enabled)
+  const names = new Map(manual.map((name) => [folderKey(name), name]))
+  const resolveName = (name: string) => names.get(folderKey(name)) ?? name
+  const automated = archives.map(({ kind }) => resolveName(fileKinds[kind]))
+  const folders = [...new Set([...manual, ...automated])]
+  const tones = new Map(folders.map((name, i) => [name, folderTones[i % folderTones.length]]))
+  const groups = folderSets.map((group) => ({
+    ...group,
+    names: group.names.map(resolveName).filter((name) => folders.includes(name)),
+  }))
+  const grouped = new Set(groups.flatMap((g) => g.names))
+  groups.push({ title: "Outras pastas", names: folders.filter((name) => !grouped.has(name)) })
+  const docs =
+    registered &&
+    [
+      ...registered,
+      ...archives.flatMap(({ kind, results }) =>
+        results.map((f) => ({
+          _id: f.id,
+          source: "operations" as const,
+          category: resolveName(fileKinds[kind]),
+          title: f.name,
+          fileName: f.name,
+          description: "Arquivo da operação",
+          createdAt: f.at ?? 0,
+          fileSize: f.size,
+        })),
+      ),
+    ].sort((a, b) => b.createdAt - a.createdAt)
+  const partial = archives.some((a) => a.status !== "Exhausted")
   const manageFolder = useMutation(api.administrativeDocuments.manageFolder)
   const [rename, setRename] = useState<string | null>(null)
   const createFolder = useMutation(api.administrativeDocuments.createFolder)
@@ -73,10 +140,16 @@ export function WorkspaceDocuments({
     [tags, setTags] = useState(""),
     [busy, setBusy] = useState(false),
     [feedback, setFeedback] = useState("")
+  const inFolder = (kind: FileKind) => filter === "all" || resolveName(fileKinds[kind]) === filter
+  const pending = archives.some(
+    (a) => inFolder(a.kind) && (a.status === "LoadingFirstPage" || a.status === "LoadingMore"),
+  )
+  const more = archives.filter((a) => inFolder(a.kind) && a.status === "CanLoadMore")
+  const operationOnly = filter !== "all" && !manual.includes(filter)
   const filtered = docs?.filter(
     (d) =>
       (filter === "all" || d.category === filter) &&
-      `${d.title} ${d.fileName} ${d.description ?? ""}`
+      `${d.title} ${d.fileName} ${d.category} ${d.description ?? ""}`
         .toLowerCase()
         .includes(search.toLowerCase()),
   )
@@ -93,7 +166,7 @@ export function WorkspaceDocuments({
     setEditing(d ?? null)
     setTitle(d?.title ?? "")
     setDescription(d?.description ?? "")
-    setCategory(d?.category ?? (filter === "all" ? (folders[0] ?? "Outros") : filter))
+    setCategory(d?.category ?? (manual.includes(filter) ? filter : (manual[0] ?? "Outros")))
     setTags(d?.tags?.join(", ") ?? "")
   }
   async function save(e: FormEvent) {
@@ -175,9 +248,11 @@ export function WorkspaceDocuments({
       <PageHeader
         title={filter !== "all" ? filter : "Administrativo"}
         description={
-          initialCategory
-            ? "Documentos desta pasta."
-            : "Organize os documentos privados da empresa por pasta."
+          operationOnly
+            ? "Arquivos vinculados automaticamente aos registros da operação."
+            : filter !== "all"
+              ? "Documentos desta pasta."
+              : "Documentos da empresa, do financeiro e da operação."
         }
         action={
           <div className="bc-row">
@@ -193,9 +268,11 @@ export function WorkspaceDocuments({
                 <FolderPlus size={17} /> Nova pasta
               </Button>
             )}
-            <Button onClick={() => open()}>
-              <Upload size={16} /> Enviar documento
-            </Button>
+            {!operationOnly && (
+              <Button onClick={() => open()}>
+                <Upload size={16} /> Enviar documento
+              </Button>
+            )}
           </div>
         }
       />
@@ -265,89 +342,97 @@ export function WorkspaceDocuments({
         </Button>
       ) : (
         <Section
-          title="Pastas de documentos"
+          title="Pastas"
           icon={<Folder size={17} />}
           description={
             docs
-              ? `${docs.length} arquivos · ${formatDocumentFileSize(docs.reduce((sum, d) => sum + d.fileSize, 0))}`
+              ? `${docs.length} arquivos${partial ? " carregados" : ""} · ${formatDocumentFileSize(docs.reduce((sum, d) => sum + d.fileSize, 0))}`
               : "Consultando arquivos…"
           }
         >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {folders.map((name, index) => {
-              const files = docs?.filter((d) => d.category === name)
-              return (
-                <div key={name} className="bc-folder-tile">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFilter(name)
-                      setSearch("")
-                    }}
-                    className="bc-folder-card"
-                  >
-                    <span
-                      className={`bc-folder-icon tone-${["amber", "green", "purple", "teal", "rose"][index % 5]}`}
-                    >
-                      <Folder size={25} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <strong className="block truncate text-sm">{name}</strong>
-                      <span className="bc-subtle">
-                        {files
-                          ? `${files.length} ${files.length === 1 ? "arquivo" : "arquivos"}`
-                          : "Carregando…"}
-                      </span>
-                    </div>
-                    <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
-                  </button>
-                  {!["Outros", "Comprovantes"].includes(name) && (
-                    <div className="bc-folder-actions">
-                      <button
-                        type="button"
-                        title="Renomear pasta"
-                        aria-label={`Renomear ${name}`}
-                        onClick={() => {
-                          setRename(name)
-                          setNewFolder(false)
-                          setFolderName(name)
-                        }}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        title="Excluir pasta"
-                        aria-label={`Excluir ${name}`}
-                        disabled={folderBusy}
-                        onClick={async () => {
-                          if (
-                            !window.confirm(
-                              `Excluir "${name}"? Os arquivos serão preservados na pasta Outros.`,
-                            )
-                          )
-                            return
-                          setFolderBusy(true)
-                          try {
-                            await manageFolder({ organizationId, name })
-                            setFeedback("Pasta excluída. Arquivos preservados em Outros.")
-                            setFilter("all")
-                          } catch (e) {
-                            setFeedback(
-                              e instanceof Error ? e.message : "Não foi possível excluir.",
-                            )
-                          } finally {
-                            setFolderBusy(false)
-                          }
-                        }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  )}
+          <div className="bc-doc-groups">
+            {groups
+              .filter((g) => g.names.length)
+              .map((group) => (
+                <div key={group.title}>
+                  <h3>{group.title}</h3>
+                  <div className="bc-doc-grid">
+                    {group.names.map((name) => {
+                      const source = archives.find((a) => resolveName(fileKinds[a.kind]) === name)
+                      const files = docs?.filter((d) => d.category === name)
+                      return (
+                        <div key={name} className="bc-folder-tile">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFilter(name)
+                              setSearch("")
+                            }}
+                            className="bc-folder-card"
+                          >
+                            <span className={`bc-folder-icon tone-${tones.get(name)}`}>
+                              <Folder size={25} />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <strong className="block truncate text-sm">{name}</strong>
+                              <span className="bc-subtle">
+                                {files && source?.status !== "LoadingFirstPage"
+                                  ? `${files.length}${source && source.status !== "Exhausted" ? "+" : ""} ${files.length === 1 ? "arquivo" : "arquivos"}`
+                                  : "Carregando…"}
+                              </span>
+                            </div>
+                            <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
+                          </button>
+                          {!["Outros", "Comprovantes", ...automated].includes(name) && (
+                            <div className="bc-folder-actions">
+                              <button
+                                type="button"
+                                title="Renomear pasta"
+                                aria-label={`Renomear ${name}`}
+                                onClick={() => {
+                                  setRename(name)
+                                  setNewFolder(false)
+                                  setFolderName(name)
+                                }}
+                              >
+                                <Pencil size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                title="Excluir pasta"
+                                aria-label={`Excluir ${name}`}
+                                disabled={folderBusy}
+                                onClick={async () => {
+                                  if (
+                                    !window.confirm(
+                                      `Excluir "${name}"? Os arquivos serão preservados na pasta Outros.`,
+                                    )
+                                  )
+                                    return
+                                  setFolderBusy(true)
+                                  try {
+                                    await manageFolder({ organizationId, name })
+                                    setFeedback("Pasta excluída. Arquivos preservados em Outros.")
+                                    setFilter("all")
+                                  } catch (e) {
+                                    setFeedback(
+                                      e instanceof Error ? e.message : "Não foi possível excluir.",
+                                    )
+                                  } finally {
+                                    setFolderBusy(false)
+                                  }
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
-              )
-            })}
+              ))}
           </div>
         </Section>
       )}
@@ -362,7 +447,7 @@ export function WorkspaceDocuments({
               <label className="bc-field">
                 Categoria
                 <select value={category} onChange={(e) => setCategory(e.target.value)}>
-                  {folders.map((c) => (
+                  {manual.map((c) => (
                     <option key={c}>{c}</option>
                   ))}
                 </select>
@@ -424,13 +509,17 @@ export function WorkspaceDocuments({
             </select>
           )}
         </div>
-        {!docs ? (
+        {!docs || (pending && !filtered?.length) ? (
           <p>Carregando documentos…</p>
         ) : !filtered?.length ? (
           <div className="bc-empty">
             <FileText size={32} />
             <strong>Nenhum documento encontrado</strong>
-            <p>Envie um arquivo ou altere os filtros.</p>
+            <p>
+              {operationOnly
+                ? "Os anexos aparecem aqui quando forem registrados na operação."
+                : "Envie um arquivo ou altere os filtros."}
+            </p>
           </div>
         ) : (
           <div className="bc-table-wrap">
@@ -438,6 +527,9 @@ export function WorkspaceDocuments({
               <thead>
                 <tr>
                   <th>Documento</th>
+                  <th scope="col" className="w-16 text-center">
+                    Pasta
+                  </th>
                   <th>Categoria</th>
                   <th>Tamanho</th>
                   <th>Data</th>
@@ -447,19 +539,46 @@ export function WorkspaceDocuments({
               <tbody>
                 {filtered.map((d) => (
                   <tr key={d._id}>
-                    <td>
+                    <td className="min-w-36 [overflow-wrap:anywhere]">
                       <strong>{d.title}</strong>
-                      <div className="bc-subtle">{d.fileName}</div>
+                      <div className="bc-subtle">
+                        {d.source === "operations" ? "Anexo da operação" : d.fileName}
+                      </div>
                     </td>
-                    <td>{d.category}</td>
+                    <td className="text-center">
+                      {tones.has(d.category) ? (
+                        <span
+                          role="img"
+                          title={d.category}
+                          aria-label={`Pasta ${d.category}`}
+                          className={`tone-${tones.get(d.category)} mx-auto grid size-8 place-items-center rounded-lg bg-[var(--tint)] text-[color:var(--tone)]`}
+                        >
+                          <Folder size={18} aria-hidden="true" />
+                        </span>
+                      ) : (
+                        <span className="bc-subtle">{d.category ? "—" : "Sem pasta"}</span>
+                      )}
+                    </td>
+                    <td className="min-w-28 [overflow-wrap:anywhere]">{d.category || "—"}</td>
                     <td>{formatDocumentFileSize(d.fileSize)}</td>
                     <td>{formatDocumentDate(d.createdAt)}</td>
                     <td>
                       <div className="bc-row">
-                        <Button size="sm" variant="outline" onClick={() => void download(d)}>
-                          <FileText size={14} /> Baixar
-                        </Button>
-                        {d.source !== "payment_proof" && (
+                        {d.source === "operations" ? (
+                          <Button size="sm" variant="outline" asChild>
+                            <a
+                              download={d.fileName}
+                              href={privateFileUrl("operations", organizationId, d._id)}
+                            >
+                              <FileText size={14} /> Baixar
+                            </a>
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="outline" onClick={() => void download(d)}>
+                            <FileText size={14} /> Baixar
+                          </Button>
+                        )}
+                        {d.source !== "operations" && d.source !== "payment_proof" && (
                           <>
                             <Button size="sm" variant="outline" onClick={() => open(d)}>
                               <Pencil size={14} /> Editar
@@ -488,6 +607,25 @@ export function WorkspaceDocuments({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {(pending || more.length > 0) && (
+          <div className="bc-row mt-4">
+            <span className="bc-subtle">
+              {pending
+                ? "Buscando anexos…"
+                : "Há mais anexos da operação. A busca considera os arquivos carregados."}
+            </span>
+            {!!more.length && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                onClick={() => more.forEach((a) => a.loadMore(60))}
+              >
+                Carregar mais
+              </Button>
+            )}
           </div>
         )}
       </Section>
