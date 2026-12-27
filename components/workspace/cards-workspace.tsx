@@ -37,6 +37,7 @@ import {
   matchKey,
 } from "@/lib/finance/cards"
 import { brDate } from "@/lib/finance/payment-calendar"
+import { reconciliationSummary } from "@/lib/finance/statement-reconciliation"
 import { formatReais, useBusinessDay } from "./payable-notice"
 import { Button } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
@@ -621,7 +622,15 @@ function Panel({
       )}
 
       {canAdd && csv && (!card.mixed || card.mine) && cycles && (
-        <Statement card={card} from={from} cycles={cycles} show={(m) => setMonth(m)} />
+        <Statement
+          key={card._id}
+          card={card}
+          finance={finance}
+          from={from}
+          initialMonth={cycle?.month ?? from}
+          cycles={cycles}
+          show={(m) => setMonth(m)}
+        />
       )}
       <div className="bc-row bc-between cc-months">
         <h3 className="cc-title">
@@ -1227,6 +1236,7 @@ function Invoice({
     ["draft", "returned", "rejected"].includes(cycle.status)
   const closed = cycleDay(cycle.month, card.closes, card.due <= card.closes ? -1 : 0) < today
   const creditable = info.lines.filter((l) => l.amount > (l.credited ?? 0))
+  const checked = reconciliationSummary(info.lines, info.imports, cycle.total, info.truncated)
   return (
     <article className="cc-panel">
       <div className="cc-print">
@@ -1263,6 +1273,29 @@ function Invoice({
         </div>
         <ForecastRows forecasts={forecasts} />
         {info.truncated && <p role="alert">Detalhamento parcial. Revise antes de confirmar.</p>}
+        {info.imports.length > 0 && !info.truncated && (
+          <div className="cc-reconcile" data-complete={checked.complete}>
+            <div>
+              <strong>
+                {checked.complete
+                  ? "Todos os lançamentos vinculados ao extrato"
+                  : checked.inconsistent
+                    ? "Revise as divergências do extrato"
+                    : "Conferência do extrato"}
+              </strong>
+              <p>
+                {checked.linked.size} de {info.lines.length} lançamentos vinculados ·{" "}
+                {checked.pending} a conferir
+              </p>
+            </div>
+            <div>
+              Conciliado<strong>{money(checked.matched)}</strong>
+            </div>
+            <div>
+              Sem vínculo, líquido<strong>{money(checked.difference)}</strong>
+            </div>
+          </div>
+        )}
         <div className="cc-scroll">
           <table className="cc-lines" aria-label="Lançamentos da fatura">
             <thead>
@@ -1318,6 +1351,11 @@ function Invoice({
                       </Button>
                     )}
                     {!!l.credited && <small> · Estorno de {money(l.credited)}</small>}
+                    {info.imports.length > 0 && !info.truncated && (
+                      <small className="cc-match" data-linked={checked.linked.has(l._id)}>
+                        {checked.linked.has(l._id) ? "Conciliado" : "A conferir"}
+                      </small>
+                    )}
                   </td>
                   <td>
                     {l.installment}/{l.count}
@@ -1598,30 +1636,37 @@ function Invoice({
 
 function Statement({
   card,
+  finance,
   cycles,
   from,
+  initialMonth,
   show,
 }: {
   card: Card
+  finance: boolean
   cycles: Cycle[]
   from: string
+  initialMonth: string
   show: (month: string) => void
 }) {
   const [success, setSuccess] = useState("")
   const [csv, setCsv] = useState<ReturnType<typeof readStatement>>(),
     [cols, setCols] = useState([0, 1, 2, -1]),
-    [month, setMonth] = useState(from),
+    [month, setMonth] = useState(initialMonth),
     [error, setError] = useState("")
   const [invert, setInvert] = useState(false)
   const organizationId = card.organizationId
   const cycle = cycles.find((c) => c.month === month)
   const detail = useQuery(api.cards.detail, cycle ? { organizationId, cycleId: cycle._id } : "skip")
   const reconcile = useMutation(api.cards.reconcile)
+  const activeImports = detail?.imports.filter((x) => !x.undone) ?? []
+  const linked = new Set(activeImports.map((x) => x.lineId))
+  const known = new Set(activeImports.map((x) => x.key))
   const rows = (csv?.rows ?? []).map((r) => {
     try {
       const amount = parseCents(r[cols[2]]) * (invert ? -1 : 1),
         description = r[cols[1]]
-      if (amount <= 0 || !description) return null
+      if (amount === 0 || !description) return null
       return {
         date: statementDate(r[cols[0]]),
         description,
@@ -1636,8 +1681,10 @@ function Statement({
     <div className="cc-panel">
       <h3>Conferir extrato CSV</h3>
       <p>
-        O CSV fica neste navegador. Selecione apenas os débitos da empresa. Para um crédito, use
-        Registrar estorno na fatura.
+        O CSV fica neste navegador. Selecione apenas os lançamentos da empresa. Vincule cada crédito
+        a um estorno existente ou, no Financeiro, à compra desta fatura. Para compras de outra
+        fatura, registre primeiro o estorno na compra de origem. Deixe pagamentos da fatura fora da
+        seleção.
       </p>
       <label>
         Arquivo com cabeçalho
@@ -1704,7 +1751,9 @@ function Statement({
               Débitos negativos
             </label>
           </div>
-          {cycle && !detail ? (
+          {detail?.truncated ? (
+            <p role="alert">Fatura incompleta. Confira o detalhamento antes de importar.</p>
+          ) : cycle && !detail ? (
             <p>Comparando a fatura…</p>
           ) : (
             <Entry
@@ -1714,13 +1763,19 @@ function Statement({
                 const selected = rows.flatMap((r, i) => {
                   if (!r || !d.has("pick" + i)) return []
                   const choice = str(d, "choice" + i)
+                  const refund = choice.startsWith("credit:")
+                  if (r.amount < 0 && !choice)
+                    throw Error("Vincule o crédito na linha " + (i + 2) + ".")
                   return [
                     {
                       ...r,
                       lineId:
-                        choice && choice !== "separate" ? (choice as Id<"cardLines">) : undefined,
-                      separate: choice === "separate",
-                      stock: d.has("stock" + i),
+                        !refund && choice && choice !== "separate"
+                          ? (choice as Id<"cardLines">)
+                          : undefined,
+                      creditFor: refund ? (choice.slice(7) as Id<"cardLines">) : undefined,
+                      separate: choice === "separate" || (refund && d.has("distinct" + i)),
+                      stock: r.amount > 0 && d.has("stock" + i),
                     },
                   ]
                 })
@@ -1758,24 +1813,30 @@ function Statement({
                       if (!r)
                         return (
                           <tr key={i}>
-                            <td colSpan={6}>Linha {i + 2} · crédito ou dados inválidos</td>
+                            <td colSpan={6}>Linha {i + 2} · valor zero ou dados inválidos</td>
                           </tr>
                         )
-                      const duplicate = detail?.imports.some(
-                        (x) => x.key === matchKey(r) && !x.undone,
-                      )
+                      const duplicate = known.has(matchKey(r))
+                      const refund = r.amount < 0
                       const candidates =
-                        detail?.lines.filter(
-                          (l) =>
-                            l.amount === r.amount &&
-                            !detail.imports.some((x) => !x.undone && x.lineId === l._id),
-                        ) ?? []
+                        detail?.lines.filter((l) => l.amount === r.amount && !linked.has(l._id)) ??
+                        []
+                      const purchases =
+                        refund && finance && !cycle?.paidCents && !duplicate
+                          ? (detail?.lines.filter(
+                              (l) => l.date <= r.date && l.amount - (l.credited ?? 0) >= -r.amount,
+                            ) ?? [])
+                          : []
+                      const disabled =
+                        !!(duplicate && r.source) ||
+                        (refund && !candidates.length && !purchases.length)
                       return (
                         <tr key={i}>
                           <td>
                             <input
                               aria-label={"Incluir linha " + (i + 2)}
                               type="checkbox"
+                              disabled={disabled}
                               name={"pick" + i}
                             />
                           </td>
@@ -1783,30 +1844,54 @@ function Statement({
                           <td>{r.description}</td>
                           <td>{money(r.amount)}</td>
                           <td>
-                            <select aria-label={"Decisão na linha " + (i + 2)} name={"choice" + i}>
+                            <select
+                              disabled={disabled}
+                              aria-label={"Decisão na linha " + (i + 2)}
+                              name={"choice" + i}
+                            >
                               <option value="">
                                 {duplicate
                                   ? "Já importado"
-                                  : candidates.length
-                                    ? "Escolha o vínculo"
-                                    : "Nova cobrança"}
+                                  : disabled
+                                    ? "Sem estorno elegível"
+                                    : refund || candidates.length
+                                      ? "Escolha o vínculo"
+                                      : "Nova cobrança"}
                               </option>
                               {candidates.map((c) => (
                                 <option key={c._id} value={c._id}>
                                   Vincular · {c.title} {c.installment}/{c.count}
                                 </option>
                               ))}
-                              {(!duplicate || !r.source) && (
+                              {purchases.map((c) => (
+                                <option key={c._id} value={"credit:" + c._id}>
+                                  Novo estorno · {c.title} {c.installment}/{c.count} ·{" "}
+                                  {brDate(c.date)} · {money(c.amount - (c.credited ?? 0))}
+                                </option>
+                              ))}
+                              {!refund && (!duplicate || !r.source) && (
                                 <option value="separate">Confirmo outra cobrança</option>
                               )}
                             </select>
+                            {purchases.length > 0 &&
+                              detail?.lines.some((l) => l.amount === r.amount) && (
+                                <label>
+                                  <input type="checkbox" name={"distinct" + i} />
+                                  Confirmo outro crédito de mesmo valor
+                                </label>
+                              )}
                           </td>
                           <td>
-                            <input
-                              type="checkbox"
-                              name={"stock" + i}
-                              aria-label={"Mercadoria na linha " + (i + 2)}
-                            />
+                            {refund ? (
+                              "—"
+                            ) : (
+                              <input
+                                type="checkbox"
+                                disabled={disabled}
+                                name={"stock" + i}
+                                aria-label={"Mercadoria na linha " + (i + 2)}
+                              />
+                            )}
                           </td>
                         </tr>
                       )
@@ -1815,7 +1900,8 @@ function Statement({
                 </table>
               </div>
               <p className="cc-wide">
-                Até 100 débitos por vez. O vínculo preserva a classificação anterior de mercadoria.
+                Até 100 lançamentos por vez. Vincular mantém o valor da fatura. Um novo estorno
+                reduz o total e usa a classificação da compra original.
               </p>
             </Entry>
           )}

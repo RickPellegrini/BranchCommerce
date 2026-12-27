@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ChevronRight,
   PackageCheck,
+  TriangleAlert,
   Truck,
   Wallet,
   type LucideIcon,
@@ -133,6 +134,22 @@ function Operations({ organizationId, today }: { organizationId: Org; today: str
   const { full, receipts } = data
   return (
     <>
+      {data.stockSyncIssue && (
+        <Link className="ha-sync-warning" href={routes.automation}>
+          <TriangleAlert size={19} aria-hidden />
+          <div>
+            <strong>Falha na sincronização de estoque</strong>
+            <p>
+              {data.stockSyncIssue.simulation
+                ? "A simulação não foi concluída. A baixa automática continua desligada."
+                : "Confira os pedidos e o saldo do depósito antes de ajustar o estoque."}
+            </p>
+          </div>
+          <span>
+            Ver sincronização <ChevronRight size={16} aria-hidden />
+          </span>
+        </Link>
+      )}
       {full && (
         <Group
           icon={Truck}

@@ -125,6 +125,22 @@ export const list = query({
       stock ? fullAgenda(ctx, org, today) : null,
       stock || purchasing ? receiptsToday(ctx, org, today) : null,
     ])
+    // The queue counts human approvals only. Surface sync failures independently,
+    // without exposing seller IDs, provider responses or credentials to the home page.
+    if (org.role === "owner" || org.role === "admin") {
+      const settings = await ctx.db
+        .query("fullConfig")
+        .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+        .take(2)
+      const current = settings[0]
+      if (settings.length > 1 || (current?.enabled && current.lastError)) {
+        return {
+          full,
+          receipts,
+          stockSyncIssue: { simulation: settings.length === 1 && !current.liveAt },
+        }
+      }
+    }
     return { full, receipts }
   },
 })

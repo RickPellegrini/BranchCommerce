@@ -4,6 +4,7 @@ import { paginationOptsValidator } from "convex/server"
 import { mutation, query } from "./_generated/server"
 import { validatePayable } from "./payables"
 import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
+import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
@@ -1043,9 +1044,153 @@ export const startReturnForTransaction = mutation({
   },
 })
 
+async function readCash(
+  ctx: FinanceCtx,
+  organizationId: Id<"organizations">,
+  startDate: string,
+  endDate: string,
+) {
+  const [categories, records] = await Promise.all([
+    ctx.db
+      .query("categories")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .take(201),
+    ctx.db
+      .query("transactions")
+      .withIndex("by_organization_date", (q) =>
+        q.eq("organizationId", organizationId).gte("date", startDate).lte("date", endDate),
+      )
+      .order("desc")
+      .take(2001),
+  ])
+
+  return { categories, records }
+}
+
+function dreRange(month: string) {
+  if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) throw new ConvexError("Mês inválido.")
+  const [y, m] = month.split("-").map(Number)
+  return { start: month + "-01", end: month + "-" + new Date(Date.UTC(y, m, 0)).getUTCDate() }
+}
+
+function savedDre(ctx: FinanceCtx, organizationId: Id<"organizations">, month: string) {
+  return ctx.db
+    .query("financeDreSelections")
+    .withIndex("by_organizationId_and_month", (q) =>
+      q.eq("organizationId", organizationId).eq("month", month),
+    )
+    .unique()
+}
+
+async function readDre(
+  ctx: FinanceCtx,
+  organizationId: Id<"organizations">,
+  start: string,
+  end: string,
+  { categories, records }: Awaited<ReturnType<typeof readCash>>,
+) {
+  const month = start.slice(0, 7)
+  const range = dreRange(month)
+  if (start !== range.start || end !== range.end)
+    throw new ConvexError("Use um mês completo na DRE.")
+  if (records.length > 2000 || categories.length > 200) return null
+  // Resolve only payments behind cash entries. Never infer a tax or an
+  // invoice by matching category names, even for manually linked debits.
+  const ids = [
+    ...new Set(records.flatMap((t) => (countsInCash(t) && t.payableId ? [t.payableId] : []))),
+  ]
+  if (ids.length > 500) return null
+  const refs = await Promise.all(ids.map((id) => ctx.db.get(id)))
+  const bills = refs.flatMap((b) =>
+    b && b.organizationId === organizationId && b.kind === "payable" ? [b] : [],
+  )
+  const report = reconcileDreCash(records, categories, bills)
+  // Bind the selection to its source movements, including replacements for
+  // the same value. Save only a digest, never an amount or a calculated DRE.
+  const input = JSON.stringify([
+    month,
+    report,
+    records.map((t) => [
+      t._id,
+      t.categoryId,
+      t.amount,
+      t.payableId,
+      t.stockCents,
+      t.feeCents,
+      t.payStatus,
+      t.externalSource,
+      t.date,
+    ]),
+  ])
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))
+  const basis = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("")
+  const saved = await savedDre(ctx, organizationId, month)
+  const active = new Set(report.groups.map((c) => c.id))
+  return {
+    ...report,
+    basis,
+    stale: !!saved && saved.basis !== basis,
+    revision: saved?.revision ?? 0,
+    selected: saved?.groups.filter((id) => active.has(id)) ?? [],
+    updatedAt: saved?.updatedAt ?? null,
+  }
+}
+
+export const saveDreSelection = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    month: v.string(),
+    groups: v.array(v.string()),
+    revision: v.number(),
+    basis: v.string(),
+  },
+  handler: async (ctx, a) => {
+    const { organizationId, authUserId } = await requireOrgPermission(
+      ctx,
+      "finance:manage",
+      a.organizationId,
+    )
+    const { start, end } = dreRange(a.month)
+    const data = await readDre(
+      ctx,
+      organizationId,
+      start,
+      end,
+      await readCash(ctx, organizationId, start, end),
+    )
+    if (!data || data.needsReview)
+      throw new ConvexError("Confira as pendências do caixa antes de salvar.")
+    if (data.basis !== a.basis || data.revision !== a.revision)
+      throw new ConvexError("A conciliação mudou. Recarregue e revise os lançamentos.")
+    const valid = new Set(data.groups.map((c) => c.id))
+    if (
+      a.groups.length > valid.size ||
+      new Set(a.groups).size !== a.groups.length ||
+      a.groups.some((id) => !valid.has(id))
+    )
+      throw new ConvexError("Seleção inválida para esta empresa e mês.")
+    const current = await savedDre(ctx, organizationId, a.month)
+    const fields = {
+      groups: a.groups,
+      basis: data.basis,
+      revision: data.revision + 1,
+      updatedAt: Date.now(),
+      updatedBy: authUserId,
+    }
+    if (current) await ctx.db.patch(current._id, fields)
+    else await ctx.db.insert("financeDreSelections", { ...fields, organizationId, month: a.month })
+    return fields.revision
+  },
+})
+
 /** Bounded, date-indexed dashboard summary: no approximated totals on truncated data. */
 export const getWorkspaceSummary = query({
-  args: { organizationId: v.id("organizations"), startDate: v.string(), endDate: v.string() },
+  args: {
+    organizationId: v.id("organizations"),
+    startDate: v.string(),
+    endDate: v.string(),
+    includeDre: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const scope = await requireOrgPermission(ctx, "reports:view", args.organizationId)
     if (
@@ -1055,22 +1200,12 @@ export const getWorkspaceSummary = query({
     ) {
       throw new Error("Periodo invalido.")
     }
-    const [categories, records] = await Promise.all([
-      ctx.db
-        .query("categories")
-        .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
-        .take(201),
-      ctx.db
-        .query("transactions")
-        .withIndex("by_organization_date", (q) =>
-          q
-            .eq("organizationId", scope.organizationId)
-            .gte("date", args.startDate)
-            .lte("date", args.endDate),
-        )
-        .order("desc")
-        .take(2001),
-    ])
+    const { categories, records } = await readCash(
+      ctx,
+      scope.organizationId,
+      args.startDate,
+      args.endDate,
+    )
     // The read limit applies before separating commitments. A hidden installment
     // must never make a truncated period appear complete.
     const complete = records.length <= 2000
@@ -1100,7 +1235,14 @@ export const getWorkspaceSummary = query({
             ]
           })
         : []
+    const reconciliation = args.includeDre
+      ? await readDre(ctx, scope.organizationId, args.startDate, args.endDate, {
+          categories,
+          records,
+        })
+      : null
     return {
+      reconciliation,
       pendingCredit: complete
         ? {
             count: pending.length,
@@ -1109,25 +1251,27 @@ export const getWorkspaceSummary = query({
         : null,
       hasPaidCredit: transactions.some(isPaidCredit),
       categoryTotals,
-      dreTotals: categoryTotals.flatMap((c) => {
-        const matching = transactions.filter((t) => t.categoryId === c.id && t.kind === c.kind)
-        const stock = matching.reduce((n, t) => n + (t.stockCents ?? 0), 0)
-        const fees = matching.reduce((n, t) => n + (t.feeCents ?? 0), 0)
-        const other = Math.round(c.amount * 100) - stock - fees
-        return [
-          ...(other ? [{ ...c, amount: other / 100 }] : []),
-          ...(fees
-            ? [
-                {
-                  ...c,
-                  id: c.id + "-fees",
-                  name: "Encargos de cartão · " + c.name,
-                  amount: fees / 100,
-                },
-              ]
-            : []),
-        ]
-      }),
+      dreTotals: args.includeDre
+        ? (reconciliation?.groups ?? [])
+        : categoryTotals.flatMap((c) => {
+            const matching = transactions.filter((t) => t.categoryId === c.id && t.kind === c.kind)
+            const stock = matching.reduce((n, t) => n + (t.stockCents ?? 0), 0)
+            const fees = matching.reduce((n, t) => n + (t.feeCents ?? 0), 0)
+            const other = Math.round(c.amount * 100) - stock - fees
+            return [
+              ...(other ? [{ ...c, amount: other / 100 }] : []),
+              ...(fees
+                ? [
+                    {
+                      ...c,
+                      id: c.id + "-fees",
+                      name: "Encargos de cartão · " + c.name,
+                      amount: fees / 100,
+                    },
+                  ]
+                : []),
+            ]
+          }),
       income,
       expense,
       result:

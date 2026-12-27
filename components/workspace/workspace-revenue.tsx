@@ -1,4 +1,6 @@
 "use client"
+import { DrePanel } from "./dre-panel"
+import { salesStatement } from "@/lib/finance/dre-statement"
 import { HelpHint } from "./help-hint"
 import { Fragment, useEffect, useState } from "react"
 import Link from "next/link"
@@ -14,7 +16,6 @@ import {
   Trophy,
   CircleCheck,
   Wallet,
-  Download,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
@@ -56,7 +57,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
   useEffect(() => {
     const controller = new AbortController()
     fetch(
-      `/api/ml/workspace-sales-summary?organizationId=${encodeURIComponent(organizationId)}&month=${encodeURIComponent(month)}&detail=${!home}`,
+      `/api/ml/workspace-sales-summary?organizationId=${encodeURIComponent(organizationId)}&month=${encodeURIComponent(month)}&detail=${!home && !dre}`,
       { cache: "no-store", signal: controller.signal },
     )
       .then(async (response) => {
@@ -78,7 +79,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
           setError(err instanceof Error ? err.message : "Não foi possível consultar as vendas.")
       })
     return () => controller.abort()
-  }, [organizationId, month, attempt, home])
+  }, [organizationId, month, attempt, home, dre])
   const summary =
     data?.month === month && data.organizationId === organizationId && !error ? data : null
   const sales =
@@ -91,98 +92,8 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
   const [statusFilter, setStatusFilter] = useState("all")
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const financial = summary?.financial
-  const validDays =
-    financial?.days.filter(
-      (d) =>
-        d.date <=
-        new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date()),
-    ) ?? []
-  const recordedDays = validDays.filter(
-    (d) => d.completed !== 0 || costs?.some((c) => c.period === d.date),
-  )
-  const monthly = costs?.find((c) => c.period === month)
-  const manual =
-    monthly ??
-    (costs &&
-    financial?.complete &&
-    recordedDays.every((d) => costs.some((c) => c.period === d.date))
-      ? {
-          merchandise: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.merchandise ?? 0),
-            0,
-          ),
-          taxes: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.taxes ?? 0),
-            0,
-          ),
-          other: recordedDays.reduce(
-            (n, d) => n + (costs.find((c) => c.period === d.date)?.other ?? 0),
-            0,
-          ),
-        }
-      : null)
-  const [dreCategories, setDreCategories] = useState<string[]>([])
-  const cash = useQuery(
-    api.finance.getWorkspaceSummary,
-    dre
-      ? {
-          organizationId,
-          startDate: month + "-01",
-          endDate:
-            month + "-" + new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0).getDate(),
-        }
-      : "skip",
-  )
-  const autoMerchandise = summary?.productCosts?.total
-  const breakdown = [
-    {
-      label: "Mercadorias",
-      value: autoMerchandise ?? manual?.merchandise,
-      source: autoMerchandise != null ? "Custos dos produtos" : "Registro manual",
-      color: "#b38b47",
-    },
-    {
-      label: "Tarifas Mercado Livre",
-      value: financial?.fees,
-      source: "Mercado Livre",
-      color: "#b76c54",
-    },
-    {
-      label: "Frete do vendedor",
-      value: financial?.freight,
-      source: "Mercado Livre",
-      color: "#668bb1",
-    },
-    {
-      label: "Embalagens",
-      value: summary?.productCosts?.packaging,
-      source: "Custos cadastrados",
-      color: "#b98b70",
-    },
-    {
-      label: "Logística própria Flex / Turbo",
-      value: summary?.productCosts?.flex,
-      source: "Custos cadastrados",
-      color: "#668bb1",
-    },
-    {
-      label: "Impostos",
-      value: summary?.productCosts?.taxes ?? manual?.taxes,
-      source: summary?.productCosts?.taxes != null ? "Alíquota configurada" : "Registrado",
-      color: "#8673a9",
-    },
-    {
-      label: "Outras despesas / Ads",
-      value: manual?.other,
-      source: "Registrado",
-      color: "#7b9290",
-    },
-  ]
-  const known = breakdown.reduce((n, d) => n + (d.value ?? 0), 0)
-  const missingCosts = breakdown.filter((d) => d.value == null)
-  const total = breakdown.every((d) => d.value != null) ? known : null
-  const profit = total != null && financial?.gross != null ? financial.gross - total : null
-  const margin = profit != null && financial?.gross ? (profit / financial.gross) * 100 : null
+  const statement = salesStatement(summary, month, costs)
+  const { validDays, breakdown, known, missingCosts, total, profit, margin } = statement
   const chartDays = validDays.map((d) => {
     const input = costs?.find((c) => c.period === d.date)
     const charges = d.fees != null && d.freight != null ? d.fees + d.freight : null
@@ -214,14 +125,19 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
         ? financial?.orders[r.id]?.status === "delivered"
         : financial?.orders[r.id]?.status !== "delivered"),
   )
-  const images = useProductImages(organizationId, [
-    ...filteredSales
-      .slice(page * 20, page * 20 + 20)
-      .flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
-    ...((rankingMode === "abc" ? summary?.abc : summary?.ranking)
-      ?.slice(0, home ? 1 : 10)
-      .map((r) => r.id) ?? []),
-  ])
+  const images = useProductImages(
+    organizationId,
+    dre
+      ? []
+      : [
+          ...filteredSales
+            .slice(page * 20, page * 20 + 20)
+            .flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
+          ...((rankingMode === "abc" ? summary?.abc : summary?.ranking)
+            ?.slice(0, home ? 1 : 10)
+            .map((r) => r.id) ?? []),
+        ],
+  )
   const stats = [
     { title: "Resultado das vendas", value: money(profit), icon: TrendingUp },
     {
@@ -244,172 +160,20 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
       : []),
   ]
   if (dre) {
-    const lines = [
-      { label: "Receita de pedidos entregues", value: financial?.gross, source: "Mercado Livre" },
-      ...breakdown.map((x) => ({
-        label: x.label,
-        value: x.value == null ? null : -x.value,
-        source: x.source,
-      })),
-      {
-        label: "Resultado das vendas",
-        value: profit,
-        source: "Receita menos custos conhecidos, somente quando completos",
-      },
-      { label: "Margem das vendas (%)", value: margin, source: "Resultado / receita" },
-    ]
-    const selected = cash?.dreTotals?.filter((c) => dreCategories.includes(c.id)) ?? []
-    const operating =
-      profit != null && cash?.complete && !cash.categoriesTruncated
-        ? profit + selected.reduce((n, c) => n + (c.kind === "income" ? c.amount : -c.amount), 0)
-        : null
-    const exportLines = [
-      ...lines,
-      ...selected.map((c) => ({
-        label: c.name,
-        value: c.kind === "income" ? c.amount : -c.amount,
-        source: "Movimentação selecionada",
-      })),
-      {
-        label: "Resultado gerencial com movimentações selecionadas",
-        value: operating,
-        source: "Exclui transações não selecionadas",
-      },
-    ]
-    const exportCsv = () => {
-      const csv = [
-        "Período;Descrição;Valor;Origem",
-        ...exportLines.map((x) =>
-          [
-            month,
-            '"' +
-              (/^[=+@\-]/.test(x.label.trim()) ? "'" : "") +
-              x.label.replaceAll('"', '""') +
-              '"',
-            x.value == null ? "Pendente" : x.value.toFixed(2).replace(".", ","),
-            x.source,
-          ].join(";"),
-        ),
-        "Observação;DRE gerencial parcial - não conciliada fiscalmente nem com o repasse do marketplace;;",
-      ].join("\r\n")
-      const url = URL.createObjectURL(
-        new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }),
-      )
-      const a = document.createElement("a")
-      a.href = url
-      a.download = "DRE-gerencial-" + month + ".csv"
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
-    return (
-      <section className="bc-panel bc-stack">
-        <div className="bc-row bc-between">
-          <div>
-            <div className="bc-help-title">
-              <h2 className="text-xl font-semibold">DRE gerencial</h2>
-              <HelpHint label="DRE gerencial">
-                Organiza receitas e despesas do período para acompanhar o resultado gerencial.
-                Revise os dados com seu contador.
-              </HelpHint>
-            </div>
-            <p className="bc-subtle">Demonstrativo mensal do resultado das vendas</p>
-          </div>
-          <Button disabled={!summary} onClick={exportCsv}>
-            <Download size={16} /> Exportar CSV
-          </Button>
-        </div>
-        {error ? (
-          <p className="bc-alert error">{error}</p>
-        ) : !summary ? (
-          <p>Carregando demonstrativo…</p>
-        ) : (
-          <>
-            <div className="bc-table-wrap">
-              <table className="bc-table">
-                <thead>
-                  <tr>
-                    <th>Conta</th>
-                    <th>Origem</th>
-                    <th>Valor</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lines.map((x, i) => (
-                    <tr key={x.label}>
-                      <td>
-                        <strong>{x.label}</strong>
-                      </td>
-                      <td className="bc-subtle">{x.source}</td>
-                      <td
-                        className={
-                          i === lines.length - 2
-                            ? profit != null && profit < 0
-                              ? "bc-value-negative"
-                              : "bc-value-positive"
-                            : ""
-                        }
-                      >
-                        {x.value == null
-                          ? "Pendente"
-                          : i === lines.length - 1
-                            ? x.value.toFixed(2).replace(".", ",") + "%"
-                            : money(x.value)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="bc-alert">
-              {profit == null
-                ? "Apuração pendente. Existem informações de custo ou vendas não confirmadas. "
-                : ""}
-              Relatório gerencial para revisão do contador, sem conciliação dos repasses,
-              devoluções, despesas gerais e tributos que não foram registrados. As movimentações de
-              caixa não são somadas para evitar duplicidade.
-            </p>
-            <div className="bc-panel bc-stack">
-              <h3 className="font-semibold">Movimentações complementares</h3>
-              <p className="bc-subtle">
-                Selecione apenas categorias de receitas e despesas que não foram contabilizadas
-                acima. Não inclua aportes, retiradas, repasses ou mercadorias já registradas.
-              </p>
-              {cash?.hasPaidCredit && (
-                <p role="status" className="bc-alert">
-                  Há parcelas de cartão pagas no caixa. Para evitar duplicidade, escolha apenas uma
-                  das categorias se a fatura incluir as mesmas compras.
-                </p>
-              )}
-              {cash?.complete ? (
-                cash.dreTotals.map((c) => (
-                  <label className="bc-row bc-between" key={c.id}>
-                    <span>
-                      <input
-                        type="checkbox"
-                        checked={dreCategories.includes(c.id)}
-                        onChange={(e) =>
-                          setDreCategories((prev) =>
-                            e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id),
-                          )
-                        }
-                      />{" "}
-                      {c.name}
-                    </span>
-                    <strong>{money(c.kind === "expense" ? -c.amount : c.amount)}</strong>
-                  </label>
-                ))
-              ) : (
-                <p className="bc-subtle">Movimentações ainda não disponíveis ou incompletas.</p>
-              )}
-              <div className="bc-row bc-between">
-                <strong>Resultado gerencial com movimentações selecionadas</strong>
-                <strong>{money(operating)}</strong>
-              </div>
-            </div>
-            <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
-          </>
-        )}
-      </section>
+    return error ? (
+      <p className="bc-alert error">{error}</p>
+    ) : summary && costs ? (
+      <div className="bc-stack">
+        <DrePanel
+          organizationId={organizationId}
+          month={month}
+          statement={statement}
+          summary={summary}
+        />
+        <SaleCostPanel organizationId={organizationId} month={month} costs={costs} />
+      </div>
+    ) : (
+      <p>Carregando demonstrativo…</p>
     )
   }
   return (

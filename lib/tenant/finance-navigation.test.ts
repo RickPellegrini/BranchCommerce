@@ -199,6 +199,7 @@ it("mostra a fatura só uma vez, atravessa a virada do ano e avisa no dia config
     if (name === "ops:preferences") return { alertDays: [7, 3, 1] }
     if (name === "homeAgenda:list")
       return {
+        stockSyncIssue: { simulation: true },
         full: {
           items: [
             {
@@ -214,6 +215,10 @@ it("mostra a fatura só uma vez, atravessa a virada do ano e avisa no dia config
       }
   })
   const view = render(page("/dashboard", "home"))
+  expect(
+    screen.getByRole("link", { name: /Falha na sincronização de estoque/ }).getAttribute("href"),
+  ).toBe("/reposicao")
+  expect(screen.getByText(/baixa automática continua desligada/)).toBeTruthy()
   const item = screen.getByRole("link", { name: /Fatura teste/ })
   expect(item.textContent).toContain("434,67")
   expect(item.getAttribute("href")).toBe("/financeiro?tab=payables&month=2027-01")

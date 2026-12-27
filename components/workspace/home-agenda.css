@@ -37,6 +37,39 @@
 .ha .bc-due-banner {
   margin: 0;
 }
+.ha .ha-sync-warning {
+  order: -1;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #f59e0b 10%, var(--bc-panel));
+  border: 1px solid color-mix(in srgb, #f59e0b 42%, var(--bc-line));
+  color: var(--bc-text);
+}
+.ha .ha-sync-warning > svg {
+  color: #ba6805;
+}
+.ha .ha-sync-warning div {
+  flex: 1 1 235px;
+}
+.ha .ha-sync-warning p {
+  font-size: 13px;
+  margin-top: 2px;
+}
+.ha .ha-sync-warning span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  font-size: 13px;
+}
+.ha .ha-sync-warning:hover span {
+  text-decoration: underline;
+}
 .ha-grid {
   display: grid;
   gap: 14px;

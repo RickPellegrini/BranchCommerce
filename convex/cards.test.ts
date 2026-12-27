@@ -262,6 +262,117 @@ describe("Cartões e reembolsos", () => {
       owner.mutation(api.cards.credit, { ...credit, requestId: "b", amount: 40001 }),
     ).rejects.toThrow()
   })
+  it("concilia crédito do CSV uma vez, recompõe o limite e os juros ao desfazer", async () => {
+    const { owner, stock, foreign, add, card, org, list, bills, cash } = await setup()
+    await owner.mutation(api.cards.add, { ...add, interest: 1000 })
+    const [cycle] = await list()
+    const detail = () => owner.query(api.cards.detail, { ...org, cycleId: cycle._id })
+    const creditFor = (await detail()).lines[0]._id
+    const row = {
+      date: "2024-01-08",
+      description: "Estorno da compra",
+      amount: -60500,
+      source: "estorno-001",
+      creditFor,
+      stock: false,
+      separate: false,
+    }
+    const target = { ...card, month: cycle.month, batch: "abc", rows: [row] }
+    for (const other of [foreign, stock])
+      await expect(other.mutation(api.cards.reconcile, target)).rejects.toThrow()
+    await expect(
+      owner.mutation(api.cards.reconcile, { ...target, rows: [{ ...row, creditFor: undefined }] }),
+    ).rejects.toThrow(/Vincule o crédito/)
+    await expect(
+      owner.mutation(api.cards.reconcile, { ...target, month: "2024-03" }),
+    ).rejects.toThrow(/Compra original/)
+    await expect(
+      owner.mutation(api.cards.reconcile, { ...target, rows: [{ ...row, amount: -61001 }] }),
+    ).rejects.toThrow(/acima/)
+    expect(await owner.mutation(api.cards.reconcile, target)).toEqual({ inserted: 1, skipped: 0 })
+    expect(await owner.mutation(api.cards.reconcile, { ...target, batch: "second" })).toEqual({
+      inserted: 0,
+      skipped: 1,
+    })
+    await expect(
+      owner.mutation(api.cards.reconcile, { ...target, month: "2024-03" }),
+    ).rejects.toThrow(/outra fatura/)
+    const info = await detail()
+    expect(info.lines.find((l) => l.creditFor === creditFor)).toMatchObject({
+      amount: -60500,
+      stock: true,
+      interest: -500,
+    })
+    expect((await list())[0].total).toBe(500)
+    expect((await bills())[0].amount).toBe(5)
+    await owner.mutation(api.cards.undoImport, { ...org, id: info.imports[0]._id })
+    expect((await list())[0].total).toBe(61000)
+    expect((await detail()).lines[0].credited).toBeUndefined()
+    expect((await bills())[0].amount).toBe(610)
+    expect((await cash()).expense).toBe(0)
+  })
+  it("não duplica crédito sem ID ao reimportar e reverte o lote se faltar uma confirmação", async () => {
+    const { owner, add, card, org, list } = await setup()
+    await owner.mutation(api.cards.add, add)
+    const [cycle] = await list()
+    const info = () => owner.query(api.cards.detail, { ...org, cycleId: cycle._id })
+    const row = {
+      date: "2024-01-08",
+      description: "Troca",
+      amount: -2000,
+      creditFor: (await info()).lines[0]._id,
+      stock: false,
+      separate: true,
+    }
+    const target = { ...card, month: cycle.month, batch: "refund", rows: [row] }
+    expect(await owner.mutation(api.cards.reconcile, target)).toMatchObject({ inserted: 1 })
+    expect(await owner.mutation(api.cards.reconcile, { ...target, batch: "repeat" })).toMatchObject(
+      { skipped: 1 },
+    )
+    await expect(
+      owner.mutation(api.cards.reconcile, {
+        ...target,
+        batch: "invalid",
+        rows: [
+          { ...row, description: "Outra troca", amount: -3500 },
+          { ...row, description: "Outra compra", separate: false },
+        ],
+      }),
+    ).rejects.toThrow(/mesmo valor/)
+    expect((await info()).imports).toHaveLength(1)
+    expect((await list())[0].total).toBe(58000)
+  })
+  it("vincula crédito já registrado sem repetir estorno nem criar saída", async () => {
+    const { owner, add, card, org, list } = await setup()
+    await owner.mutation(api.cards.add, add)
+    const [cycle] = await list()
+    const detail = () => owner.query(api.cards.detail, { ...org, cycleId: cycle._id })
+    const id = (await detail()).lines[0]._id
+    await owner.mutation(api.cards.credit, {
+      ...org,
+      id,
+      amount: 1300,
+      month: cycle.month,
+      requestId: "c1",
+      reason: "Devolução parcial",
+    })
+    const credit = (await detail()).lines.find((l) => l.creditFor === id)!
+    const row = {
+      date: "2024-01-08",
+      description: "Já estornado",
+      amount: -1300,
+      lineId: credit._id,
+      stock: false,
+      separate: false,
+    }
+    const target = { ...card, month: cycle.month, batch: "estorno", rows: [row] }
+    expect(await owner.mutation(api.cards.reconcile, target)).toMatchObject({ inserted: 1 })
+    expect((await list())[0].total).toBe(58700)
+    const info = await detail()
+    expect(info.lines).toHaveLength(2)
+    await owner.mutation(api.cards.undoImport, { ...org, id: info.imports[0]._id })
+    expect((await list())[0].total).toBe(58700)
+  })
   it("compra já paga não é exibida como cobrança a vencer e não gera caixa antes da conciliação", async () => {
     const { owner, org, cash, bills } = await setup()
     const ids = await owner.run(async (ctx) =>

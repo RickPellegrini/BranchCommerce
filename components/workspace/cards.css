@@ -689,3 +689,38 @@
     }
   }
 }
+
+.bc-cards .cc-reconcile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  font-size: 13px;
+  padding: 12px 16px;
+  border: 1px solid var(--bc-line);
+  border-inline-start: 3px solid var(--cc-amber);
+  border-radius: 10px;
+  color: var(--bc-muted);
+}
+.bc-cards .cc-reconcile > :first-child {
+  flex: 1 1 220px;
+}
+.bc-cards .cc-reconcile strong {
+  display: block;
+  color: var(--bc-text);
+  font-size: 14px;
+}
+.bc-cards .cc-reconcile[data-complete="true"] {
+  border-inline-start-color: var(--bc-accent);
+}
+.bc-cards .cc-match {
+  white-space: nowrap;
+  color: var(--cc-amber);
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-size: 12px;
+}
+.bc-cards .cc-match[data-linked="true"],
+.bc-cards .cc-reconcile[data-complete="true"] > :first-child strong {
+  color: var(--bc-accent);
+}

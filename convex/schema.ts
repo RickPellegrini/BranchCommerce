@@ -209,6 +209,15 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_catalog", ["catalogId"]),
 
+  financeDreSelections: defineTable({
+    organizationId: v.id("organizations"),
+    month: v.string(),
+    groups: v.array(v.string()),
+    basis: v.string(),
+    revision: v.number(),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }).index("by_organizationId_and_month", ["organizationId", "month"]),
   financeSaleCosts: defineTable({
     organizationId: v.id("organizations"),
     period: v.string(),

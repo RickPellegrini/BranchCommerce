@@ -444,6 +444,17 @@ export const statement = mutation({
     })
   },
 })
+// Allocate principal before interest, identically for manual and imported credits.
+function creditAllocation(line: Doc<"cardLines">, amount: number) {
+  const credited = (line.credited ?? 0) + money(amount)
+  guard(credited <= line.amount, "Crédito acima do saldo da compra.")
+  const interest = -Math.max(
+    0,
+    credited - Math.max(line.amount - line.interest, line.credited ?? 0),
+  )
+  return { credited, interest }
+}
+
 export const credit = mutation({
   args: {
     ...orgArg,
@@ -474,15 +485,15 @@ export const credit = mutation({
       return
     }
     const { cycle: prior, card } = await getCycle(ctx, org, line.cycleId)
-    const amount = money(args.amount),
-      credited = (line.credited ?? 0) + amount
-    guard(credited <= line.amount && args.month >= prior.month, "Crédito ou competência inválida.")
+    const amount = money(args.amount)
+    const { credited, interest } = creditAllocation(line, amount)
+    guard(args.month >= prior.month, "Crédito ou competência inválida.")
     const original = await cycleBill(ctx, prior)
     const cycle = await ensureCycle(ctx, card, cycleDay(args.month, card.due))
     const reason = clean(args.reason, 88)
     await addLine(ctx, org, card, cycle, {
       amount: -amount,
-      interest: -Math.max(0, credited - Math.max(line.amount - line.interest, line.credited ?? 0)),
+      interest,
       creditFor: line._id,
       requestId,
       stock: line.stock,
@@ -510,6 +521,7 @@ const importRow = v.object({
   source: v.optional(v.string()),
   amount: v.number(),
   lineId: v.optional(v.id("cardLines")),
+  creditFor: v.optional(v.id("cardLines")),
   separate: v.boolean(),
   stock: v.boolean(),
 })
@@ -538,7 +550,16 @@ export const reconcile = mutation({
         !source || (/^[0-9a-zA-Z_.:-]{1,96}$/.test(source) && !/^\d{13,19}$/.test(source)),
         "Identificador inválido. Remova o número de cartão ou use outro identificador.",
       )
-      const amount = money(row.amount)
+      const amount = row.amount
+      money(Math.abs(amount))
+      guard(
+        !row.creditFor || (amount < 0 && !row.lineId && !row.stock && canFinance(org)),
+        "Confirme o vínculo do estorno e a permissão financeira.",
+      )
+      guard(
+        amount > 0 || row.lineId || row.creditFor,
+        "Vincule o crédito a um estorno ou à compra original.",
+      )
       const key = matchKey({ ...row, description, source })
       const duplicates = await ctx.db
         .query("cardImports")
@@ -555,7 +576,17 @@ export const reconcile = mutation({
             previous.description === description,
           "O identificador do emissor tem dados divergentes.",
         )
+        if (source) {
+          const prior = await ctx.db.get(previous.cycleId)
+          guard(
+            prior?.organizationId === args.organizationId &&
+              prior.cardId === card._id &&
+              prior.month === args.month,
+            "Este lançamento já foi conciliado em outra fatura.",
+          )
+        }
         if (
+          (amount < 0 && !!row.creditFor) ||
           !row.separate ||
           source ||
           (!addedKeys.has(key) && duplicates.some((d) => d.batch === batch))
@@ -583,6 +614,7 @@ export const reconcile = mutation({
         const line = await ctx.db.get(lineId)
         guard(
           line?.organizationId === args.organizationId &&
+            line.cardId === card._id &&
             line.cycleId === cycle._id &&
             !line.voided &&
             line.amount === amount,
@@ -599,16 +631,37 @@ export const reconcile = mutation({
         guard(count < 500, "Revise a fatura manualmente.")
         guard(
           row.separate || !existingAmounts.has(amount),
-          "Há uma cobrança de mesmo valor. Vincule-a ou confirme que é outra.",
+          amount < 0
+            ? "Já existe um crédito de mesmo valor. Confira o estorno antes de incluir outro."
+            : "Há uma cobrança de mesmo valor. Vincule-a ou confirme que é outra.",
         )
         existingAmounts.add(amount)
         count++
+        let interest = 0,
+          stock = row.stock
+        if (row.creditFor) {
+          const purchase = await ctx.db.get(row.creditFor)
+          guard(
+            purchase?.organizationId === org.organizationId &&
+              purchase.cardId === card._id &&
+              purchase.cycleId === cycle._id &&
+              !purchase.voided &&
+              purchase.amount > 0 &&
+              purchase.date <= row.date,
+            "Compra original inválida para esta fatura ou data.",
+          )
+          const allocation = creditAllocation(purchase, -amount)
+          interest = allocation.interest
+          stock = purchase.stock
+          await ctx.db.patch(purchase._id, { credited: allocation.credited })
+        }
         lineId = (
           await addLine(ctx, org, card, cycle, {
             amount,
-            interest: 0,
+            interest,
+            creditFor: row.creditFor,
             title: description,
-            stock: row.stock,
+            stock,
             date: row.date,
             requestId: "csv:" + batch + ":" + inserted,
             count: 1,
@@ -650,7 +703,34 @@ export const undoImport = mutation({
         line?.cycleId === cycle._id && !line.voided && !line.credited,
         "Verifique a linha original e os créditos.",
       )
-      await balance(ctx, org, card, cycle, -line.amount, line.stock ? -line.amount : 0, 0)
+      if (line.creditFor) {
+        const original = await ctx.db.get(line.creditFor)
+        guard(
+          original?.organizationId === org.organizationId &&
+            original.cardId === card._id &&
+            original.cycleId === cycle._id &&
+            !original.voided &&
+            line.amount < 0 &&
+            (original.credited ?? 0) >= -line.amount,
+          "Confira a compra original do estorno.",
+        )
+        const remaining = (original.credited ?? 0) + line.amount
+        const last = creditAllocation({ ...original, credited: remaining }, -line.amount)
+        guard(
+          last.interest === line.interest,
+          "Desfaça os créditos mais recentes antes deste estorno.",
+        )
+        await ctx.db.patch(original._id, { credited: remaining || undefined })
+      }
+      await balance(
+        ctx,
+        org,
+        card,
+        cycle,
+        -line.amount,
+        line.stock ? line.interest - line.amount : 0,
+        -line.interest,
+      )
       await ctx.db.patch(line._id, { voided: true })
     }
     await ctx.db.patch(record._id, { undone: Date.now(), undoneBy: org.authUserId })

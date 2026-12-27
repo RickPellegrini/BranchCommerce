@@ -366,6 +366,17 @@ describe("finance", () => {
         categoryTotals: [{ name: "Faturas de cartão", amount: 600 }],
         transactions: [{ payableId: invoice.billId, date: invoice.paidOn }],
       })
+      const dre = await user1.query(api.finance.getWorkspaceSummary, {
+        organizationId,
+        startDate: "2024-01-01",
+        endDate: "2024-01-31",
+        includeDre: true,
+      })
+      expect(dre.reconciliation).toMatchObject({
+        groups: [{ source: "Fatura ou reembolso", amount: 600 }],
+        excluded: [{ reason: "linked", amount: 600, count: 1 }],
+        needsReview: false,
+      })
       expect((await list()).page).toHaveLength(1)
       expect((await list(true)).page).toHaveLength(9)
       const { rows } = await user1.query(api.payables.list, { organizationId, month: "2024-01" })
@@ -1267,5 +1278,99 @@ describe("Embalagem por empresa e SKU", () => {
         [defaults],
       )
     }
+  })
+})
+
+describe("Conciliação da DRE", () => {
+  const month = "2024-02"
+  async function sample() {
+    const { user1, user2, db } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const categoryId = await user1.mutation(api.finance.addCategory, {
+      organizationId,
+      name: "Aluguel",
+      kind: "expense",
+    })
+    const entry = {
+      organizationId,
+      categoryId,
+      kind: "expense" as const,
+      description: "Loja",
+      date: "2024-02-29",
+      amount: 540.09,
+    }
+    await user1.mutation(api.finance.addTransaction, entry)
+    const period = {
+      organizationId,
+      startDate: month + "-01",
+      endDate: month + "-29",
+      includeDre: true,
+    }
+    const summary = () => user1.query(api.finance.getWorkspaceSummary, period)
+    const { reconciliation } = await summary()
+    const save = {
+      organizationId,
+      month,
+      groups: [reconciliation!.groups[0].id],
+      revision: 0,
+      basis: reconciliation!.basis,
+    }
+    return { db, user1, user2, organizationId, period, entry, save, summary }
+  }
+  it("salva a seleção por mês e organização e rejeita acessos e grupos alheios", async () => {
+    const { user1, user2, period, save, summary } = await sample()
+    await expect(user2.mutation(api.finance.saveDreSelection, save)).rejects.toThrow()
+    await expect(user2.query(api.finance.getWorkspaceSummary, period)).rejects.toThrow()
+    await expect(
+      user1.mutation(api.finance.saveDreSelection, { ...save, groups: ["outro"] }),
+    ).rejects.toThrow(/inválida/)
+    await expect(
+      user1.mutation(api.finance.saveDreSelection, {
+        ...save,
+        groups: [...save.groups, ...save.groups],
+      }),
+    ).rejects.toThrow()
+    await expect(
+      user1.query(api.finance.getWorkspaceSummary, { ...period, endDate: "2024-02-28" }),
+    ).rejects.toThrow(/completo/)
+    expect(await user1.mutation(api.finance.saveDreSelection, save)).toBe(1)
+    expect((await summary()).reconciliation).toMatchObject({
+      revision: 1,
+      stale: false,
+      selected: save.groups,
+    })
+    expect(
+      (
+        await user1.query(api.finance.getWorkspaceSummary, {
+          ...period,
+          startDate: "2024-03-01",
+          endDate: "2024-03-31",
+        })
+      ).reconciliation,
+    ).toMatchObject({ revision: 0, selected: [] })
+  })
+  it("bloqueia gravações concorrentes e exige revisão quando o caixa muda", async () => {
+    const { user1, save, summary, entry } = await sample()
+    const results = await Promise.allSettled([
+      user1.mutation(api.finance.saveDreSelection, save),
+      user1.mutation(api.finance.saveDreSelection, { ...save, groups: [] }),
+    ])
+    expect(results.filter((x) => x.status === "fulfilled")).toHaveLength(1)
+    await user1.mutation(api.finance.addTransaction, { ...entry, amount: 1.01 })
+    const report = (await summary()).reconciliation!
+    expect(report).toMatchObject({ revision: 1, stale: true, groups: [{ amount: 541.1 }] })
+    await expect(
+      user1.mutation(api.finance.saveDreSelection, { ...save, revision: 1 }),
+    ).rejects.toThrow(/mudou/)
+    await user1.mutation(api.finance.saveDreSelection, {
+      ...save,
+      revision: 1,
+      basis: report.basis,
+    })
+    expect((await summary()).reconciliation).toMatchObject({
+      revision: 2,
+      stale: false,
+      selected: save.groups,
+    })
   })
 })

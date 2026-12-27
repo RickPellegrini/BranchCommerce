@@ -181,3 +181,34 @@ describe("Agenda operacional do início", () => {
     ).rejects.toThrow()
   })
 })
+
+it("avisa os administradores de falhas de estoque sem divulgar dados do vendedor e limpa o aviso após sucesso", async () => {
+  const { db, owner, args, member } = await fixture()
+  const config = await db.run((ctx) =>
+    ctx.db.insert("fullConfig", {
+      organizationId: args.organizationId,
+      enabled: true,
+      sellerId: "999",
+      actor: "internal",
+      lastSync: 1,
+      updatedAt: 1,
+      lastError: "erro interno de teste",
+    }),
+  )
+  const admin = await member("admin")
+  for (const user of [owner, admin]) {
+    const data = await user.query(api.homeAgenda.list, args)
+    expect(data.stockSyncIssue).toEqual({ simulation: true })
+    expect(JSON.stringify(data)).not.toContain("erro interno de teste")
+  }
+  for (const role of ["finance", "stock", "purchasing", "operator", "viewer"] as const) {
+    const user = await member(role)
+    expect((await user.query(api.homeAgenda.list, args)).stockSyncIssue).toBeUndefined()
+  }
+  await db.run((ctx) => ctx.db.patch(config, { liveAt: 1 }))
+  expect((await owner.query(api.homeAgenda.list, args)).stockSyncIssue).toEqual({
+    simulation: false,
+  })
+  await db.run((ctx) => ctx.db.patch(config, { lastError: undefined }))
+  expect((await owner.query(api.homeAgenda.list, args)).stockSyncIssue).toBeUndefined()
+})
