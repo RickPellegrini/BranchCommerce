@@ -1,5 +1,5 @@
 "use client"
-import { useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import { ConvexError } from "convex/values"
@@ -46,6 +46,26 @@ const errorText = (e: unknown) =>
       ? e.message
       : "Confira os campos e tente novamente."
 
+// Only remember navigation in this tab. Finance data always comes from Convex.
+function useTabSelection(key: string, fallback = "", month = false) {
+  const [value, setValue] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(key)
+      if (saved && (!month || /^20\d{2}-(0[1-9]|1[0-2])$/.test(saved))) return saved
+    } catch {}
+    return fallback
+  })
+  return [
+    value,
+    (next: string) => {
+      setValue(next)
+      try {
+        sessionStorage.setItem(key, next)
+      } catch {}
+    },
+  ] as const
+}
+
 function Entry({
   action,
   run,
@@ -58,11 +78,22 @@ function Entry({
   const [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("")
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => {
+    if (!dirty && !busy) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty, busy])
   const token = useRef(""),
     lock = useRef(false)
   return (
     <form
       onChange={() => {
+        setDirty(true)
         token.current = ""
         setMessage("")
         setError("")
@@ -78,6 +109,7 @@ function Entry({
         try {
           token.current ||= crypto.randomUUID()
           const result = await run(data, token.current)
+          setDirty(false)
           setMessage(result || "Salvo.")
           token.current = ""
         } catch (ex) {
@@ -112,7 +144,8 @@ export function CardsWorkspace({
   section: "cards" | "reimbursements"
 }) {
   const data = useQuery(api.cards.overview, { organizationId })
-  const [selected, select] = useState(""),
+  const viewKey = "bc:cards:" + organizationId + ":" + section
+  const [selected, select] = useTabSelection(viewKey),
     [adding, setAdding] = useState(false)
   if (!data) return <p role="status">Consultando cartões…</p>
   const mine = section === "reimbursements"
@@ -177,7 +210,13 @@ export function CardsWorkspace({
               </button>
             ))}
           </nav>
-          <Panel key={card._id} card={card} finance={finance} members={data.members} />
+          <Panel
+            viewKey={viewKey + ":" + card._id}
+            key={card._id}
+            card={card}
+            finance={finance}
+            members={data.members}
+          />
         </>
       )}
     </section>
@@ -311,17 +350,20 @@ function CardForm({
 }
 
 function Panel({
+  viewKey,
   card,
   finance,
   members,
 }: {
   card: Card
   finance: boolean
+  viewKey: string
   members: Overview["members"]
 }) {
   const today = useBusinessDay()
-  const [from, setFrom] = useState(today.slice(0, 7)),
-    [month, setMonth] = useState(""),
+  const [from, setFrom] = useTabSelection(viewKey + ":from", today.slice(0, 7), true),
+    [month, setMonth] = useTabSelection(viewKey + ":month", "", true),
+    [receipt, setReceipt] = useState(""),
     [entry, setEntry] = useState<"purchase" | "subscription" | null>(null),
     [initial, setInitial] = useState<CardEntryProps["initial"]>({}),
     [csv, setCsv] = useState(false)
@@ -329,9 +371,18 @@ function Panel({
   const archive = useMutation(api.cards.archive)
   const cycles = useQuery(api.cards.cycles, { organizationId, cardId: card._id, from })
   const cycle = cycles?.find((c) => c.month === month) ?? cycles?.[0]
+  const strip = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const nav = strip.current
+    const button = nav?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+    if (nav && button && nav.scrollWidth > nav.clientWidth)
+      nav.scrollLeft =
+        button.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft
+  }, [cycle?._id])
   const canAdd = !card.archived && (finance || card.mine)
   function changeEntry(next: typeof entry, form?: HTMLFormElement | null) {
     if (next === entry) return
+    if (next) setReceipt("")
     const input = form && new FormData(form)
     const single = input && Number(input.get("installments") ?? 1) === 1
     // Share the basic fields only. Installments, receipts and stock flags belong to purchases.
@@ -353,7 +404,17 @@ function Panel({
     initial,
     show(m: string) {
       setMonth(m)
-      setFrom(m)
+      if (m < from || (cycles && cycles.length >= 72 && m > cycles[70].month)) setFrom(m)
+      setReceipt(
+        (entry === "purchase" ? "Compra salva" : "Assinatura registrada") +
+          " em " +
+          card.alias +
+          " · Fatura de " +
+          m.slice(5) +
+          "/" +
+          m.slice(0, 4) +
+          ".",
+      )
       changeEntry(null)
     },
     controls: (
@@ -406,10 +467,10 @@ function Panel({
             <div className="bc-row">
               {!entry && (
                 <>
-                  <Button size="sm" onClick={() => setEntry("purchase")}>
+                  <Button size="sm" onClick={() => changeEntry("purchase")}>
                     <FilePlus2 size={15} /> Registrar compra
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setEntry("subscription")}>
+                  <Button size="sm" variant="outline" onClick={() => changeEntry("subscription")}>
                     <Repeat2 size={15} /> Assinatura
                   </Button>
                 </>
@@ -444,6 +505,11 @@ function Panel({
       </div>
       {canAdd && entry === "purchase" && <Purchase {...editor} finance={finance} />}
       {canAdd && entry === "subscription" && <SubscriptionForm {...editor} />}
+      {receipt && (
+        <p role="status" className="cc-preview">
+          {receipt}
+        </p>
+      )}
       {canAdd && <Subscriptions card={card} />}
       {canAdd && csv && (!card.mixed || card.mine) && cycles && (
         <Statement card={card} from={from} cycles={cycles} show={(m) => setMonth(m)} />
@@ -474,7 +540,7 @@ function Panel({
         </p>
       ) : (
         <>
-          <nav className="cc-strip" aria-label="Escolher fatura">
+          <nav ref={strip} className="cc-strip" aria-label="Escolher fatura">
             {cycles.map((c) => (
               <button
                 type="button"
@@ -705,26 +771,16 @@ function nextCharge(date: string) {
 function SubscriptionForm({ card, today, initial, show, controls }: CardEntryProps) {
   const subscribe = useMutation(api.cards.subscribe)
   const [date, setDate] = useState(initial.date || today)
-  const [override, setOverride] = useState<string | null>(initial.firstDate || null)
+
   const [amount, setAmount] = useState(initial.amount ?? "")
   // Em meses curtos, até uma assinatura do dia 31 pode já ter renovado hoje.
   const month = today.slice(0, 7)
   const previous = cycleDay(month, Math.min(31, Number(today.slice(8)) + 1), -1)
   const earliest = nextCharge(previous) > today ? previous : month + "-01"
   const validDate = date >= earliest && date <= today
-  const calculated = validDate ? firstDue(date, card.closes, card.due) : ""
-  const firstDate = override ?? calculated
+  const firstDate = validDate ? firstDue(date, card.closes, card.due) : ""
   const nextDate = validDate ? nextCharge(date) : ""
   const validDue = validDate && firstDate >= date && firstDate < "2099-12-01"
-  const nextDue = validDue
-    ? cycleDay(
-        firstDate.slice(0, 7),
-        firstDate === cycleDay(firstDate.slice(0, 7), card.due)
-          ? card.due
-          : Number(firstDate.slice(8)),
-        1,
-      )
-    : ""
   let amountCents = 0
   try {
     amountCents = parseCents(amount)
@@ -739,7 +795,7 @@ function SubscriptionForm({ card, today, initial, show, controls }: CardEntryPro
           const title = str(d, "title")
           if (!title) throw Error("Informe o nome da assinatura.")
           if (amountCents <= 0) throw Error("Informe um valor mensal maior que zero.")
-          if (!validDue) throw Error("Confira a primeira cobrança e o vencimento.")
+          if (!validDue) throw Error("Confira a data da cobrança.")
           await subscribe({
             organizationId: card.organizationId,
             cardId: card._id,
@@ -756,8 +812,8 @@ function SubscriptionForm({ card, today, initial, show, controls }: CardEntryPro
         <div className="cc-wide">
           <h3>Assinatura mensal</h3>
           <p>
-            O primeiro lançamento entra agora na fatura de {card.alias}. A Branch registra os
-            próximos a cada mês, sem contratar serviços ou fazer pagamentos.
+            A Branch registra esta cobrança agora e repete o lançamento todo mês até você desativar
+            a cobrança contínua. O pagamento é feito fora da Branch.
           </p>
         </div>
         <label>
@@ -784,22 +840,7 @@ function SubscriptionForm({ card, today, initial, show, controls }: CardEntryPro
             max={today}
             required
             value={date}
-            onChange={(e) => {
-              setDate(e.target.value)
-              setOverride(null)
-            }}
-          />
-        </label>
-        <label>
-          1º vencimento
-          <input
-            type="date"
-            name="firstDate"
-            min={date || earliest}
-            max="2099-11-30"
-            required
-            value={firstDate}
-            onChange={(e) => setOverride(e.target.value)}
+            onChange={(e) => setDate(e.target.value)}
           />
         </label>
         <div className="cc-wide cc-preview" aria-live="polite">
@@ -810,23 +851,16 @@ function SubscriptionForm({ card, today, initial, show, controls }: CardEntryPro
                 <strong>
                   {amountCents > 0 ? money(amountCents) + " por mês" : "Cobrança mensal"}
                 </strong>
-                <span>
-                  Próxima cobrança em {brDate(nextDate)} · Vencimento em {brDate(nextDue)}
-                </span>
+                <span>Próxima cobrança em {brDate(nextDate)}</span>
               </>
             ) : (
               <span>
                 {validDate
-                  ? "Confira o primeiro vencimento."
+                  ? "Confira a data da cobrança."
                   : `Informe uma cobrança entre ${brDate(earliest)} e ${brDate(today)}.`}
               </span>
             )}
           </div>
-          {calculated && firstDate !== calculated && (
-            <Button variant="outline" size="sm" type="button" onClick={() => setOverride(null)}>
-              Usar vencimento do cartão
-            </Button>
-          )}
         </div>
       </Entry>
     </div>
@@ -850,31 +884,30 @@ function Subscriptions({ card }: { card: Card }) {
           <div className="bc-row bc-between">
             <div>
               <strong>{item.title}</strong>
-              <p>
-                Próxima cobrança em {brDate(item.nextDate)} · Vencimento em {brDate(item.nextDue)}
-              </p>
+              <p>Próxima cobrança em {brDate(item.nextDate)}</p>
               {item.issue && <p role="alert">Lançamento bloqueado. {item.issue}</p>}
             </div>
             <div className="bc-row">
               <strong>{money(item.amountCents)} / mês</strong>
-              {!confirming && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
+              <label className="cc-continuous">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={"Cobrança contínua de " + item.title}
+                  checked={ending !== item._id}
+                  disabled={confirming}
+                  onChange={() => {
                     setNotice("")
                     setEnding(item._id)
                   }}
-                >
-                  Encerrar
-                </Button>
-              )}
+                />
+                Cobrança contínua
+              </label>
             </div>
           </div>
           {ending === item._id && (
             <Entry
-              action="Confirmar encerramento"
+              action="Desativar cobrança contínua"
               run={async () => {
                 await cancel({ ...scope, id: item._id })
                 setEnding(null)
@@ -890,7 +923,7 @@ function Subscriptions({ card }: { card: Card }) {
                 permanecem na fatura. Para cancelar o serviço, fale com o fornecedor.
               </p>
               <Button type="button" variant="outline" size="sm" onClick={() => setEnding(null)}>
-                Manter assinatura
+                Manter cobrança contínua
               </Button>
             </Entry>
           )}

@@ -212,3 +212,30 @@
     break-inside: avoid;
   }
 }
+.bc-cards .cc-continuous {
+  cursor: pointer;
+}
+.bc-cards .cc-continuous input[role="switch"] {
+  appearance: none;
+  width: 36px;
+  height: 20px;
+  border: 1px solid currentColor;
+  border-radius: 20px;
+  background: #737b76;
+  cursor: pointer;
+}
+.bc-cards .cc-continuous input[role="switch"]::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 2px;
+  background: white;
+  border-radius: 50%;
+}
+.bc-cards .cc-continuous input[role="switch"]:checked {
+  background: #296044;
+}
+.bc-cards .cc-continuous input[role="switch"]:checked::before {
+  transform: translateX(16px);
+}
