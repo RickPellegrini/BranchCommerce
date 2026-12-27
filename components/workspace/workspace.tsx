@@ -48,6 +48,7 @@ import { FullWorkspace } from "./full-workspace"
 import { CardsWorkspace } from "./cards-workspace"
 import { TaskQueue, OpsBell, OpsOverview } from "./ops-workspace"
 import "./ops.css"
+import { HomeAgenda } from "./home-agenda"
 import { PayableNotice } from "./payable-notice"
 import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
@@ -189,23 +190,13 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   else if (activePage === "home")
     content = (
       <div className="bc-stack">
-        <div className="bc-welcome">
-          <div>
-            <span className="bc-welcome-date">
-              {new Intl.DateTimeFormat("pt-BR", {
-                dateStyle: "full",
-                timeZone: "America/Sao_Paulo",
-              }).format(new Date())}
-            </span>
-            <h1>Olá, {current.organization.name}</h1>
-            <p>Veja como sua operação está se saindo.</p>
-          </div>
-          <CompanyAvatar
-            name={current.organization.name}
-            logo={current.organization.logoDataUrl}
-            large
-          />
-        </div>
+        <HomeAgenda
+          name={current.organization.name}
+          logo={current.organization.logoDataUrl}
+          organizationId={organizationId}
+          finance={canFinance}
+          operations={managers}
+        />
         {managers && <OpsOverview organizationId={organizationId} />}
         {canFinance && (
           <WorkspaceFinance key={organizationId} organizationId={organizationId} home />
@@ -344,12 +335,23 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
           </div>
         </header>
         <main className="bc-content">
-          {canFinance && !switching && (
+          {canFinance && activePage !== "home" && !switching && (
             <PayableNotice
               key={`due:${organizationId}`}
               organizationId={organizationId}
               finance={activePage === "finance"}
             />
+          )}
+          {!switching && requested === "home" && (role === "stock" || role === "purchasing") && (
+            <div className="mb-6" key={scope + "agenda"}>
+              <HomeAgenda
+                name={current.organization.name}
+                logo={current.organization.logoDataUrl}
+                organizationId={organizationId}
+                finance={false}
+                operations
+              />
+            </div>
           )}
           {switching ? "Trocando empresa…" : <div key={scope}>{content}</div>}
         </main>

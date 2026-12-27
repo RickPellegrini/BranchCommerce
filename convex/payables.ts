@@ -1,3 +1,4 @@
+import { activeSubscriptions, forecastLines, projectedBills } from "./cardForecast"
 import { ConvexError, type Infer, v } from "convex/values"
 import type { Doc, Id } from "./_generated/dataModel"
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
@@ -30,6 +31,7 @@ const target = {
 const row = v.object({
   ...fields,
   _id: target.billId,
+  cardId: v.optional(v.id("paymentCards")),
   status: v.union(v.literal("pending"), v.literal("overdue"), v.literal("paid")),
   paidOn: v.union(v.string(), v.null()),
   recordedCash: v.boolean(),
@@ -49,7 +51,22 @@ const row = v.object({
   sourceFile: v.optional(v.id("opsFiles")),
   beneficiary: v.boolean(),
 })
-const response = v.object({ rows: v.array(row), truncated: v.boolean() })
+const response = v.object({
+  forecasts: v.optional(
+    v.array(
+      v.object({
+        cardId: v.id("paymentCards"),
+        billId: v.optional(v.id("bills")),
+        title: v.string(),
+        dueDate: v.string(),
+        amount: v.number(),
+        description: v.string(),
+      }),
+    ),
+  ),
+  rows: v.array(row),
+  truncated: v.boolean(),
+})
 const pageLimit = 1000
 const categoryNames = {
   tax: "Impostos",
@@ -113,10 +130,13 @@ export function validatePayable(input: Pick<Infer<typeof row>, keyof typeof fiel
 async function display(ctx: QueryCtx, bills: Bill[], today: string, org: ActiveOrg) {
   const rows = await Promise.all(
     bills.slice(0, pageLimit).map(async (b) => {
+      const cycle = b.cardCycleId && !b.beneficiary ? await ctx.db.get(b.cardCycleId) : null
+      guard(!cycle || cycle.organizationId === org.organizationId, "Vínculo de fatura inválido.")
       const task = b.approvalId ? await ctx.db.get(b.approvalId) : null
       guard(!task || task.organizationId === org.organizationId, "Vínculo de aprovação inválido.")
       return {
         _id: b._id,
+        cardId: cycle?.cardId,
         title: b.title,
         amount:
           b.status === "paid" ? b.amount : (Math.round(b.amount * 100) - (b.paidCents ?? 0)) / 100,
@@ -169,17 +189,27 @@ export const list = query({
           .lt("dueDate", end),
       )
       .take(pageLimit + 1)
-    return display(ctx, bills, today, org)
+    const result = await display(ctx, bills, today, org)
+    const estimates = await projectedBills(ctx, organizationId, [month])
+    return {
+      ...result,
+      forecasts: estimates.forecasts,
+      truncated: result.truncated || estimates.truncated,
+    }
   },
 })
 
 export const upcoming = query({
-  args: { organizationId: target.organizationId, today: v.string() },
+  args: {
+    organizationId: target.organizationId,
+    today: v.string(),
+    days: v.optional(v.literal(30)),
+  },
   returns: response,
-  handler: async (ctx, { organizationId, today }) => {
+  handler: async (ctx, { organizationId, today, days }) => {
     const org = await selectedOrg(ctx, organizationId, true)
     const last = date(today)
-    last.setUTCDate(last.getUTCDate() + 7)
+    last.setUTCDate(last.getUTCDate() + (days ?? 7))
     const until = last.toISOString().slice(0, 10)
     const fetchOpen = (status: "pending" | "overdue") =>
       ctx.db
@@ -197,12 +227,25 @@ export const upcoming = query({
     const bills = pending
       .concat(overdue)
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a._creationTime - b._creationTime)
-    return display(
+    const result = await display(
       ctx,
       bills.filter((b) => !b.recognitionOnly),
       today,
       org,
     )
+    const months = []
+    const cursor = date(today)
+    cursor.setUTCDate(1)
+    while (cursor <= last && cursor.getUTCFullYear() <= 2099) {
+      months.push(cursor.toISOString().slice(0, 7))
+      cursor.setUTCMonth(cursor.getUTCMonth() + 1)
+    }
+    const estimates = await projectedBills(ctx, organizationId, months)
+    return {
+      ...result,
+      forecasts: estimates.forecasts.filter((f) => f.dueDate >= today && f.dueDate <= until),
+      truncated: result.truncated || estimates.truncated,
+    }
   },
 })
 
@@ -429,6 +472,20 @@ export const submit = mutation({
       payee = clean(args.payee)
     if (bill.cardCycleId) {
       guard(!ids.length, "A fatura já contém as parcelas selecionadas.")
+      const cycle = await ctx.db.get(bill.cardCycleId)
+      guard(
+        cycle?.organizationId === org.organizationId && cycle.billId === bill._id,
+        "Confira a fatura do cartão.",
+      )
+      const card = await ctx.db.get(cycle.cardId)
+      guard(card?.organizationId === org.organizationId, "Cartão inválido.")
+      const active = (await activeSubscriptions(ctx, card).take(100)).filter(
+        (s) => !s.issue && s.runOn,
+      )
+      guard(
+        !(await forecastLines(ctx, card, cycle.month, cycle, active)).length,
+        "Há assinaturas previstas. Aguarde os lançamentos antes de enviar a fatura para aprovação.",
+      )
       const lines = await ctx.db
         .query("cardLines")
         .withIndex("by_organization_and_cycle", (q) =>

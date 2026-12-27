@@ -133,7 +133,8 @@ export const supplyTables = {
     discrepancy: v.boolean(),
   })
     .index("by_purchaseId", ["purchaseId"])
-    .index("by_organizationId", ["organizationId"]),
+    .index("by_organizationId", ["organizationId"])
+    .index("by_organizationId_and_date", ["organizationId", "date"]),
   supplyMovements: defineTable({
     ...actor,
     ...product,

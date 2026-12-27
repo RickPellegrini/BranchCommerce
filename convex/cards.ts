@@ -1,3 +1,12 @@
+import {
+  activeSubscriptions,
+  forecastLines,
+  forecastBudget,
+  forecastDue,
+  subscriptionName,
+  matchesCharge,
+  monthNumber,
+} from "./cardForecast"
 import { v } from "convex/values"
 import { internalMutation, mutation, query, type QueryCtx } from "./_generated/server"
 import { internal } from "./_generated/api"
@@ -177,39 +186,85 @@ export const archive = mutation({
     })
   },
 })
-export const cycles = query({
-  args: { ...cardArg, from: v.string() },
-  handler: async (ctx, args) => {
-    const org = await selectedOrg(ctx, args.organizationId)
-    const card = await loadCard(ctx, org, args.cardId)
-    cardDate(args.from + "-01")
-    const result = await ctx.db
-      .query("cardCycles")
-      .withIndex("by_organization_and_card_and_month", (q) =>
-        q.eq("organizationId", args.organizationId).eq("cardId", card._id).gte("month", args.from),
-      )
-      .take(72)
-    return Promise.all(
-      result.map(async (cycle) => {
-        const b = await cycleBill(ctx, cycle)
-        const task = b?.approvalId ? await ctx.db.get(b.approvalId) : null
-        guard(!task || task.organizationId === org.organizationId, "Autorização inválida.")
-        return {
-          ...cycle,
-          billDueDate: b?.dueDate,
-          claimedByMe: !!cycle.claimant && cycle.claimant === org.authUserId,
-          status:
-            b?.status === "paid"
-              ? ("paid" as const)
-              : b?.paidCents
-                ? ("partial" as const)
-                : (task?.status ?? ("draft" as const)),
-          reasonForReturn: task?.reason,
-          paidCents: b?.paidCents ?? 0,
-          paidOn: b?.paidOn,
-        }
-      }),
+const cycleArgs = { ...cardArg, from: v.string() }
+async function readCycles(
+  ctx: QueryCtx,
+  args: {
+    organizationId: Doc<"organizations">["_id"]
+    cardId: Doc<"paymentCards">["_id"]
+    from: string
+  },
+) {
+  const org = await selectedOrg(ctx, args.organizationId)
+  const card = await loadCard(ctx, org, args.cardId)
+  cardDate(args.from + "-01")
+  const result = await ctx.db
+    .query("cardCycles")
+    .withIndex("by_organization_and_card_and_month", (q) =>
+      q.eq("organizationId", args.organizationId).eq("cardId", card._id).gte("month", args.from),
     )
+    .take(72)
+  const cycles = await Promise.all(
+    result.map(async (cycle) => {
+      const b = await cycleBill(ctx, cycle)
+      const task = b?.approvalId ? await ctx.db.get(b.approvalId) : null
+      guard(!task || task.organizationId === org.organizationId, "Autorização inválida.")
+      return {
+        ...cycle,
+        billDueDate: b?.dueDate,
+        claimedByMe: !!cycle.claimant && cycle.claimant === org.authUserId,
+        status:
+          b?.status === "paid"
+            ? ("paid" as const)
+            : b?.paidCents
+              ? ("partial" as const)
+              : (task?.status ?? ("draft" as const)),
+        reasonForReturn: task?.reason,
+        paidCents: b?.paidCents ?? 0,
+        paidOn: b?.paidOn,
+      }
+    }),
+  )
+
+  return { cycles, card }
+}
+export const cycles = query({
+  args: cycleArgs,
+  handler: async (ctx, args) => (await readCycles(ctx, args)).cycles,
+})
+
+// Forecasts are a read-only view. Only renewSubscription writes a charge.
+export const timeline = query({
+  args: cycleArgs,
+  handler: async (ctx, args) => {
+    const { cycles, card } = await readCycles(ctx, args)
+    const subs = (await activeSubscriptions(ctx, card).take(100)).filter((s) => !s.issue && s.runOn)
+    const months = new Set(cycles.map((c) => c.month))
+    for (const sub of subs) {
+      const start = sub.nextDue.slice(0, 7) > args.from ? sub.nextDue.slice(0, 7) : args.from
+      for (let n = 0; n < 12 && monthNumber(start) + n <= monthNumber("2099-12"); n++) {
+        const m = cycleDay(start, 1, n).slice(0, 7)
+        if (cycles.length < 72 || m <= cycles[71].month) months.add(m)
+      }
+    }
+    const result = []
+    const budget = forecastBudget()
+    for (const month of [...months].sort()) {
+      const cycle = cycles.find((c) => c.month === month)
+      const forecasts =
+        cycle && (cycle.status !== "draft" || cycle.claimant)
+          ? []
+          : await forecastLines(ctx, card, month, cycle, subs, budget)
+      result.push({
+        forecastIncomplete: budget.truncated,
+        month,
+        cycle: cycle ?? null,
+        dueDate: cycle?.dueDate ?? forecastDue(card, month, forecasts),
+        forecasts,
+        total: (cycle?.total ?? 0) + forecasts.reduce((n, f) => n + f.amount, 0),
+      })
+    }
+    return result
   },
 })
 export const detail = query({
@@ -243,6 +298,7 @@ export const detail = query({
         .filter((l) => !l.voided)
         .map((l) => ({
           ...l,
+          recurring: l.requestId.startsWith("subscription:"),
           canReschedule:
             canFinance(org) &&
             l.requestId.startsWith("manual:") &&
@@ -601,16 +657,6 @@ export const undoImport = mutation({
   },
 })
 
-function activeSubscriptions(ctx: QueryCtx, card: Doc<"paymentCards">) {
-  return ctx.db
-    .query("cardSubscriptions")
-    .withIndex("by_card_active_title", (q) =>
-      q.eq("organizationId", card.organizationId).eq("cardId", card._id).eq("active", true),
-    )
-}
-function subscriptionName(title: string) {
-  return title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
-}
 function following(date: string, firstDate: string, anchor: string, dueDay: number) {
   const nextDate = cycleDay(date.slice(0, 7), cardDate(anchor).getUTCDate(), 1)
   const nextDue = cycleDay(firstDate.slice(0, 7), dueDay, 1)
@@ -636,16 +682,7 @@ async function subscriptionConflict(
     )
     .take(501)
   if (lines.length > 500) return "Confira o limite de lançamentos da fatura."
-  if (
-    lines.some(
-      (l) =>
-        !l.voided &&
-        !l.creditFor &&
-        l.amount === amount &&
-        (subscriptionName(l.title) === titleKey ||
-          (l.date === date && /^(csv|import):/.test(l.requestId))),
-    )
-  )
+  if (lines.some((l) => matchesCharge(l, date, titleKey, amount)))
     return "Existe uma cobrança semelhante nesta fatura. Confira o extrato para evitar duplicidade."
 }
 export const subscriptions = query({

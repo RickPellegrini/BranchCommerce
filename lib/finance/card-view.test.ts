@@ -31,14 +31,20 @@ vi.mock("convex/react", () => ({
             archived: false,
           })),
         }
-      case "cards:cycles":
+      case "cards:timeline":
         return ["2027-01", "2027-04"].map((month) => ({
-          _id: month,
+          total: 50,
+          forecasts: [],
           month,
           dueDate: month + "-05",
-          status: "draft",
-          total: 50,
-          paidCents: 0,
+          cycle: {
+            _id: month,
+            month,
+            dueDate: month + "-05",
+            status: "draft",
+            total: 50,
+            paidCents: 0,
+          },
         }))
       case "cards:detail":
         return { lines: [], payments: [], imports: [] }

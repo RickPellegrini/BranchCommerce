@@ -1716,6 +1716,11 @@ function OrderList({
 }) {
   const [filter, setFilter] = useState("")
   const [period, setPeriod] = useState("")
+  const [linked] = useState(() =>
+    section === "receipts" && typeof window !== "undefined"
+      ? new URLSearchParams(window.location.hash.slice(1)).get("entrada")
+      : null,
+  )
   const [state, setState] = useState("")
   const product = (id: string) => inventory.products.find((p) => p._id === id)
   const vendor = (o: Order) =>
@@ -1743,6 +1748,12 @@ function OrderList({
         (state === "issue" && o.receipts.some((r) => r.discrepancy))) &&
       (!period || o.lines.some((l) => l.pending && windowFor(l.dueDate) === period)),
   )
+  if (linked)
+    rows.sort(
+      (a, b) =>
+        Number(b.receipts.some((r) => r._id === linked)) -
+        Number(a.receipts.some((r) => r._id === linked)),
+    )
   const totals = new Map<string, number>()
   for (const o of rows)
     for (const l of o.lines)
@@ -1864,6 +1875,13 @@ function OrderList({
             : "Nenhuma compra registrada. O recebimento direto também cria o histórico da compra."}
         </p>
       )}
+      {linked &&
+        orders.truncated &&
+        !orders.rows.some((o) => o.receipts.some((r) => r._id === linked)) && (
+          <p role="status">
+            A entrada pode estar em uma compra anterior. Carregue mais compras para localizá-la.
+          </p>
+        )}
       {rows.map((o) => (
         <article className="sp-card" key={o._id}>
           <div className="bc-row bc-between">
@@ -1906,7 +1924,7 @@ function OrderList({
           {o.receipts.map((r) => {
             const nf = o.invoices.find((x) => x._id === r.invoiceId)
             return (
-              <details key={r._id} className="sp-summary">
+              <details key={r._id} className="sp-summary" open={linked === r._id || undefined}>
                 <summary>
                   NF {nf?.number}
                   {nf?.series && "/" + nf.series} · {fmt(r.date)}

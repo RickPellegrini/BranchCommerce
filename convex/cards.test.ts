@@ -449,6 +449,155 @@ describe("Assinaturas mensais no cartão", () => {
     vi.useRealTimers()
   })
 
+  it("soma previsões à mesma fatura e troca a previsão pelo lançamento uma única vez", async () => {
+    const { db, owner, card, add, org, list, cash } = await setup()
+    // Two monthly services plus an existing installment in the next billing period.
+    const id = await owner.mutation(api.cards.subscribe, {
+      ...card,
+      ...subscription,
+      amountCents: 1990,
+    })
+    const other = await owner.mutation(api.cards.subscribe, {
+      ...card,
+      ...subscription,
+      requestId: "outro",
+      title: "Suporte",
+      amountCents: 6544,
+    })
+    await owner.mutation(api.cards.add, { ...add, amountCents: 34933, firstDate: "2024-03-10" })
+    const timeline = () => owner.query(api.cards.timeline, { ...card, from: "2024-02" })
+    const due = (month: string) => owner.query(api.payables.list, { ...org, month })
+    const [february, march, april] = await timeline()
+    expect(february).toMatchObject({ total: 8534, forecasts: [] })
+    expect(march).toMatchObject({ total: 43467, cycle: { total: 34933 } })
+    expect(march.forecasts).toHaveLength(2)
+    const marchBill = march.cycle!.billId!
+    await expect(
+      approved(owner, { ...org, billId: marchBill, paidOn: "2024-02-04", recordCash: true }),
+    ).rejects.toThrow(/assinaturas previstas/)
+    const agenda = await owner.query(api.payables.upcoming, { ...org, today: "2024-03-04" })
+    expect(agenda.forecasts).toMatchObject([{ amount: 434.67, billId: marchBill }])
+    expect(await due("2024-03")).toMatchObject({
+      rows: [{ _id: marchBill, amount: 349.33 }],
+      forecasts: [{ billId: marchBill, dueDate: march.dueDate, amount: 434.67 }],
+    })
+    expect(april).toMatchObject({ total: 8534, cycle: null })
+    expect(await due("2024-04")).toMatchObject({
+      rows: [],
+      forecasts: [{ cardId: card.cardId, dueDate: april.dueDate, amount: 85.34 }],
+    })
+    expect(await list()).toHaveLength(2)
+    const today = "2024-02-05"
+    clock(today)
+    await db.mutation(internal.cards.renewSubscription, { id, today })
+    expect((await timeline())[1]).toMatchObject({
+      total: 43467,
+      cycle: { total: 36923 },
+      forecasts: [{ id: other, amount: 6544 }],
+    })
+    for (let i = 0; i < 2; i++)
+      await db.mutation(internal.cards.renewSubscription, { id: other, today })
+    expect((await timeline())[1]).toMatchObject({
+      total: 43467,
+      cycle: { total: 43467 },
+      forecasts: [],
+    })
+    expect(await due("2024-03")).toMatchObject({
+      rows: [{ _id: marchBill, amount: 434.67 }],
+      forecasts: [],
+    })
+    await owner.mutation(api.cards.cancelSubscription, { ...card, id })
+    expect((await timeline())[2]).toMatchObject({ total: 6544, forecasts: [{ id: other }] })
+    expect(await due("2024-04")).toMatchObject({ rows: [], forecasts: [{ amount: 65.44 }] })
+    await owner.mutation(api.cards.cancelSubscription, { ...card, id: other })
+    expect((await timeline()).map((c) => c.total)).toEqual([8534, 43467])
+    expect(await due("2024-04")).toMatchObject({ rows: [], forecasts: [] })
+    expect((await cash()).expense).toBe(0)
+  })
+
+  it("não soma previsões quando a mensalidade já consta de lançamento manual ou extrato", async () => {
+    const { owner, org, card, add } = await setup()
+    await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    await owner.mutation(api.cards.add, {
+      ...add,
+      title: " HOSPEDAGEM ",
+      amountCents: 3999,
+      firstDate: "2024-03-10",
+    })
+    clock("2024-03-05")
+    await owner.mutation(api.cards.reconcile, {
+      ...card,
+      month: "2024-04",
+      batch: "abril",
+      rows: [
+        {
+          date: "2024-03-05",
+          description: "CLOUD*SERVICES",
+          amount: 3999,
+          stock: false,
+          separate: false,
+        },
+      ],
+    })
+    const timeline = await owner.query(api.cards.timeline, { ...card, from: "2024-03" })
+    for (const line of timeline.slice(0, 2)) {
+      expect(line).toMatchObject({ total: 3999, forecasts: [] })
+      expect(await owner.query(api.payables.list, { ...org, month: line.month })).toMatchObject({
+        rows: [{ amount: 39.99 }],
+        forecasts: [],
+      })
+    }
+    expect(timeline[2]).toMatchObject({ month: "2024-05", forecasts: [{ amount: 3999 }] })
+  })
+
+  it("separa previsões por cartão, empresa e permissão sem expor faturas pessoais em contas a pagar", async () => {
+    const { owner, stock, finance, foreign, card, fields, org } = await setup()
+    const second = await owner.mutation(api.cards.save, { ...fields, alias: "Serviços", due: 15 })
+    const personal = await owner.mutation(api.cards.save, {
+      ...fields,
+      alias: "Pessoal",
+      ownership: "personal",
+      payer: "holder",
+      mixed: true,
+    })
+    for (const [i, cardId] of [card.cardId, second, personal].entries()) {
+      await owner.mutation(api.cards.subscribe, {
+        ...card,
+        ...subscription,
+        cardId,
+        firstDate: i === 1 ? "2024-02-15" : subscription.firstDate,
+        requestId: "cartao" + i,
+      })
+    }
+    const month = "2024-03"
+    const { rows, forecasts } = await finance.query(api.payables.list, { ...org, month })
+    expect(rows).toEqual([])
+    expect(forecasts).toHaveLength(2)
+    expect(forecasts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ cardId: second, dueDate: "2024-03-15" }),
+        expect.objectContaining({ cardId: card.cardId, dueDate: "2024-03-10" }),
+      ]),
+    )
+    expect(
+      (await owner.query(api.cards.timeline, { ...org, cardId: personal, from: month }))[0],
+    ).toMatchObject({ total: 3999, forecasts: [{ amount: 3999 }] })
+    const organizationId = await foreign.mutation(api.organizations.createOwned, {
+      name: "Outra empresa",
+    })
+    for (const client of [stock, foreign]) {
+      await expect(client.query(api.cards.timeline, { ...card, from: month })).rejects.toThrow()
+      await expect(client.query(api.payables.list, { ...org, month })).rejects.toThrow()
+    }
+    await expect(
+      foreign.query(api.cards.timeline, { ...card, organizationId, from: month }),
+    ).rejects.toThrow()
+    expect(await foreign.query(api.payables.list, { organizationId, month })).toMatchObject({
+      rows: [],
+      forecasts: [],
+    })
+  })
+
   it("registra a primeira mensalidade uma vez e soma à fatura sem duplicar o contas a pagar", async () => {
     const { owner, card, add, bills, list, cash, org } = await setup()
     await owner.mutation(api.cards.add, add)
@@ -519,6 +668,11 @@ describe("Assinaturas mensais no cartão", () => {
         return db.mutation(internal.cards.renewSubscription, { id, today })
       }
       expect(await active()).toMatchObject([{ nextDate: february, nextDue: year + "-04-10" }])
+      const preview = await owner.query(api.cards.timeline, { ...card, from: year + "-04" })
+      expect(preview.slice(0, 2).map((c) => c.forecasts[0].date)).toEqual([
+        february,
+        year + "-03-31",
+      ])
       await renew(year + "-02-27")
       expect(await list()).toHaveLength(1)
       await renew(february)
@@ -594,7 +748,6 @@ describe("Assinaturas mensais no cartão", () => {
 
   it("sinaliza a renovação que atingiria fatura já paga sem reabrir, somar ou duplicar", async () => {
     const { db, owner, org, card, add, list, cash } = await setup()
-    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
     await owner.mutation(api.cards.add, { ...add, firstDate: "2024-03-10" })
     const march = async () =>
       (await owner.query(api.payables.list, { ...org, month: "2024-03" })).rows
@@ -604,6 +757,8 @@ describe("Assinaturas mensais no cartão", () => {
       api.payables.pay,
       await approved(owner, { ...org, billId: bill._id, paidOn: "2024-02-04", recordCash: true }),
     )
+    // The March bill was paid before the recurring plan existed.
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
     const previous = await list()
     expect(previous).toMatchObject([{ total: 3999 }, { status: "paid", paidCents: 60000 }])
     clock("2024-02-05")

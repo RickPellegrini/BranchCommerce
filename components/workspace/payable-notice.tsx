@@ -8,6 +8,7 @@ import { useSearchParams } from "next/navigation"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { brDate, businessDay, calendarSummary } from "@/lib/finance/payment-calendar"
+import { dayGap, upcomingRows } from "./payment-view"
 import "./payables.css"
 
 function subscribe(refresh: () => void) {
@@ -28,30 +29,31 @@ export const dueHref = "/financeiro?tab=payables&due=1"
 export function PayableNotice({
   organizationId,
   finance,
+  home = false,
 }: {
   organizationId: Id<"organizations">
   finance: boolean
+  home?: boolean
 }) {
   const today = useBusinessDay()
   const params = useSearchParams()
   const inReminders = finance && params.get("tab") === "payables" && params.get("due") === "1"
-  const data = useQuery(api.payables.upcoming, inReminders ? "skip" : { organizationId, today })
-  const prefs = useQuery(api.ops.preferences, inReminders ? "skip" : { organizationId })
-  const rows = data?.rows.filter(
-    (r) =>
-      r.dueDate <= today ||
-      (prefs?.alertDays ?? [7, 3, 1]).includes(
-        (Date.parse(r.dueDate) - Date.parse(today)) / 86400000,
-      ),
+  const data = useQuery(
+    api.payables.upcoming,
+    inReminders ? "skip" : home ? { organizationId, today, days: 30 } : { organizationId, today },
   )
-  if (!data || !rows?.length || inReminders) return null
+  const prefs = useQuery(api.ops.preferences, inReminders ? "skip" : { organizationId })
+  const rows = upcomingRows(data).filter(
+    (r) => r.dueDate <= today || (prefs?.alertDays ?? [7, 3, 1]).includes(dayGap(r.dueDate, today)),
+  )
+  if (!data || !prefs || !rows.length || inReminders) return null
   const { late, today: due, pending, open } = calendarSummary(rows, today)
   const items = [
     late.count ? late.count + (late.count === 1 ? " vencida" : " vencidas") : "",
     due.count ? due.count + (due.count === 1 ? " vence hoje" : " vencem hoje") : "",
     pending.count ? pending.count + " a vencer" : "",
   ].filter(Boolean)
-  const first = rows[0]
+  const forecast = rows.some((r) => "forecastOnly" in r || r.forecast)
   return (
     <div className={`bc-due-banner ${late.count ? "is-late" : ""}`} role="status">
       <BellRing size={20} aria-hidden="true" />
@@ -62,12 +64,21 @@ export function PayableNotice({
           {items.join(" · ")}
         </span>
         <p>
-          {first.title} · {brDate(first.dueDate)}
-          {!data.truncated && <> · {formatReais(open.cents / 100)} em aberto neste aviso</>}
+          {rows
+            .slice(0, 2)
+            .map((r) => r.title + " · " + brDate(r.dueDate))
+            .join("  /  ")}
+          {rows.length > 2 && " e mais " + (rows.length - 2)}
+          {!data.truncated && (
+            <>
+              {" "}
+              · {formatReais(open.cents / 100)} {forecast ? "com previsões" : "em aberto"}
+            </>
+          )}
         </p>
       </div>
       <Link href={dueHref}>
-        Ver pendências <ArrowRight size={15} aria-hidden="true" />
+        Ver contas <ArrowRight size={15} aria-hidden="true" />
       </Link>
     </div>
   )

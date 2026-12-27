@@ -77,6 +77,6 @@ export function allowedPage(role: OrganizationRole, page: WorkspacePage) {
 }
 export function landing(role: OrganizationRole): WorkspacePage {
   if (role === "owner" || role === "admin") return "home"
-  if (role === "finance") return "finance"
+  if (role === "finance") return "home"
   return sections[role][0]
 }

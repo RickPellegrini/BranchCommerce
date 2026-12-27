@@ -18,6 +18,7 @@ import type * as supplySchema from "../supplySchema.js";
 import type * as full from "../full.js";
 import type * as fullSchema from "../fullSchema.js";
 import type * as fullSync from "../fullSync.js";
+import type * as homeAgenda from "../homeAgenda.js";
 import type * as fullChanges from "../fullChanges.js";
 import type * as cards from "../cards.js";
 import type * as cardsSchema from "../cardsSchema.js";
@@ -72,6 +73,7 @@ declare const fullApi: ApiFromModules<{
   full: typeof full;
   fullSchema: typeof fullSchema;
   fullSync: typeof fullSync;
+  homeAgenda: typeof homeAgenda;
   fullChanges: typeof fullChanges;
   cards: typeof cards;
   cardsSchema: typeof cardsSchema;

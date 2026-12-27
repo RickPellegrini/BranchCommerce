@@ -21,7 +21,7 @@ vi.mock("convex/react", () => ({
       return { organization, membership: { role: session.role } }
     if (name === "organizations:listMine") return [{ organization }]
     if (name === "ops:myReimbursements") return session.holder
-    session.reads(name)
+    return session.reads(name)
   },
   usePaginatedQuery: (ref: Parameters<typeof getFunctionName>[0], args: unknown) => {
     if (args !== "skip") session.reads(getFunctionName(ref))
@@ -46,9 +46,12 @@ vi.mock("@/components/workspace/workspace-revenue", () => ({
 beforeEach(() => {
   session.role = "owner"
   session.holder = false
-  session.reads.mockClear()
+  session.reads.mockReset()
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 const links = [
   ["Resultado e custos", "/financeiro"],
@@ -169,4 +172,73 @@ it("fecha o menu compacto ao escolher um destino financeiro", () => {
   link.addEventListener("click", (event) => event.preventDefault())
   fireEvent.click(link)
   expect(menu.getAttribute("aria-expanded")).toBe("false")
+})
+
+it("mostra a fatura só uma vez, atravessa a virada do ano e avisa no dia configurado", () => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date("2026-12-27T12:00:00Z"))
+  const card = { cardId: "cc", title: "Fatura teste", dueDate: "2027-01-05" }
+  const data = {
+    rows: [
+      {
+        ...card,
+        _id: "bill",
+        type: "card",
+        amount: 349.33,
+        status: "pending",
+        approval: "draft",
+        managed: true,
+        paidCents: 0,
+      },
+    ],
+    forecasts: [{ ...card, billId: "bill", description: "Serviço", amount: 434.67 }],
+    truncated: false,
+  }
+  session.reads.mockImplementation((name: string) => {
+    if (name === "payables:upcoming" || name === "payables:list") return data
+    if (name === "ops:preferences") return { alertDays: [7, 3, 1] }
+    if (name === "homeAgenda:list")
+      return {
+        full: {
+          items: [
+            {
+              id: "ship",
+              stageLabel: "Separado",
+              date: "2026-12-29",
+              name: "Reposição teste",
+              units: 10,
+            },
+          ],
+        },
+        receipts: { items: [{ id: "receipt", invoice: "123", units: 2 }] },
+      }
+  })
+  const view = render(page("/dashboard", "home"))
+  const item = screen.getByRole("link", { name: /Fatura teste/ })
+  expect(item.textContent).toContain("434,67")
+  expect(item.getAttribute("href")).toBe("/financeiro?tab=payables&month=2027-01")
+  expect(screen.queryByText("Ver contas")).toBeNull()
+  expect(screen.getByRole("link", { name: /Reposição teste/ }).getAttribute("href")).toBe(
+    "/envios-full#envio=ship",
+  )
+  expect(screen.getByRole("link", { name: /NF 123/ }).getAttribute("href")).toBe(
+    "/recebimentos#entrada=receipt",
+  )
+  vi.setSystemTime(new Date("2026-12-29T12:00:00Z"))
+  view.rerender(page("/dashboard", "home"))
+  expect(screen.getByRole("link", { name: "Ver contas" }).getAttribute("href")).toBe(dueHref)
+  expect(screen.getByText("1 a vencer").parentElement?.textContent).toContain("434,67")
+  view.rerender(page("/financeiro?tab=payables&month=2027-01"))
+  const bill = screen.getByRole("link", { name: "Ver fatura" })
+  expect(bill.getAttribute("href")).toBe("/cartoes#card=cc&month=2027-01")
+  expect(bill.closest("li")?.textContent).toContain("434,67")
+  expect(bill.closest("li")?.textContent).toContain("Aguardando cobranças")
+})
+
+it("mostra o início financeiro sem consultar a agenda do depósito", () => {
+  session.role = "finance"
+  render(page("/dashboard", "home"))
+  expect(screen.getByRole("heading", { name: "Agenda do dia" })).toBeTruthy()
+  expect(session.reads).toHaveBeenCalledWith("payables:upcoming")
+  expect(session.reads).not.toHaveBeenCalledWith("homeAgenda:list")
 })

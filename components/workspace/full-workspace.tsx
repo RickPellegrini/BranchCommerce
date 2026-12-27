@@ -580,7 +580,12 @@ function Shipments(props: Props) {
   const [tomorrow] = useState(() => localDay(Date.now() + 86400000))
   const { data } = props
   const [edit, setEdit] = useState<Row | null | "new">(null)
-  const [current, setCurrent] = useState("")
+  const [linked] = useState(() =>
+    typeof window === "undefined"
+      ? ""
+      : (new URLSearchParams(window.location.hash.slice(1)).get("envio") ?? ""),
+  )
+  const [current, setCurrent] = useState(linked)
   const [filter, setFilter] = useState("")
   const [tab, pick] = useState("Em andamento")
   const [canceled, showCanceled] = useState(false)
@@ -696,57 +701,61 @@ function Shipments(props: Props) {
             </div>
           )}
           <div className="fl-cards">
-            {visible.map((row) => {
-              const open = row._id === current
-              return (
-                <article key={row._id} className="fl-shipment" data-open={open}>
-                  <div className="bc-row bc-between">
-                    <strong>{row.name}</strong>
-                    <span className="fl-badge">{stageName(row)}</span>
-                  </div>
-                  <p>
-                    {row.inboundId ? "Envio ML " + row.inboundId : "Sem número oficial"} ·{" "}
-                    {row.destination || row.origin}
-                  </p>
-                  <div className="bc-row">
-                    <span>
-                      <CalendarDays size={15} />
-                      {fmt(row.date)}
-                    </span>
-                    <span>
-                      <Box size={15} />
-                      {quantity(row)} un.
-                    </span>
-                    <span>
-                      <Warehouse size={15} />
-                      {row.boxes} cx · {row.pallets} paletes
-                    </span>
-                  </div>
-                  {pending(row, tomorrow) && (
-                    <p className="fl-attention">
-                      {[
-                        row.issue ? "Divergência aberta" : "",
-                        !row.hasInvoice ? "Falta nota" : "",
-                        !row.label ? "Faltam etiquetas" : "",
-                        row.stage === "approval" ? "Confira a aprovação" : "",
-                        row.date <= tomorrow && row.stage !== "closed" ? "Confira a retirada" : "",
-                        !row.inboundId ? "Falta número oficial" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+            {[...visible]
+              .sort((a, b) => Number(b._id === linked) - Number(a._id === linked))
+              .map((row) => {
+                const open = row._id === current
+                return (
+                  <article key={row._id} className="fl-shipment" data-open={open}>
+                    <div className="bc-row bc-between">
+                      <strong>{row.name}</strong>
+                      <span className="fl-badge">{stageName(row)}</span>
+                    </div>
+                    <p>
+                      {row.inboundId ? "Envio ML " + row.inboundId : "Sem número oficial"} ·{" "}
+                      {row.destination || row.origin}
                     </p>
-                  )}
-                  <Button
-                    variant="outline"
-                    aria-expanded={open}
-                    onClick={() => setCurrent(open ? "" : row._id)}
-                  >
-                    {open ? "Fechar detalhes" : "Ver detalhes"}
-                  </Button>
-                  {open && <Details {...props} row={row} edit={() => setEdit(row)} />}
-                </article>
-              )
-            })}
+                    <div className="bc-row">
+                      <span>
+                        <CalendarDays size={15} />
+                        {fmt(row.date)}
+                      </span>
+                      <span>
+                        <Box size={15} />
+                        {quantity(row)} un.
+                      </span>
+                      <span>
+                        <Warehouse size={15} />
+                        {row.boxes} cx · {row.pallets} paletes
+                      </span>
+                    </div>
+                    {pending(row, tomorrow) && (
+                      <p className="fl-attention">
+                        {[
+                          row.issue ? "Divergência aberta" : "",
+                          !row.hasInvoice ? "Falta nota" : "",
+                          !row.label ? "Faltam etiquetas" : "",
+                          row.stage === "approval" ? "Confira a aprovação" : "",
+                          row.date <= tomorrow && row.stage !== "closed"
+                            ? "Confira a retirada"
+                            : "",
+                          !row.inboundId ? "Falta número oficial" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                    <Button
+                      variant="outline"
+                      aria-expanded={open}
+                      onClick={() => setCurrent(open ? "" : row._id)}
+                    >
+                      {open ? "Fechar detalhes" : "Ver detalhes"}
+                    </Button>
+                    {open && <Details {...props} row={row} edit={() => setEdit(row)} />}
+                  </article>
+                )
+              })}
           </div>
           {data.more && <p>Exibindo as 100 remessas mais recentes.</p>}
         </div>

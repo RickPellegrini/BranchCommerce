@@ -33,6 +33,7 @@ import {
   calendarSummary,
   stepMonth,
 } from "@/lib/finance/payment-calendar"
+import { paymentView, cardHref } from "./payment-view"
 import { Button, Input } from "./primitives"
 import { dueHref, formatReais, useBusinessDay } from "./payable-notice"
 import { BillDialog, type BillAction } from "./bill-dialog"
@@ -70,7 +71,9 @@ export function WorkspacePayables({
   due: boolean
 }) {
   const today = useBusinessDay()
-  const from = useSearchParams().get("month") ?? ""
+  const params = useSearchParams()
+  const from = params.get("month") ?? ""
+  const extended = due && params.get("agenda") === "1"
   const [month, setMonth] = useState(
     /^20\d\d-(0[1-9]|1[0-2])$/.test(from) ? from : today.slice(0, 7),
   )
@@ -79,12 +82,15 @@ export function WorkspacePayables({
   const [action, setAction] = useState<BillAction | null>(null)
   const [message, setMessage] = useState("")
   const period = useQuery(api.payables.list, due ? "skip" : { organizationId, month, today })
-  const upcoming = useQuery(api.payables.upcoming, due ? { organizationId, today } : "skip")
+  const upcoming = useQuery(
+    api.payables.upcoming,
+    due ? (extended ? { organizationId, today, days: 30 } : { organizationId, today }) : "skip",
+  )
   const data = due ? upcoming : period
-  const rows = data?.rows ?? []
+  const { forecasts, rows, onlyForecast, projected } = paymentView(data)
   const recognition = (row: Payable) => row.recognitionOnly && row.status !== "paid"
   const totals = calendarSummary(
-    rows.filter((r) => !recognition(r)),
+    [...projected.filter((r) => !recognition(r)), ...onlyForecast],
     today,
   )
   const duplicate = (row: Payable) =>
@@ -97,24 +103,44 @@ export function WorkspacePayables({
           (!!row.payee && row.payee === candidate.payee)),
     )
   const term = normalize(search)
-  const visible = rows.filter((row) => {
+  const matching = rows.filter((row) => {
     const status = billStatus(row, today)
     return (
       (filter === "all" ||
         (filter === "recognition" && recognition(row)) ||
         (status !== "paid" &&
-          ((filter === "review" && row.approval === "draft") ||
+          ((filter === "review" && row.approval === "draft" && !row.forecast) ||
             (filter === "waiting" && row.approval === "open") ||
             (filter === "returned" && ["returned", "rejected"].includes(row.approval)) ||
             (filter === "approved" && row.approval === "approved"))) ||
         (!recognition(row) && ((filter === "open" && status !== "paid") || status === filter))) &&
       (!term ||
         normalize(
-          [row.title, billTypes[row.type], row.note, row.payee, row.account].join(" "),
+          [
+            row.title,
+            billTypes[row.type],
+            row.note,
+            row.payee,
+            row.account,
+            row.forecast?.description,
+          ].join(" "),
         ).includes(term))
     )
   })
-  const filtered = calendarSummary(visible, today)
+  const visible = [
+    ...matching,
+    ...onlyForecast.filter(
+      (f) =>
+        (filter === "all" || filter === "open" || billStatus(f, today) === filter) &&
+        normalize([f.title, billTypes.card, f.description].join(" ")).includes(term),
+    ),
+  ].sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+  const filtered = calendarSummary(
+    visible.map((r) =>
+      "forecastOnly" in r ? r : { ...r, amount: r.forecast?.amount ?? r.amount },
+    ),
+    today,
+  )
   function reset() {
     setFilter("all")
     setSearch("")
@@ -139,7 +165,9 @@ export function WorkspacePayables({
           </h1>
           <p>
             {due
-              ? "Pendências até os próximos 7 dias, incluindo outros meses."
+              ? "Pendências até os próximos " +
+                (extended ? 30 : 7) +
+                " dias, incluindo outros meses."
               : "Acompanhe as despesas da empresa pelo mês de vencimento."}
           </p>
         </div>
@@ -228,6 +256,11 @@ export function WorkspacePayables({
               )}
             </div>
           )}
+          {!!forecasts.length && (
+            <p className="bp-help">
+              Os totais incluem assinaturas previstas. Só os valores lançados podem ser pagos.
+            </p>
+          )}
           <section aria-label="Despesas por vencimento" className="bp-sheet">
             <div className="bp-tools bp-filters">
               <label className="bp-search">
@@ -262,13 +295,13 @@ export function WorkspacePayables({
               <div className="bp-empty">
                 <ReceiptText size={28} />
                 <h3>
-                  {rows.length
+                  {rows.length + onlyForecast.length
                     ? "Nenhuma conta corresponde à busca"
                     : due
-                      ? "Sem pendências até os próximos 7 dias"
+                      ? "Sem pendências nos próximos " + (extended ? 30 : 7) + " dias"
                       : "Nenhuma conta para este mês"}
                 </h3>
-                {rows.length ? (
+                {rows.length + onlyForecast.length ? (
                   <Button variant="outline" onClick={reset}>
                     Limpar filtros
                   </Button>
@@ -288,6 +321,30 @@ export function WorkspacePayables({
                 <ul>
                   {visible.map((row) => {
                     const state = billStatus(row, today)
+                    if ("forecastOnly" in row)
+                      return (
+                        <li key={row.cardId + row.dueDate} className="bp-grid">
+                          <div className="bp-desc">
+                            <i className="bp-icon bp-card">
+                              <CreditCard size={17} />
+                            </i>
+                            <div>
+                              <strong>{row.title}</strong>
+                              <small>{row.description}</small>
+                            </div>
+                          </div>
+                          <div className="bp-date">{brDate(row.dueDate)}</div>
+                          <div className="bp-state">
+                            <span className="bp-chip bp-pending">Prevista</span>
+                          </div>
+                          <strong className="bp-amount">{formatReais(row.amount)}</strong>
+                          <div className="bp-actions">
+                            <Link className="bp-link" href={cardHref(row.cardId, row.dueDate)}>
+                              Ver fatura
+                            </Link>
+                          </div>
+                        </li>
+                      )
                     const Icon = icons[row.type]
                     return (
                       <li key={row._id} className="bp-grid">
@@ -305,6 +362,12 @@ export function WorkspacePayables({
                                   : ` · ${row.installmentsPaid} parcelas vinculadas`)}
                               {row.repeatCount > 1 && ` · ${row.repeatIndex}/${row.repeatCount}`}
                             </small>
+                            {row.forecast && (
+                              <small>
+                                Já lançado {formatReais(row.amount)} · Previsão com{" "}
+                                {row.forecast.description}
+                              </small>
+                            )}
                             {row.note && <p>{row.note}</p>}
                             {state !== "paid" && (
                               <p>
@@ -315,7 +378,8 @@ export function WorkspacePayables({
                                     approved: "Aprovada",
                                     rejected: "Recusada",
                                   } as Record<string, string>
-                                )[row.approval] ?? "Para conferir"}
+                                )[row.approval] ??
+                                  (row.forecast ? "Aguardando cobranças" : "Para conferir")}
                                 {row.paidCents > 0
                                   ? " · Pago " +
                                     formatReais(row.paidCents / 100) +
@@ -338,28 +402,42 @@ export function WorkspacePayables({
                         </div>
                         <div className="bp-state">
                           <span className={"bp-chip bp-" + (recognition(row) ? "pending" : state)}>
-                            {recognition(row) ? "A conciliar" : labels[state]}
+                            {row.forecast
+                              ? "Prevista"
+                              : recognition(row)
+                                ? "A conciliar"
+                                : labels[state]}
                           </span>
                           {row.paidOn && (
                             <small>{row.recordedCash ? "No caixa" : "Só na agenda"}</small>
                           )}
                         </div>
-                        <strong className="bp-amount">{formatReais(row.amount)}</strong>
+                        <strong className="bp-amount">
+                          {formatReais(row.forecast?.amount ?? row.amount)}
+                        </strong>
                         <div className="bp-actions">
+                          {row.cardId && (
+                            <Link className="bp-link" href={cardHref(row.cardId, row.dueDate)}>
+                              Ver fatura
+                            </Link>
+                          )}
                           {state !== "paid" && row.approval === "approved" && (
                             <Button size="sm" onClick={() => start({ kind: "pay", row })}>
                               {row.recognitionOnly ? "Conciliar" : "Baixar"}
                             </Button>
                           )}
-                          {state !== "paid" && !row.beneficiary && !row.paidCents && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => start({ kind: "review", row })}
-                            >
-                              {row.approval === "draft" ? "Conferir" : "Revisar"}
-                            </Button>
-                          )}
+                          {state !== "paid" &&
+                            !row.beneficiary &&
+                            !row.paidCents &&
+                            !row.forecast && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => start({ kind: "review", row })}
+                              >
+                                {row.approval === "draft" ? "Conferir" : "Revisar"}
+                              </Button>
+                            )}
                           {row.canReopen && (
                             <Button
                               size="sm"

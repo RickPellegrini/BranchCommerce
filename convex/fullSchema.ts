@@ -56,6 +56,7 @@ export const fullTables = {
     items: v.array(shipmentLine),
   })
     .index("by_organizationId", ["organizationId"])
+    .index("by_organizationId_and_stage_and_date", ["organizationId", "stage", "date"])
     .index("by_organizationId_and_requestId", ["organizationId", "requestId"])
     .index("by_organizationId_and_sellerId_and_inboundId", [
       "organizationId",

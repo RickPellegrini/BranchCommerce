@@ -123,9 +123,11 @@ export function WorkspaceFinance({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="bc-help-title">
-            <h1 className="text-3xl font-semibold tracking-tight">
-              {home ? "Visão geral" : financeTitles[tab]}
-            </h1>
+            {home ? (
+              <h2 className="text-xl font-semibold tracking-tight">Resultados do mês</h2>
+            ) : (
+              <h1 className="text-3xl font-semibold tracking-tight">{financeTitles[tab]}</h1>
+            )}
             {tab === "cash" && (
               <HelpHint label="Controle de caixa">
                 As movimentações do caixa ficam separadas do faturamento do Mercado Livre para

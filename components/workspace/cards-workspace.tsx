@@ -3,7 +3,27 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import { ConvexError } from "convex/values"
-import { CreditCard, ReceiptText, FilePlus2, ChevronRight, Banknote, Repeat2 } from "lucide-react"
+import {
+  CalendarDays,
+  ChevronLeft,
+  CalendarClock,
+  CircleCheck,
+  Wallet,
+  Paperclip,
+  RotateCcw,
+  History,
+  Settings2,
+  FileUp,
+  Clock3,
+  ShoppingBag,
+  ChevronDown,
+  CreditCard,
+  ReceiptText,
+  FilePlus2,
+  ChevronRight,
+  Banknote,
+  Repeat2,
+} from "lucide-react"
 import Link from "next/link"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -24,6 +44,7 @@ import "./cards.css"
 
 type Overview = FunctionReturnType<typeof api.cards.overview>
 type Card = Overview["cards"][number]
+type MonthView = FunctionReturnType<typeof api.cards.timeline>[number]
 type Cycle = FunctionReturnType<typeof api.cards.cycles>[number]
 type Org = Id<"organizations">
 const money = (c: number) => formatReais(c / 100)
@@ -47,8 +68,17 @@ const errorText = (e: unknown) =>
       : "Confira os campos e tente novamente."
 
 // Only remember navigation in this tab. Finance data always comes from Convex.
-function useTabSelection(key: string, fallback = "", month = false) {
+function linkedInvoice() {
+  if (typeof window === "undefined") return
+  const search = new URLSearchParams(window.location.hash.slice(1))
+  const card = search.get("card"),
+    month = search.get("month")
+  if (card && month && /^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) return { card, month }
+}
+
+function useTabSelection(key: string, fallback = "", month = false, initial?: string) {
   const [value, setValue] = useState(() => {
+    if (initial) return initial
     try {
       const saved = sessionStorage.getItem(key)
       if (saved && (!month || /^20\d{2}-(0[1-9]|1[0-2])$/.test(saved))) return saved
@@ -145,7 +175,8 @@ export function CardsWorkspace({
 }) {
   const data = useQuery(api.cards.overview, { organizationId })
   const viewKey = "bc:cards:" + organizationId + ":" + section
-  const [selected, select] = useTabSelection(viewKey),
+  const [requested] = useState(() => (section === "cards" ? linkedInvoice() : undefined))
+  const [selected, select] = useTabSelection(viewKey, "", false, requested?.card),
     [adding, setAdding] = useState(false)
   if (!data) return <p role="status">Consultando cartões…</p>
   const mine = section === "reimbursements"
@@ -156,15 +187,13 @@ export function CardsWorkspace({
     <section className="bc-cards bc-stack" key={organizationId}>
       <header className="bc-row bc-between">
         <div>
-          <h2>{mine ? "Meus reembolsos" : "Cartões e faturas"}</h2>
-          <p className="bc-subtle">
-            {mine
-              ? "Registre somente as despesas da empresa que você pagou."
-              : "Confira parcelas, extratos e saldos antes da aprovação."}
-          </p>
+          <h1>{mine ? "Meus reembolsos" : "Cartões e faturas"}</h1>
+          {mine && (
+            <p className="bc-subtle">Registre somente as despesas da empresa que você pagou.</p>
+          )}
         </div>
         {finance && (
-          <Button onClick={() => setAdding(!adding)}>
+          <Button variant="outline" size="sm" onClick={() => setAdding(!adding)}>
             <CreditCard size={16} />
             {adding ? "Cancelar" : "Cadastrar cartão"}
           </Button>
@@ -188,29 +217,32 @@ export function CardsWorkspace({
         </p>
       ) : (
         <>
-          <nav className="cc-strip" aria-label="Escolher cartão">
-            {cards.map((c) => (
-              <button
-                type="button"
-                key={c._id}
-                aria-pressed={card._id === c._id}
-                onClick={() => select(c._id)}
-              >
-                <CreditCard size={18} />
-                <b>
-                  {c.alias} {c.lastFour ? "·· " + c.lastFour : ""}
-                </b>
-                <small>
-                  {c.archived
-                    ? "Arquivado"
-                    : c.payer === "holder"
-                      ? "Reembolso"
-                      : "Pago pela empresa"}
-                </small>
-              </button>
-            ))}
-          </nav>
+          {cards.length > 1 && (
+            <nav className="cc-strip cc-picker" aria-label="Escolher cartão">
+              {cards.map((c) => (
+                <button
+                  type="button"
+                  key={c._id}
+                  aria-pressed={card._id === c._id}
+                  onClick={() => select(c._id)}
+                >
+                  <CreditCard size={18} />
+                  <b>
+                    {c.alias} {c.lastFour ? "·· " + c.lastFour : ""}
+                  </b>
+                  <small>
+                    {c.archived
+                      ? "Arquivado"
+                      : c.payer === "holder"
+                        ? "Reembolso"
+                        : "Pago pela empresa"}
+                  </small>
+                </button>
+              ))}
+            </nav>
+          )}
           <Panel
+            selectionKey={viewKey}
             viewKey={viewKey + ":" + card._id}
             key={card._id}
             card={card}
@@ -349,7 +381,99 @@ function CardForm({
   )
 }
 
+const monthName = new Intl.DateTimeFormat("pt-BR", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+})
+
+function CardSummary({
+  card,
+  view,
+  loading,
+  today,
+}: {
+  card: Card
+  view?: MonthView
+  loading: boolean
+  today: string
+}) {
+  const days = view ? Math.round((Date.parse(view.dueDate) - Date.parse(today)) / 86400000) : 0
+  const paid = view?.cycle?.status === "paid"
+  const settled = paid || !view || view.total <= 0
+  const forecast = (view?.total ?? 0) - (view?.cycle?.total ?? 0)
+  const dueText = paid
+    ? "Paga"
+    : settled
+      ? "Sem saldo a pagar"
+      : days < 0
+        ? "Vencida"
+        : days === 0
+          ? "Vence hoje"
+          : days === 1
+            ? "Vence amanhã"
+            : "Vence em " + days + " dias"
+  return (
+    <div className="cc-hero" role="region" aria-label="Resumo da fatura">
+      <div className="cc-face">
+        <div>
+          <CreditCard size={21} />
+          <strong>{card.alias}</strong>
+        </div>
+        <b>
+          {card.lastFour
+            ? "••••  " + card.lastFour
+            : card.ownership === "business"
+              ? "Empresarial"
+              : "Pessoal"}
+        </b>
+        <span>
+          {card.archived
+            ? "Arquivado"
+            : card.payer === "holder"
+              ? "Reembolso"
+              : "Pago pela empresa"}{" "}
+          · Fecha dia {card.closes}
+        </span>
+      </div>
+      <div className="cc-balance" aria-live="polite">
+        <div>
+          <ReceiptText size={16} />
+          {view ? "Fatura de " + monthName.format(new Date(view.dueDate)) : "Fatura"}
+        </div>
+        <strong>{view ? money(view.total) : "—"}</strong>
+        <span className={forecast ? "cc-estimate" : ""}>
+          {forecast
+            ? "Inclui " + money(forecast) + " em assinaturas previstas"
+            : view?.cycle
+              ? status[view.cycle.status]
+              : loading
+                ? "Carregando…"
+                : "Sem lançamentos neste período"}
+        </span>
+      </div>
+      <div
+        className="cc-deadline"
+        data-state={settled ? "settled" : days < 0 ? "late" : days <= 7 ? "soon" : "open"}
+      >
+        <div>
+          <CalendarDays size={17} />
+          Vencimento
+        </div>
+        <strong>{view ? brDate(view.dueDate) : "Dia " + card.due}</strong>
+        {view && (
+          <span>
+            {paid ? <CircleCheck size={13} /> : <CalendarClock size={13} />}
+            {dueText}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function Panel({
+  selectionKey,
   viewKey,
   card,
   finance,
@@ -358,27 +482,51 @@ function Panel({
   card: Card
   finance: boolean
   viewKey: string
+  selectionKey: string
   members: Overview["members"]
 }) {
   const today = useBusinessDay()
-  const [from, setFrom] = useTabSelection(viewKey + ":from", today.slice(0, 7), true),
-    [month, setMonth] = useTabSelection(viewKey + ":month", "", true),
+  const [initialMonth] = useState(() => {
+    const link = linkedInvoice()
+    return finance && link?.card === card._id ? link.month : undefined
+  })
+  useEffect(() => {
+    // Consume the link only after resolving an authorized card. Reload follows later selections.
+    if (!initialMonth) return
+    try {
+      sessionStorage.setItem(selectionKey, card._id)
+      sessionStorage.setItem(viewKey + ":from", initialMonth)
+      sessionStorage.setItem(viewKey + ":month", initialMonth)
+    } catch {}
+    window.history.replaceState(
+      window.history.state,
+      "",
+      window.location.pathname + window.location.search,
+    )
+  }, [initialMonth, selectionKey, card._id, viewKey])
+  const [from, setFrom] = useTabSelection(viewKey + ":from", today.slice(0, 7), true, initialMonth),
+    [month, setMonth] = useTabSelection(viewKey + ":month", "", true, initialMonth),
     [receipt, setReceipt] = useState(""),
     [entry, setEntry] = useState<"purchase" | "subscription" | null>(null),
     [initial, setInitial] = useState<CardEntryProps["initial"]>({}),
     [csv, setCsv] = useState(false)
   const organizationId = card.organizationId
   const archive = useMutation(api.cards.archive)
-  const cycles = useQuery(api.cards.cycles, { organizationId, cardId: card._id, from })
-  const cycle = cycles?.find((c) => c.month === month) ?? cycles?.[0]
+  const timeline = useQuery(api.cards.timeline, { organizationId, cardId: card._id, from })
+  const cycles = timeline?.flatMap((t) => (t.cycle ? [t.cycle] : []))
+  const cycle = timeline?.find((c) => c.month === month) ?? timeline?.[0]
+  const activeIndex = cycle && timeline ? timeline.indexOf(cycle) : -1
   const strip = useRef<HTMLElement>(null)
   useEffect(() => {
     const nav = strip.current
     const button = nav?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
-    if (nav && button && nav.scrollWidth > nav.clientWidth)
-      nav.scrollLeft =
-        button.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft
-  }, [cycle?._id])
+    if (nav && button && nav.scrollWidth > nav.clientWidth) {
+      const edge = nav.getBoundingClientRect(),
+        selected = button.getBoundingClientRect()
+      if (selected.left < edge.left || selected.right > edge.right)
+        nav.scrollLeft += selected.left - edge.left - (nav.clientWidth - selected.width) / 2
+    }
+  }, [cycle?.month])
   const canAdd = !card.archived && (finance || card.mine)
   function changeEntry(next: typeof entry, form?: HTMLFormElement | null) {
     if (next === entry) return
@@ -447,45 +595,179 @@ function Panel({
   }
   return (
     <>
-      <div className="cc-panel">
-        <div className="bc-row bc-between">
-          <div>
-            <b>
-              {card.holderName} ·{" "}
-              {card.ownership === "personal"
-                ? card.mixed
-                  ? "Pessoal misto"
-                  : "Pessoal exclusivo"
-                : "Empresarial"}
-            </b>
-            <p>
-              Fecha no dia {card.closes} · vence no dia {card.due}
-              {card.budgetCents != null ? " · Limite empresarial " + money(card.budgetCents) : ""}
-            </p>
-          </div>
-          {canAdd && (
-            <div className="bc-row">
-              {!entry && (
-                <>
-                  <Button size="sm" onClick={() => changeEntry("purchase")}>
-                    <FilePlus2 size={15} /> Registrar compra
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => changeEntry("subscription")}>
-                    <Repeat2 size={15} /> Assinatura
-                  </Button>
-                </>
-              )}
-              {(!card.mixed || card.mine) && (
-                <Button size="sm" variant="outline" onClick={() => setCsv(!csv)}>
-                  {csv ? "Fechar extrato" : "Importar CSV"}
-                </Button>
-              )}
+      <CardSummary card={card} view={cycle} loading={!timeline} today={today} />
+      {canAdd && !entry && (
+        <div className="bc-row cc-actions">
+          <Button size="sm" onClick={() => changeEntry("purchase")}>
+            <FilePlus2 size={15} /> Registrar compra
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => changeEntry("subscription")}>
+            <Repeat2 size={15} /> Assinatura
+          </Button>
+          {(!card.mixed || card.mine) && (
+            <Button size="sm" variant="ghost" aria-expanded={csv} onClick={() => setCsv(!csv)}>
+              <FileUp size={15} />
+              {csv ? "Fechar extrato" : "Importar CSV"}
+            </Button>
+          )}
+        </div>
+      )}
+      {canAdd && entry === "purchase" && <Purchase {...editor} finance={finance} />}
+      {canAdd && entry === "subscription" && <SubscriptionForm {...editor} />}
+      {receipt && (
+        <p role="status" className="cc-preview">
+          {receipt}
+        </p>
+      )}
+
+      {canAdd && csv && (!card.mixed || card.mine) && cycles && (
+        <Statement card={card} from={from} cycles={cycles} show={(m) => setMonth(m)} />
+      )}
+      <div className="bc-row bc-between cc-months">
+        <h3 className="cc-title">
+          <CalendarDays size={18} />
+          Faturas por mês
+        </h3>
+        <div className="bc-row cc-browse">
+          <label>
+            A partir de
+            <input
+              type="month"
+              min="2000-01"
+              max="2099-12"
+              value={from}
+              onChange={(e) => {
+                if (e.target.value && e.target.validity.valid) {
+                  setFrom(e.target.value)
+                  setMonth("")
+                }
+              }}
+            />
+          </label>
+          {!!timeline?.length && (
+            <div className="cc-steps">
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="Fatura anterior"
+                title="Fatura anterior"
+                disabled={activeIndex <= 0}
+                onClick={() => setMonth(timeline[activeIndex - 1].month)}
+              >
+                <ChevronLeft size={16} />
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="Próxima fatura"
+                title="Próxima fatura"
+                disabled={activeIndex < 0 || activeIndex === timeline.length - 1}
+                onClick={() => setMonth(timeline[activeIndex + 1].month)}
+              >
+                <ChevronRight size={16} />
+              </Button>
             </div>
           )}
         </div>
+      </div>
+      {!timeline ? (
+        <p>Consultando…</p>
+      ) : !cycle ? (
+        <p className="cc-panel">
+          Nenhuma fatura neste período. Para consultar meses anteriores, altere o mês inicial.
+        </p>
+      ) : (
+        <>
+          {timeline.some((t) => t.forecastIncomplete) && (
+            <p role="alert">
+              Previsão parcial. Consulte um período menor ou confira os lançamentos.
+            </p>
+          )}
+          <nav ref={strip} className="cc-strip cc-invoices" aria-label="Escolher fatura">
+            {timeline.map((c) => (
+              <button
+                type="button"
+                key={c.month}
+                aria-pressed={cycle.month === c.month}
+                data-kind={
+                  c.cycle?.status === "paid"
+                    ? "paid"
+                    : c.total > 0 && c.dueDate < today
+                      ? "late"
+                      : c.forecasts.length
+                        ? "forecast"
+                        : "active"
+                }
+                onClick={() => setMonth(c.month)}
+              >
+                {c.cycle?.status === "paid" ? (
+                  <CircleCheck size={16} />
+                ) : c.forecasts.length ? (
+                  <Clock3 size={16} />
+                ) : (
+                  <ReceiptText size={16} />
+                )}
+                <b>{brDate(c.dueDate)}</b>
+                <small>
+                  {c.cycle?.status !== "paid" && c.total > 0 && c.dueDate < today
+                    ? "Vencida"
+                    : c.total < 0
+                      ? "Crédito"
+                      : c.forecasts.length || !c.cycle
+                        ? "Prevista"
+                        : status[c.cycle.status]}{" "}
+                  · <strong>{money(c.total)}</strong>
+                </small>
+              </button>
+            ))}
+          </nav>
+          {cycle.cycle ? (
+            <Invoice
+              key={cycle.cycle._id}
+              card={card}
+              cycle={cycle.cycle}
+              today={today}
+              finance={finance}
+              forecasts={cycle.forecasts}
+            />
+          ) : (
+            <article className="cc-panel">
+              <h3>Assinaturas previstas</h3>
+              <ForecastRows forecasts={cycle.forecasts} />
+              {finance && card.payer === "company" && (
+                <Link
+                  className="bc-row cc-payables"
+                  href={"/financeiro?tab=payables&month=" + cycle.month}
+                >
+                  <Banknote size={16} /> Conferir em Contas a pagar <ChevronRight size={14} />
+                </Link>
+              )}
+            </article>
+          )}
+        </>
+      )}
+      {canAdd && <Subscriptions card={card} />}
+      <details className="cc-panel cc-settings">
+        <summary>
+          <Settings2 size={16} /> Dados do cartão <ChevronDown size={16} />
+        </summary>
+        <div>
+          <b>
+            {card.holderName} ·{" "}
+            {card.ownership === "personal"
+              ? card.mixed
+                ? "Pessoal misto"
+                : "Pessoal exclusivo"
+              : "Empresarial"}
+          </b>
+          <p>
+            Fecha no dia {card.closes} · vence no dia {card.due}
+            {card.budgetCents != null ? " · Limite empresarial " + money(card.budgetCents) : ""}
+          </p>
+        </div>
         {finance && (
           <details>
-            <summary>Dados e arquivamento</summary>
+            <summary>Editar dados e arquivar</summary>
             <CardForm organizationId={organizationId} members={members} card={card} />
             <Entry
               action={card.archived ? "Reativar cartão" : "Arquivar cartão"}
@@ -502,63 +784,7 @@ function Panel({
             </Entry>
           </details>
         )}
-      </div>
-      {canAdd && entry === "purchase" && <Purchase {...editor} finance={finance} />}
-      {canAdd && entry === "subscription" && <SubscriptionForm {...editor} />}
-      {receipt && (
-        <p role="status" className="cc-preview">
-          {receipt}
-        </p>
-      )}
-      {canAdd && <Subscriptions card={card} />}
-      {canAdd && csv && (!card.mixed || card.mine) && cycles && (
-        <Statement card={card} from={from} cycles={cycles} show={(m) => setMonth(m)} />
-      )}
-      <div className="bc-row bc-between">
-        <h3>Faturas e parcelas</h3>
-        <label>
-          A partir de
-          <input
-            type="month"
-            min="2000-01"
-            max="2099-12"
-            value={from}
-            onChange={(e) => {
-              if (e.target.value && e.target.validity.valid) {
-                setFrom(e.target.value)
-                setMonth("")
-              }
-            }}
-          />
-        </label>
-      </div>
-      {!cycles ? (
-        <p>Consultando…</p>
-      ) : !cycle ? (
-        <p className="cc-panel">
-          Nenhuma fatura neste período. Para consultar meses anteriores, altere o mês inicial.
-        </p>
-      ) : (
-        <>
-          <nav ref={strip} className="cc-strip" aria-label="Escolher fatura">
-            {cycles.map((c) => (
-              <button
-                type="button"
-                key={c._id}
-                aria-pressed={cycle._id === c._id}
-                onClick={() => setMonth(c.month)}
-              >
-                <ReceiptText size={17} />
-                <b>{brDate(c.dueDate)}</b>
-                <small>
-                  {c.total < 0 ? "Crédito" : status[c.status]} · {money(c.total)}
-                </small>
-              </button>
-            ))}
-          </nav>
-          <Invoice key={cycle._id} card={card} cycle={cycle} today={today} finance={finance} />
-        </>
-      )}
+      </details>
     </>
   )
 }
@@ -887,7 +1113,12 @@ function Subscriptions({ card }: { card: Card }) {
   const confirming = subscriptions?.some((item) => item._id === ending)
   return (
     <section className="cc-panel" aria-label="Assinaturas do cartão">
-      {!!subscriptions?.length && <h3>Assinaturas ativas</h3>}
+      {!!subscriptions?.length && (
+        <h3 className="cc-title">
+          <Repeat2 size={18} />
+          Assinaturas ativas
+        </h3>
+      )}
       {notice && <p role="status">{notice}</p>}
       {subscriptions?.map((item) => (
         <div className="cc-subscription" key={item._id}>
@@ -943,7 +1174,27 @@ function Subscriptions({ card }: { card: Card }) {
   )
 }
 
+function ForecastRows({ forecasts }: { forecasts: MonthView["forecasts"] }) {
+  if (!forecasts.length) return null
+  return (
+    <div className="cc-future">
+      {forecasts.map((f) => (
+        <div key={f.id}>
+          <Repeat2 size={16} />
+          <b>{f.title}</b>
+          <span>Prevista em {brDate(f.date)}</span>
+          <strong>{money(f.amount)}</strong>
+        </div>
+      ))}
+      <p>
+        O total previsto inclui estas assinaturas. Elas entram no valor a pagar na data de cada
+        cobrança.
+      </p>
+    </div>
+  )
+}
 function Invoice({
+  forecasts,
   card,
   cycle,
   today,
@@ -951,6 +1202,7 @@ function Invoice({
 }: {
   card: Card
   cycle: Cycle
+  forecasts: MonthView["forecasts"]
   today: string
   finance: boolean
 }) {
@@ -983,11 +1235,12 @@ function Invoice({
             ? "Solicitação de reembolso nº " + cycle._id.slice(-8)
             : card.alias + " · " + brDate(cycle.dueDate)}
         </h3>
-        <p>
-          {card.holderName} · {card.alias} ·{" "}
-          {closed && cycle.status === "draft" ? "Fechada · conferir" : status[cycle.status]} ·
-          Vencimento da fatura em {brDate(cycle.dueDate)}
-        </p>
+        {cycle.claimedOn && (
+          <p>
+            {card.holderName} · Vencimento em {brDate(cycle.dueDate)}
+          </p>
+        )}
+        {closed && cycle.status === "draft" && <p>Fatura fechada para conferência.</p>}
         {cycle.claimedOn && (
           <p>
             Pagamento do titular em {brDate(cycle.claimedOn)} · {cycle.reason} · Documento interno
@@ -997,19 +1250,21 @@ function Invoice({
         {cycle.reasonForReturn && <p className="bc-alert">{cycle.reasonForReturn}</p>}
         <div className="cc-totals">
           <span>
-            Fatura<strong>{money(cycle.total)}</strong>
+            <ReceiptText size={15} /> Já lançado<strong>{money(cycle.total)}</strong>
           </span>
           <span>
-            Pago pela empresa<strong>{money(cycle.paidCents)}</strong>
+            <CircleCheck size={15} /> Pago pela empresa<strong>{money(cycle.paidCents)}</strong>
           </span>
           <span>
+            <Wallet size={15} />
             {cycle.total < 0 ? "Crédito" : "Em aberto"}
             <strong>{money(Math.abs(cycle.total - cycle.paidCents))}</strong>
           </span>
         </div>
+        <ForecastRows forecasts={forecasts} />
         {info.truncated && <p role="alert">Detalhamento parcial. Revise antes de confirmar.</p>}
         <div className="cc-scroll">
-          <table>
+          <table className="cc-lines" aria-label="Lançamentos da fatura">
             <thead>
               <tr>
                 <th>Compra</th>
@@ -1024,7 +1279,19 @@ function Invoice({
                 <tr key={l._id}>
                   <td>{brDate(l.date)}</td>
                   <td>
-                    {l.title} {l.stock && <small> · Mercadoria</small>}
+                    <b>{l.title}</b>{" "}
+                    {l.stock && (
+                      <small className="cc-badge">
+                        <ShoppingBag size={12} />
+                        Revenda
+                      </small>
+                    )}{" "}
+                    {l.recurring && (
+                      <small className="cc-badge cc-monthly">
+                        <Repeat2 size={12} />
+                        Assinatura
+                      </small>
+                    )}
                     {l.legacyId && <small> · Vinculada</small>}
                     {l.fileId && (
                       <>
@@ -1040,13 +1307,14 @@ function Invoice({
                         type="button"
                         size="sm"
                         variant="ghost"
+                        title="Ajustar parcelas"
                         aria-label={"Ajustar parcelas de " + l.title}
                         onClick={() => {
                           setNotice("")
                           setEditing(l._id)
                         }}
                       >
-                        Ajustar parcelas
+                        <Settings2 size={15} />
                       </Button>
                     )}
                     {!!l.credited && <small> · Estorno de {money(l.credited)}</small>}
@@ -1054,7 +1322,7 @@ function Invoice({
                   <td>
                     {l.installment}/{l.count}
                   </td>
-                  <td>{money(l.interest)}</td>
+                  <td data-zero={l.interest === 0}>{money(l.interest)}</td>
                   <td>{money(l.amount)}</td>
                 </tr>
               ))}
@@ -1214,7 +1482,11 @@ function Invoice({
       )}
       {finance && !personal && !cycle.paidCents && (
         <details>
-          <summary>Anexar fatura empresarial</summary>
+          <summary>
+            <Paperclip size={15} />
+            Anexar fatura empresarial
+            <ChevronDown size={15} />
+          </summary>
           <p>Ao substituir a fatura, será preciso pedir nova aprovação.</p>
           <Entry
             action="Anexar"
@@ -1232,7 +1504,11 @@ function Invoice({
       )}
       {finance && !!creditable.length && (
         <details>
-          <summary>Registrar estorno</summary>
+          <summary>
+            <RotateCcw size={15} />
+            Registrar estorno
+            <ChevronDown size={15} />
+          </summary>
           <p>
             Informe a fatura em que o crédito foi lançado. Para uma fatura paga ou reembolso
             enviado, use o próximo ciclo disponível.
@@ -1283,7 +1559,11 @@ function Invoice({
       )}
       {info.imports.length > 0 && (
         <details>
-          <summary>Histórico do extrato</summary>
+          <summary>
+            <History size={15} />
+            Histórico do extrato
+            <ChevronDown size={15} />
+          </summary>
           {info.imports.map((i) => (
             <div className="bc-row bc-between" key={i._id}>
               <p>
@@ -1304,8 +1584,10 @@ function Invoice({
       )}
       {finance && cycle.billId && (
         <Link
-          className="bc-row"
-          href={"/financeiro?tab=payables&month=" + cycle.billDueDate?.slice(0, 7)}
+          className="bc-row cc-payables"
+          href={
+            "/financeiro?tab=payables&month=" + (cycle.billDueDate ?? cycle.dueDate).slice(0, 7)
+          }
         >
           <Banknote size={16} /> Conferir em Contas a pagar <ChevronRight size={14} />
         </Link>
