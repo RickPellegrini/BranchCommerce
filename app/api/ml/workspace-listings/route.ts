@@ -1,7 +1,6 @@
 import { verifyOwnListing } from "@/lib/mercadolivre/catalog-facts"
 import { z } from "zod"
-import { api } from "@/convex/_generated/api"
-import { getConvexHttpClient } from "@/lib/auth/convex-http"
+import { marketplaceAccess } from "@/lib/mercadolivre/workspace-access"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
 import {
@@ -72,13 +71,11 @@ export async function GET(request: Request) {
       q.length > 100
     )
       return jsonError("Filtro inválido.", 400)
-    const client = await getConvexHttpClient({ requireAuth: true })
     stage = "tenant"
-    const current = await client.query(api.organizations.getCurrent, {})
-    if (!current || current.organization._id !== query.get("organizationId"))
-      return jsonError("Empresa não selecionada.", 403)
+    const access = await marketplaceAccess(query.get("organizationId"))
+    if (!access) return jsonError("Empresa não selecionada.", 403)
     stage = "connection"
-    const connection = await getValidMlConnection(userId, current.organization._id)
+    const connection = await getValidMlConnection(userId, access.organizationId)
     stage = "provider"
     const params = new URLSearchParams({ status, limit: "20", offset: String(offset) })
     if (catalog) params.set("catalog_listing", "true")
@@ -111,7 +108,7 @@ export async function GET(request: Request) {
       return [
         {
           ...rest,
-          ...(verifyCatalog
+          ...(verifyCatalog && access.reports
             ? {
                 available_quantity: available_quantity ?? null,
                 verification: verifyOwnListing(row.body, connection.mlUserId),
@@ -150,10 +147,41 @@ export async function GET(request: Request) {
         }),
       )
     }
+    stage = "tenant"
+    if (!(await access.stillCurrent()))
+      return jsonError("Acesso alterado. Recarregue a página.", 403)
     return jsonOk({
-      organizationId: current.organization._id,
+      organizationId: access.organizationId,
       paging: page.paging,
-      listings: listings.map((row) => ({ ...row, competition: competition.get(row.id) ?? null })),
+      listings: listings.map((row) => {
+        const contest = competition.get(row.id) ?? null
+        if (access.reports) return { ...row, competition: contest }
+        // Keep public offer prices and the catalog position. Never include sales
+        // counts, verification data or the seller's price-to-win recommendation.
+        return {
+          id: row.id,
+          title: row.title,
+          sku: row.sku,
+          status: row.status,
+          secure_thumbnail: row.secure_thumbnail,
+          permalink: row.permalink,
+          catalog_listing: row.catalog_listing,
+          catalog_product_id: row.catalog_product_id,
+          listing_type_id: row.listing_type_id,
+          shipping: row.shipping,
+          hasVariations: row.hasVariations,
+          price: row.price,
+          currency_id: row.currency_id,
+          competition: contest && {
+            item_id: contest.item_id,
+            catalog_product_id: contest.catalog_product_id,
+            status: contest.status,
+            current_price: contest.current_price,
+            currency_id: contest.currency_id,
+            winner: contest.winner,
+          },
+        }
+      }),
       complete: new Set(listings.map((x) => x.id)).size === page.results.length,
       fetchedAt: new Date().toISOString(),
     })

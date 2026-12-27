@@ -1,0 +1,215 @@
+.bc-ops-sidebar {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  gap: 14px;
+  padding: 20px 14px 14px;
+}
+.bc-ops-sidebar .bc-nav a,
+.bc-ops-sidebar .bc-side-bottom a {
+  padding: 8px 11px;
+}
+.ops-group {
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  color: #b7cdb3;
+  text-transform: uppercase;
+  font-weight: 650;
+  margin: 9px 11px 4px;
+}
+.ops-mobile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ops-menu-trigger {
+  display: none;
+}
+.ops-bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px;
+  color: var(--bc-accent);
+}
+.ops-bell span {
+  position: absolute;
+  top: -3px;
+  right: -6px;
+  min-width: 18px;
+  text-align: center;
+  border-radius: 12px;
+  background: var(--bc-accent);
+  color: var(--bc-panel);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 4px;
+}
+.ops-overview,
+.ops-filters,
+.ops-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+}
+.ops-overview > a,
+.ops-overview > button,
+.ops-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--bc-line);
+  background: var(--bc-panel);
+  border-radius: 12px;
+  padding: 16px;
+}
+.ops-overview :is(svg, strong),
+.ops-link {
+  color: var(--bc-accent);
+}
+.ops-overview svg {
+  flex: none;
+}
+.ops-overview strong {
+  margin-left: auto;
+}
+.ops-overview :is(a, button):hover,
+.ops-overview [aria-pressed="true"] {
+  background: var(--bc-soft);
+  border-color: var(--bc-accent);
+}
+.ops-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ops-filters label,
+.ops-copy label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  font-weight: 550;
+}
+.ops-line {
+  border-top: 1px solid var(--bc-line);
+  margin-top: 8px;
+}
+.ops-toggle {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  grid-template-columns: minmax(160px, 2fr) repeat(4, minmax(85px, 1fr)) 20px;
+  gap: 8px;
+  text-align: left;
+  padding: 16px 8px;
+  overflow-wrap: anywhere;
+}
+.ops-toggle:hover,
+.ops-toggle[aria-expanded="true"] {
+  background: var(--bc-soft);
+}
+.ops-toggle .bc-tag {
+  justify-self: start;
+}
+.ops-toggle .bc-subtle {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ops-detail {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  padding: 16px;
+  background: var(--bc-bg);
+  border-radius: 0 0 12px 12px;
+}
+.ops-copy {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ops-copy label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ops-copy :is(textarea, select, input):not([type="checkbox"]),
+.ops-filters :is(input, select) {
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  padding: 9px 11px;
+  border-radius: 8px;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+.ops-copy input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--bc-accent);
+}
+.ops-file {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ops-file + .ops-file {
+  margin-top: 8px;
+}
+.bc-ops-sidebar :focus-visible,
+.ops-toggle:focus-visible,
+.ops-overview :focus-visible,
+.ops-bell:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (max-width: 1100px) {
+  .ops-toggle {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 900px) {
+  .bc-ops-sidebar {
+    position: static;
+    height: auto;
+    padding: 14px 16px;
+    display: flex;
+    gap: 12px;
+    overflow: visible;
+  }
+  .bc-ops-sidebar[data-open="false"] :is(.bc-nav, .bc-side-bottom) {
+    display: none;
+  }
+  .bc-ops-sidebar[data-open="true"] :is(.bc-nav, .bc-side-bottom) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    align-items: start;
+  }
+  .ops-menu-trigger {
+    display: inline-flex;
+    padding: 9px;
+    border-radius: 8px;
+    border: 1px solid #56755d;
+  }
+}
+@media (max-width: 520px) {
+  .ops-toggle {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .ops-toggle > *:first-child {
+    grid-column: 1/-1;
+  }
+  .ops-detail {
+    padding: 12px;
+  }
+  .ops-overview {
+    gap: 8px;
+  }
+}
+@media (max-width: 480px) {
+  .bc-app .bc-header {
+    height: auto;
+    min-height: 60px;
+  }
+}

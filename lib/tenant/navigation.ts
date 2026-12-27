@@ -1,0 +1,69 @@
+import type { OrganizationRole } from "@/convex/tenant"
+export type OperationsPage =
+  | "queue"
+  | "suppliers"
+  | "purchases"
+  | "stock"
+  | "receipts"
+  | "full"
+  | "automation"
+  | "cards"
+  | "reimbursements"
+  | "files"
+export type WorkspacePage =
+  | OperationsPage
+  | "settings"
+  | "home"
+  | "finance"
+  | "administrative"
+  | "mercadolivre"
+  | "branchhunter"
+  | "calculator"
+  | "connections"
+const sections: Record<OrganizationRole, ReadonlyArray<WorkspacePage>> = {
+  owner: [],
+  admin: [],
+  finance: [
+    "queue",
+    "finance",
+    "cards",
+    "reimbursements",
+    "files",
+    "administrative",
+    "purchases",
+    "home",
+    "mercadolivre",
+  ],
+  purchasing: ["suppliers", "purchases", "receipts", "queue"],
+  stock: ["stock", "receipts", "full", "queue"],
+  operator: ["mercadolivre", "calculator", "branchhunter"],
+  viewer: ["mercadolivre", "calculator", "branchhunter"],
+}
+export const routes = {
+  home: "/dashboard",
+  queue: "/pendencias",
+  administrative: "/administrativo",
+  mercadolivre: "/mercado-livre",
+  finance: "/financeiro",
+  stock: "/estoque",
+  receipts: "/recebimentos",
+  suppliers: "/fornecedores",
+  purchases: "/compras",
+  full: "/envios-full",
+  automation: "/reposicao",
+  cards: "/cartoes",
+  reimbursements: "/reembolsos",
+  files: "/arquivo-operacional",
+  settings: "/organizacoes",
+  branchhunter: "/branch-hunter",
+  calculator: "/calculadora",
+  connections: "/mercado-livre",
+} as const
+export function allowedPage(role: OrganizationRole, page: WorkspacePage) {
+  return role === "owner" || role === "admin" || sections[role]?.includes(page) === true
+}
+export function landing(role: OrganizationRole): WorkspacePage {
+  if (role === "owner" || role === "admin") return "home"
+  if (role === "finance") return "finance"
+  return sections[role][0]
+}

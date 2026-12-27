@@ -2,7 +2,8 @@ import { v } from "convex/values"
 
 import type { Id } from "./_generated/dataModel"
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
-import { requireActiveOrg, requireOrgPermission, type OrganizationPermission } from "./tenant"
+import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
+import { hasOrgPermission, requireOrgPermission, type OrganizationPermission } from "./tenant"
 
 const MAX_ADMIN_DOCUMENT_BYTES = 10 * 1024 * 1024
 
@@ -145,17 +146,23 @@ type DocumentCtx = QueryCtx | MutationCtx
 type DocumentScope = {
   userId: string
   organizationId: Id<"organizations">
+  canViewProofs: boolean
 }
 
 async function resolveDocumentScope(
   ctx: DocumentCtx,
-  permission?: OrganizationPermission,
+  permission: OrganizationPermission,
   organizationId?: Id<"organizations">,
 ): Promise<DocumentScope> {
-  const activeOrg = permission
-    ? await requireOrgPermission(ctx, permission, organizationId)
-    : await requireActiveOrg(ctx, organizationId)
-  return { userId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
+  const activeOrg = await requireOrgPermission(ctx, permission)
+  if (organizationId && organizationId !== activeOrg.organizationId) {
+    throw new Error("Empresa não selecionada.")
+  }
+  return {
+    userId: activeOrg.authUserId,
+    organizationId: activeOrg.organizationId,
+    canViewProofs: hasOrgPermission(activeOrg.role, "reports:view"),
+  }
 }
 
 function belongsToDocumentScope(
@@ -201,12 +208,13 @@ export const listDocuments = query({
       )
       .collect()
 
-    const administrativeDocuments = documents.map((document) => ({
-      ...document,
-      source: "administrative" as const,
-    }))
+    const administrativeDocuments = documents.map(({ storageId, storagePath, ...document }) => {
+      void storageId
+      void storagePath
+      return { ...document, source: "administrative" as const }
+    })
 
-    if (status === "archived") {
+    if (status === "archived" || !scope.canViewProofs) {
       return administrativeDocuments.sort((a, b) => b.createdAt - a.createdAt)
     }
 
@@ -218,7 +226,8 @@ export const listDocuments = query({
     const proofDocuments = await Promise.all(
       paymentProofs.map(async (attachment) => {
         const transaction = await ctx.db.get(attachment.transactionId)
-        const description = transaction?.description
+        if (!transaction || !belongsToDocumentScope(transaction, scope)) return null
+        const description = transaction.description
           ? `Comprovante do lancamento: ${transaction.description}`
           : "Comprovante anexado no Financeiro."
 
@@ -227,7 +236,7 @@ export const listDocuments = query({
           _creationTime: attachment._creationTime,
           userId: attachment.userId,
           organizationId: attachment.organizationId,
-          title: transaction?.description
+          title: transaction.description
             ? `Comprovante - ${transaction.description}`
             : attachment.fileName,
           description,
@@ -235,7 +244,6 @@ export const listDocuments = query({
           fileName: attachment.fileName,
           fileType: attachment.mimeType,
           fileSize: attachment.byteSize,
-          storageId: attachment.storageId as Id<"_storage">,
           uploadedBy: "Financeiro",
           tags: ["pagamento", "comprovante", "financeiro"],
           createdAt: attachment.createdAt,
@@ -244,12 +252,14 @@ export const listDocuments = query({
           source: "payment_proof" as const,
           attachmentId: attachment._id,
           transactionId: attachment.transactionId,
-          transactionDate: transaction?.date,
+          transactionDate: transaction.date,
         }
       }),
     )
 
-    return [...administrativeDocuments, ...proofDocuments].sort((a, b) => b.createdAt - a.createdAt)
+    return [...administrativeDocuments, ...proofDocuments.filter((proof) => proof !== null)].sort(
+      (a, b) => b.createdAt - a.createdAt,
+    )
   },
 })
 
@@ -262,7 +272,8 @@ export const getDocumentUrl = query({
   handler: async (ctx, args) => {
     const scope = await resolveDocumentScope(ctx, "documents:view", args.organizationId)
     const document = await getOwnedDocument(ctx, args.documentId, scope)
-    return await ctx.storage.getUrl(document.storageId)
+    if (document.status === "archived") return null
+    return privateFileUrl("administrative", scope.organizationId, document._id)
   },
 })
 
@@ -291,6 +302,14 @@ export const registerDocument = mutation({
     if (args.fileSize <= 0 || args.fileSize > MAX_ADMIN_DOCUMENT_BYTES) {
       throw new Error("Arquivo acima do limite de 10 MB.")
     }
+    await assertNewFile(
+      ctx,
+      args.storageId,
+      args.fileSize,
+      args.fileType,
+      fileName,
+      "administrative",
+    )
 
     const now = Date.now()
     return await ctx.db.insert("administrativeDocuments", {
@@ -364,7 +383,9 @@ export const deleteDocument = mutation({
   handler: async (ctx, args) => {
     const scope = await resolveDocumentScope(ctx, "documents:manage", args.organizationId)
     const document = await getOwnedDocument(ctx, args.documentId, scope)
-    await ctx.storage.delete(document.storageId)
+    if (await isOnlyFileReference(ctx, document.storageId, document._id)) {
+      await ctx.storage.delete(document.storageId)
+    }
     await ctx.db.delete(args.documentId)
   },
 })

@@ -45,7 +45,7 @@ export const MAX_ADMIN_DOCUMENT_BYTES = 10 * 1024 * 1024
 export const ADMIN_DOCUMENT_ACCEPT_ATTR =
   ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,application/pdf,image/png,image/jpeg,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-export function isAcceptedAdminDocument(file: File): boolean {
+export function isAcceptedAdminDocument(file: Pick<File, "name" | "type">): boolean {
   const name = file.name.toLowerCase()
   if (name.endsWith(".pdf")) return !file.type || file.type === "application/pdf"
   if (name.endsWith(".png")) return !file.type || file.type === "image/png"

@@ -140,7 +140,7 @@
  <button class="action" type="button" id="offerHistoryToggle" aria-controls="offerHistory" aria-expanded="false" hidden>Histórico</button>
  <button type="button" class="action" id="offerHelpToggle" aria-controls="offerHelp" aria-expanded="false" aria-label="Como ler as ofertas">?</button>
  </div>
- <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. O número sem prefixo é o limite de compra observado ou o estoque confirmado da sua conta. “Mín.” indica o mínimo verificado e “100+” significa que a oferta aceitou 100 unidades. “Est.” indica a quantidade publicada no anúncio. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
+ <div id="offerHelp" hidden><b>Estoque</b> · Vermelho até 3 unidades, amarelo de 4 a 9 e verde a partir de 10. Azul indica que a quantidade pode cair em mais de uma faixa. O número sem prefixo é o limite de compra observado ou o estoque confirmado da sua conta. “Disp.” indica oferta disponível sem contagem. “Lim.” indica até onde a compra foi aceita antes de um bloqueio de entrega ou do botão. “Mín.” indica o mínimo da própria oferta. A quantidade em teste aparece no cabeçalho e no rodapé e não confirma o estoque. “Est.” indica a quantidade publicada no anúncio. O estoque físico pode variar. Passe o mouse para ver a origem.<br><b>Logística</b> · Exibimos a modalidade informada para cada anúncio. O prazo e a opção de retirada não identificam a postagem. O filtro Flex também inclui ofertas com Envios Turbo. ME2 indica Mercado Envios quando o tipo específico não foi informado. O contador indica quantas ofertas exibidas têm modalidade específica. Passe o mouse na coluna para ver a fonte ou o motivo da falta de confirmação.<br>A coroa marca a liderança confirmada e a estrela, a oferta principal exibida para você. As vendas da loja são separadas das unidades vendidas por anúncio.</div>
  <div id="offerHistory" hidden><strong>Últimas 6 horas neste navegador</strong> · Mudanças observadas ao consultar este produto.
  <div id="offerHistoryList"></div><button type="button" class="action" id="clearHistory">Apagar histórico deste produto</button></div>
  <div class="scroll"><p id="offerEmpty" hidden>Nenhuma oferta com esses filtros.</p>
@@ -606,19 +606,19 @@
       trace?.(itemId, sellerId ? "listing_seller" : "listing_unknown")
       const meta = availability.get(itemId)
       const matched = meta?.price === value / 100 ? meta : null
-      const ignoreMain =
+      const variationConflict =
         (availability.has(itemId) && !matched) || url.searchParams.has("variation_id")
       const declaredItem = card.getAttribute("data-item-id")
       const rowOwner = card.getAttribute("data-seller-id")
       const invalidOwner =
         rowOwner != null &&
         (!/^[1-9]\d{0,17}$/.test(rowOwner) || (sellerId && rowOwner !== sellerId))
+      const ignoreMain = Boolean(
+        variationConflict || invalidOwner || (declaredItem && declaredItem !== itemId),
+      )
+      const refusal = stockTools.refusal(card, doc === document)
       const ignoreShipping =
-        ignoreMain ||
-        invalidOwner ||
-        (declaredItem && declaredItem !== itemId) ||
-        url.searchParams.has("pdp_filters") ||
-        (sellerIds.length && !sellerId)
+        ignoreMain || url.searchParams.has("pdp_filters") || (sellerIds.length && !sellerId)
       const row = {
         delivery,
         handlingDays: ignoreShipping ? null : handlingTime(card, doc === document),
@@ -626,18 +626,13 @@
         payment,
         sales,
         ignoreMain,
-        canBuy: !ignoreMain && !!stockTools.buyable(card, doc === document, selected),
-        deliveryBlocked:
-          !!card.querySelector(
-            'button.ui-pdp-action--primary[disabled],button.ui-pdp-action--primary[aria-disabled="true"]',
-          ) &&
-          /não podemos enviar este produto para sua localização atual/iu.test(
-            card.textContent.replace(/\s+/g, " "),
-          ),
+        canBuy: !ignoreMain && !refusal && !!stockTools.buyable(card, doc === document, selected),
+        refusal,
+        deliveryBlocked: refusal === "delivery",
         publicUnits:
           ignoreMain || matched?.stockConflict
             ? null
-            : stockTools.fromCard(card, doc === document, matched, selected),
+            : stockTools.fromCard(card, doc === document, matched, refusal ? null : selected),
         inStock: !ignoreMain && !!matched && !matched.stockConflict,
         itemId,
         nickname,
@@ -1286,27 +1281,34 @@
         const level = (n) => (n <= 3 ? "low" : n < 10 ? "medium" : "high")
         const limit = minimum ? Infinity : (upper ?? lower)
         const color = !raw ? "unknown" : level(lower) === level(limit) ? level(lower) : "partial"
-        const text = q.capped
-          ? raw + "+"
-          : raw
-            ? (minimum ? "Mín. " : estimated ? "Est. " : "") + raw
-            : "—"
-        const css = "units " + color
-        const hint = q.hint || "Sem confirmação para esta oferta"
+        const available = q.style === "stockMuted" && minimum && raw === "1"
+        const text =
+          q.style === "purchaseCeiling"
+            ? "Lim. " + raw
+            : available
+              ? "Disp."
+              : raw
+                ? (minimum ? "Mín. " : estimated ? "Est. " : "") + raw
+                : "—"
+        const css = "units " + (q.style === "purchaseCeiling" ? "partial" : color)
+        const hint = available
+          ? "Disponível, sem contagem confirmada para este anúncio. " + (q.hint ?? "")
+          : q.hint || "Sem confirmação para esta oferta"
         if (chip.className !== css) chip.className = css
         if (chip.title !== hint || chip.textContent !== text) {
           chip.textContent = text
           chip.title = hint
-          chip.ariaLabel =
-            (q.style === "stockChecked"
-              ? "Limite de compra observado de "
-              : minimum
-                ? "Mínimo verificado de "
-                : estimated
-                  ? "Estimativa de "
-                  : "") +
-            (raw ? raw + " un. " : "") +
-            hint
+          chip.ariaLabel = available
+            ? hint
+            : (q.style === "stockChecked"
+                ? "Limite de compra observado de "
+                : minimum
+                  ? "Mínimo verificado de "
+                  : estimated
+                    ? "Estimativa de "
+                    : "") +
+              (raw ? raw + " un. " : "") +
+              hint
         }
       }
       function updateStock(note, quantity) {

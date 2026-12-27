@@ -151,6 +151,7 @@ export function WorkspaceDocuments({
         d.source === "payment_proof" && d.attachmentId
           ? await client.query(api.finance.getAttachmentUrl, {
               userId,
+              organizationId,
               attachmentId: d.attachmentId,
             })
           : await client.query(api.administrativeDocuments.getDocumentUrl, {
@@ -456,7 +457,7 @@ export function WorkspaceDocuments({
                     <td>
                       <div className="bc-row">
                         <Button size="sm" variant="outline" onClick={() => void download(d)}>
-                          <FileText size={14} /> Abrir
+                          <FileText size={14} /> Baixar
                         </Button>
                         {d.source !== "payment_proof" && (
                           <>

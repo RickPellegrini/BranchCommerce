@@ -13,8 +13,6 @@ type Sales = {
     id: string | number
     status?: string | null
     date_created?: string | null
-    total_amount?: number | null
-    currency_id?: string | null
     order_items?: { item: { id?: string | null; title?: string | null } }[] | null
   }[]
 }
@@ -91,7 +89,7 @@ export function WorkspaceSales({
                   <tr>
                     <th>Produto</th>
                     <th>Status</th>
-                    <th>Total</th>
+                    <th>Data do pedido</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -104,11 +102,8 @@ export function WorkspaceSales({
                         <OrderStatus status={r.status} />
                       </td>
                       <td>
-                        {r.total_amount != null && r.currency_id
-                          ? r.total_amount.toLocaleString("pt-BR", {
-                              style: "currency",
-                              currency: r.currency_id,
-                            })
+                        {r.date_created
+                          ? new Date(r.date_created).toLocaleDateString("pt-BR")
                           : "—"}
                       </td>
                     </tr>

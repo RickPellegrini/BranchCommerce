@@ -1,4 +1,5 @@
 import type { FinancialCategory, FinancialTransaction } from "@/lib/finance/types"
+import { countsInCash } from "./cash"
 
 function escapeCsvCell(value: string): string {
   if (value.includes(";") || value.includes('"') || value.includes("\n")) {
@@ -28,6 +29,7 @@ export function exportTransactionsToCsv(
 
   const lines = [header.join(";")]
   for (const t of rows) {
+    if (!countsInCash(t)) continue
     const cat = categoryById.get(t.categoryId)?.name ?? ""
     const pay = t.paymentMethod ?? ""
     const inst =

@@ -32,9 +32,11 @@ type Orders = {
 export function WorkspaceMarketplace({
   organizationId,
   managers,
+  canViewReports,
 }: {
   organizationId: Id<"organizations">
   managers: boolean
+  canViewReports: boolean
 }) {
   const requestedTab = useSyncExternalStore(
     () => () => {},
@@ -153,7 +155,7 @@ export function WorkspaceMarketplace({
                     <th>Produto</th>
                     <th>Status</th>
                     <th>Data</th>
-                    <th className="pr-4 text-right">Total</th>
+                    {canViewReports && <th className="pr-4 text-right">Total</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -170,14 +172,16 @@ export function WorkspaceMarketplace({
                           ? new Date(order.date_created).toLocaleDateString("pt-BR")
                           : "—"}
                       </td>
-                      <td className="pr-4 text-right whitespace-nowrap">
-                        {order.total_amount != null && order.currency_id
-                          ? order.total_amount.toLocaleString("pt-BR", {
-                              style: "currency",
-                              currency: order.currency_id,
-                            })
-                          : "—"}
-                      </td>
+                      {canViewReports && (
+                        <td className="pr-4 text-right whitespace-nowrap">
+                          {order.total_amount != null && order.currency_id
+                            ? order.total_amount.toLocaleString("pt-BR", {
+                                style: "currency",
+                                currency: order.currency_id,
+                              })
+                            : "—"}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

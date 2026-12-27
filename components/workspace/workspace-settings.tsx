@@ -9,14 +9,16 @@ import { Button, Input, Section, PageHeader } from "./primitives"
 import { CompanyLogoSettings } from "./company-logo"
 import { MarketplaceCostSettings } from "./marketplace-cost-settings"
 import { IntegrationCard } from "./integration-card"
+import { OpsPreferences } from "./ops-workspace"
 
-type Role = "owner" | "admin" | "finance" | "stock" | "operator" | "viewer"
+type Role = "owner" | "admin" | "finance" | "stock" | "purchasing" | "operator" | "viewer"
 const roles: Record<Role, string> = {
   owner: "Proprietário",
   admin: "Administrador",
   finance: "Financeiro",
-  stock: "Estoque (legado)",
-  operator: "Operador",
+  stock: "Operador de estoque",
+  purchasing: "Compras",
+  operator: "Operador comercial",
   viewer: "Somente leitura",
 }
 export function WorkspaceSettings({
@@ -90,6 +92,7 @@ export function WorkspaceSettings({
         <p className="bc-subtle">{roles[role]}</p>
       </Section>
       <IntegrationCard key={organizationId} organizationId={organizationId} managers={managers} />
+      {managers && <OpsPreferences organizationId={organizationId} />}
       {(managers || role === "finance") && (
         <MarketplaceCostSettings organizationId={organizationId} />
       )}
@@ -187,6 +190,8 @@ export function WorkspaceSettings({
               >
                 {(
                   [
+                    "stock",
+                    "purchasing",
                     "viewer",
                     "operator",
                     "finance",
@@ -262,8 +267,8 @@ export function WorkspaceSettings({
                                 .filter(
                                   (r) =>
                                     r === m.role ||
-                                    (r !== "stock" &&
-                                      (role === "owner" || !["admin", "owner"].includes(r))),
+                                    role === "owner" ||
+                                    !["admin", "owner"].includes(r),
                                 )
                                 .map((r) => (
                                   <option key={r} value={r}>

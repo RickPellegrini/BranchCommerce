@@ -1,11 +1,13 @@
-import { v } from "convex/values"
+import { ConvexError, v } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 
 import { mutation, query } from "./_generated/server"
 import { validatePayable } from "./payables"
+import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
+import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
-import type { Id } from "./_generated/dataModel"
+import type { Doc, Id } from "./_generated/dataModel"
 import type { MutationCtx, QueryCtx } from "./_generated/server"
 import {
   requireActiveOrg,
@@ -34,6 +36,13 @@ async function resolveFinanceScope(
 
 function belongsToFinanceScope(doc: { organizationId: Id<"organizations"> }, scope: FinanceScope) {
   return doc.organizationId === scope.organizationId
+}
+
+async function checkDocumentAccess(ctx: FinanceCtx, scope: FinanceScope, write = false) {
+  const current = await requireOrgPermission(ctx, write ? "documents:manage" : "documents:view")
+  if (current.organizationId !== scope.organizationId) {
+    throw new Error("A empresa selecionada mudou. Reabra o documento.")
+  }
 }
 
 export const getDashboardData = query({
@@ -76,6 +85,7 @@ export const getDashboardData = query({
       return true
     })
 
+    await checkDocumentAccess(ctx, scope)
     const attachmentRows = await ctx.db
       .query("transactionAttachments")
       .withIndex("by_organization", (queryBuilder) =>
@@ -83,12 +93,19 @@ export const getDashboardData = query({
       )
       .collect()
 
-    const transactionAttachments = await Promise.all(
-      attachmentRows.map(async (row) => ({
-        ...row,
-        url: await ctx.storage.getUrl(row.storageId as Id<"_storage">),
-      })),
-    )
+    const visibleIds = new Set(filteredTransactions.map((tx) => tx._id))
+    const transactionAttachments = attachmentRows
+      .filter((row) => visibleIds.has(row.transactionId))
+      .map((row) => ({
+        _id: row._id,
+        transactionId: row.transactionId,
+        organizationId: row.organizationId,
+        fileName: row.fileName,
+        byteSize: row.byteSize,
+        mimeType: row.mimeType,
+        createdAt: row.createdAt,
+        url: privateFileUrl("payment_proof", scope.organizationId, row._id),
+      }))
 
     const returns = await ctx.db
       .query("transactionReturns")
@@ -102,7 +119,10 @@ export const getDashboardData = query({
       transactions: filteredTransactions,
       bills,
       transactionAttachments,
-      transactionReturns: returns,
+      transactionReturns: returns.map(({ proofStorageId, ...record }) => ({
+        ...record,
+        hasProof: Boolean(proofStorageId),
+      })),
     }
   },
 })
@@ -116,12 +136,21 @@ export const addCategory = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
+    const name = args.name.trim()
+    if (!name) throw new ConvexError("Informe a categoria.")
+    const existing = await ctx.db
+      .query("categories")
+      .withIndex("by_organization_and_kind_and_name", (q) =>
+        q.eq("organizationId", scope.organizationId).eq("kind", args.kind).eq("name", name),
+      )
+      .first()
+    if (existing) return existing._id
     const timestamp = Date.now()
     return ctx.db.insert("categories", {
       userId: scope.userId,
       organizationId: scope.organizationId,
       createdByUserId: scope.userId,
-      name: args.name,
+      name,
       kind: args.kind,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -164,8 +193,118 @@ function guardPayableEntry(transaction: { payableId?: Id<"bills"> }) {
   if (transaction.payableId) throw new Error("Gerencie este lançamento em Contas a pagar.")
 }
 
+type NewTransaction = Omit<Doc<"transactions">, "_id" | "_creationTime">
+
+// An intent can create a single manual entry or an entire credit plan, atomically.
+// Receipts outlive individual installments. Replaying a deleted plan must not restore it.
+async function writeOnce(
+  ctx: MutationCtx,
+  scope: FinanceScope,
+  operation: "manual" | "expense",
+  requestId: string | undefined,
+  entries: NewTransaction[],
+) {
+  const isPlan = isCreditExpense(entries[0])
+  if (requestId !== undefined) {
+    if (!/^[a-zA-Z0-9:_-]{1,128}$/.test(requestId))
+      throw new ConvexError("Identificador de lançamento inválido.")
+    const receipt = await ctx.db
+      .query("financeRequests")
+      .withIndex("by_organization_and_createdByUserId_and_requestId", (q) =>
+        q
+          .eq("organizationId", scope.organizationId)
+          .eq("createdByUserId", scope.userId)
+          .eq("requestId", requestId),
+      )
+      .unique()
+    if (receipt) {
+      const original = await Promise.all(receipt.transactionIds.map((id) => ctx.db.get(id)))
+      const fields = [
+        "kind",
+        "date",
+        "amount",
+        "description",
+        "categoryId",
+        "origin",
+        "expenseType",
+        "periodicity",
+        "paymentMethod",
+        "installmentCount",
+        "installmentIndex",
+        "linkedSourceTransactionId",
+      ] as const
+      if (
+        receipt.operation !== operation ||
+        original.length !== entries.length ||
+        original.some(
+          (tx, i) =>
+            !tx ||
+            tx.organizationId !== scope.organizationId ||
+            tx.createdByUserId !== scope.userId ||
+            (!isPlan && tx.payStatus !== entries[i].payStatus) ||
+            fields.some((k) => tx[k] !== entries[i][k]),
+        )
+      )
+        throw new ConvexError(
+          "Solicitação já processada. Confira os lançamentos antes de tentar novamente.",
+        )
+      return { transactionIds: receipt.transactionIds, planId: original[0]?.installmentPlanId }
+    }
+  }
+  const transactionIds: Id<"transactions">[] = []
+  let planId: string | undefined
+  for (const entry of entries) {
+    const id = await ctx.db.insert("transactions", { ...entry, installmentPlanId: planId })
+    transactionIds.push(id)
+    // Equal purchases may be distinct. Use the first generated ID, never amount or date.
+    if (isPlan && !planId) {
+      planId = `credit_${id}`
+      await ctx.db.patch(id, { installmentPlanId: planId })
+    }
+  }
+  if (requestId !== undefined) {
+    await ctx.db.insert("financeRequests", {
+      organizationId: scope.organizationId,
+      createdByUserId: scope.userId,
+      operation,
+      requestId,
+      transactionIds,
+    })
+  }
+  return { transactionIds, planId }
+}
+
+function validateMoneyAndDate(amount: number, value: string) {
+  if (
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    amount > 999999999.99 ||
+    Math.round(amount * 100) / 100 !== amount
+  )
+    throw new ConvexError("Valor deve ser maior que zero e ter até duas casas decimais.")
+  if (
+    !/^20\d{2}-\d{2}-\d{2}$/.test(value) ||
+    !Number.isFinite(Date.parse(value)) ||
+    new Date(value).toISOString().slice(0, 10) !== value
+  )
+    throw new ConvexError("Data do lançamento inválida.")
+}
+
+function guardDirectCredit(input: Partial<NewTransaction>) {
+  if (
+    (input.paymentMethod === "credit" && input.kind === "expense") ||
+    input.installmentPlanId != null ||
+    input.installmentCount != null ||
+    input.installmentIndex != null
+  )
+    throw new ConvexError(
+      "Use o parcelamento de crédito e faça a baixa pela fatura em Contas a pagar.",
+    )
+}
+
 export const addTransaction = mutation({
   args: {
+    requestId: v.optional(v.string()),
     userId: v.optional(v.string()),
     organizationId: v.optional(v.id("organizations")),
     kind: v.union(v.literal("income"), v.literal("expense")),
@@ -194,9 +333,7 @@ export const addTransaction = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
-    if (!Number.isFinite(args.amount) || args.amount <= 0) {
-      throw new Error("Valor deve ser maior que zero.")
-    }
+    validateMoneyAndDate(args.amount, args.date)
     if (!args.description.trim()) {
       throw new Error("Descricao obrigatoria.")
     }
@@ -210,30 +347,33 @@ export const addTransaction = mutation({
       if (!source || !belongsToFinanceScope(source, scope))
         throw new Error("Lançamento de origem não encontrado.")
       guardPayableEntry(source)
+      if (args.kind === "expense" && isCreditExpense(source))
+        throw new ConvexError("Quite a parcela pela fatura em Contas a pagar.")
     }
+    guardDirectCredit(args)
     const now = Date.now()
-    return ctx.db.insert("transactions", {
-      userId: scope.userId,
-      organizationId: scope.organizationId,
-      createdByUserId: scope.userId,
-      kind: args.kind,
-      amount: args.amount,
-      date: args.date,
-      description: args.description.trim(),
-      categoryId: args.categoryId,
-      origin: args.origin,
-      expenseType: args.expenseType,
-      periodicity: args.periodicity,
-      createdAt: now,
-      ...(args.paymentMethod !== undefined && { paymentMethod: args.paymentMethod }),
-      ...(args.installmentPlanId !== undefined && { installmentPlanId: args.installmentPlanId }),
-      ...(args.installmentIndex !== undefined && { installmentIndex: args.installmentIndex }),
-      ...(args.installmentCount !== undefined && { installmentCount: args.installmentCount }),
-      ...(args.payStatus !== undefined && { payStatus: args.payStatus }),
-      ...(args.linkedSourceTransactionId !== undefined && {
-        linkedSourceTransactionId: args.linkedSourceTransactionId,
-      }),
-    })
+    const result = await writeOnce(ctx, scope, "manual", args.requestId, [
+      {
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
+        kind: args.kind,
+        amount: args.amount,
+        date: args.date,
+        description: args.description.trim(),
+        categoryId: args.categoryId,
+        origin: args.origin,
+        expenseType: args.expenseType,
+        periodicity: args.periodicity,
+        createdAt: now,
+        ...(args.paymentMethod !== undefined && { paymentMethod: args.paymentMethod }),
+        ...(args.payStatus !== undefined && { payStatus: args.payStatus }),
+        ...(args.linkedSourceTransactionId !== undefined && {
+          linkedSourceTransactionId: args.linkedSourceTransactionId,
+        }),
+      },
+    ])
+    return result.transactionIds[0]
   },
 })
 
@@ -267,9 +407,7 @@ export const updateTransaction = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
-    if (!Number.isFinite(args.amount) || args.amount <= 0) {
-      throw new Error("Valor deve ser maior que zero.")
-    }
+    validateMoneyAndDate(args.amount, args.date)
     if (!args.description.trim()) {
       throw new Error("Descricao obrigatoria.")
     }
@@ -278,6 +416,8 @@ export const updateTransaction = mutation({
       throw new Error("Lancamento nao encontrado.")
     }
     guardPayableEntry(transaction)
+    guardDirectCredit(transaction)
+    guardDirectCredit({ ...args, paymentMethod: args.paymentMethod ?? transaction.paymentMethod })
 
     const category = await ctx.db.get(args.categoryId)
     if (!category || !belongsToFinanceScope(category, scope) || category.kind !== args.kind) {
@@ -294,9 +434,6 @@ export const updateTransaction = mutation({
       expenseType: args.expenseType,
       periodicity: args.periodicity,
       ...(args.paymentMethod !== undefined && { paymentMethod: args.paymentMethod }),
-      ...(args.installmentPlanId !== undefined && { installmentPlanId: args.installmentPlanId }),
-      ...(args.installmentIndex !== undefined && { installmentIndex: args.installmentIndex }),
-      ...(args.installmentCount !== undefined && { installmentCount: args.installmentCount }),
       ...(args.payStatus !== undefined && { payStatus: args.payStatus }),
     })
   },
@@ -304,14 +441,18 @@ export const updateTransaction = mutation({
 
 async function deleteAttachmentsForTransaction(
   ctx: MutationCtx,
+  scope: FinanceScope,
   transactionId: Id<"transactions">,
 ) {
   const rows = await ctx.db
     .query("transactionAttachments")
     .withIndex("by_transaction", (q) => q.eq("transactionId", transactionId))
     .collect()
+  if (rows.length) await checkDocumentAccess(ctx, scope, true)
   for (const row of rows) {
-    await ctx.storage.delete(row.storageId as Id<"_storage">)
+    if (!belongsToFinanceScope(row, scope)) throw new Error("Vínculo de anexo inválido.")
+    if (await isOnlyFileReference(ctx, row.storageId, row._id))
+      await ctx.storage.delete(row.storageId as Id<"_storage">)
     await ctx.db.delete(row._id)
   }
 }
@@ -354,7 +495,7 @@ async function deleteOneTransaction(
     await ctx.db.delete(creditOfReturn._id)
   }
 
-  await deleteAttachmentsForTransaction(ctx, transactionId)
+  await deleteAttachmentsForTransaction(ctx, scope, transactionId)
   await ctx.db.delete(transactionId)
 }
 
@@ -425,6 +566,8 @@ export const addBill = mutation({
     ) {
       throw new Error("Categoria invalida para esta conta.")
     }
+    if (args.kind === "payable" && args.status === "paid")
+      throw new Error("A baixa exige aprovação em Contas a pagar.")
     if (args.kind === "payable") validatePayable({ ...args, type: "other", note: "" })
 
     const timestamp = Date.now()
@@ -458,7 +601,7 @@ export const updateBillStatus = mutation({
       throw new Error("Conta nao encontrada.")
     }
 
-    if (bill.type || bill.paidOn || bill.cashTransactionId)
+    if (bill.kind === "payable" || bill.type || bill.paidOn || bill.cashTransactionId)
       throw new Error("Gerencie esta conta em Contas a pagar.")
     await ctx.db.patch(args.billId, {
       status: args.status,
@@ -515,7 +658,8 @@ export const ensureEcommerceSetup = mutation({
 export const generateAttachmentUploadUrl = mutation({
   args: { userId: v.optional(v.string()) },
   handler: async (ctx) => {
-    await resolveFinanceScope(ctx, "finance:manage")
+    const scope = await resolveFinanceScope(ctx, "finance:manage")
+    await checkDocumentAccess(ctx, scope, true)
     return await ctx.storage.generateUploadUrl()
   },
 })
@@ -532,6 +676,7 @@ export const registerTransactionAttachment = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
+    await checkDocumentAccess(ctx, scope, true)
     const tx = await ctx.db.get(args.transactionId)
     if (!tx || !belongsToFinanceScope(tx, scope)) {
       throw new Error("Lancamento nao encontrado.")
@@ -550,9 +695,26 @@ export const registerTransactionAttachment = mutation({
       .withIndex("by_dedupe_key", (q) => q.eq("dedupeKey", dedupeKey))
       .first()
     if (existing) {
+      if (
+        !belongsToFinanceScope(existing, scope) ||
+        existing.transactionId !== args.transactionId ||
+        existing.storageId !== args.storageId
+      ) {
+        throw new Error(
+          "Já existe um comprovante com esse nome e tamanho. Confira o arquivo antes de enviar outro.",
+        )
+      }
       return existing._id
     }
 
+    await assertNewFile(
+      ctx,
+      args.storageId,
+      args.byteSize,
+      args.mimeType,
+      args.fileName,
+      "payment_proof",
+    )
     const now = Date.now()
     return await ctx.db.insert("transactionAttachments", {
       userId: scope.userId,
@@ -577,12 +739,14 @@ export const getAttachmentUrl = query({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "reports:view", args.organizationId)
+    await checkDocumentAccess(ctx, scope)
     const row = await ctx.db.get(args.attachmentId)
     if (!row || !belongsToFinanceScope(row, scope)) {
       return null
     }
-    const url = await ctx.storage.getUrl(row.storageId as Id<"_storage">)
-    return url
+    const transaction = await ctx.db.get(row.transactionId)
+    if (!transaction || !belongsToFinanceScope(transaction, scope)) return null
+    return privateFileUrl("payment_proof", scope.organizationId, row._id)
   },
 })
 
@@ -594,11 +758,16 @@ export const deleteTransactionAttachment = mutation({
   },
   handler: async (ctx, args) => {
     const scope = await resolveFinanceScope(ctx, "finance:manage", args.organizationId)
+    await checkDocumentAccess(ctx, scope, true)
     const row = await ctx.db.get(args.attachmentId)
     if (!row || !belongsToFinanceScope(row, scope)) {
       throw new Error("Anexo nao encontrado.")
     }
-    await ctx.storage.delete(row.storageId as Id<"_storage">)
+    const transaction = await ctx.db.get(row.transactionId)
+    if (!transaction || !belongsToFinanceScope(transaction, scope))
+      throw new Error("Anexo não encontrado.")
+    if (await isOnlyFileReference(ctx, row.storageId, row._id))
+      await ctx.storage.delete(row.storageId as Id<"_storage">)
     await ctx.db.delete(args.attachmentId)
   },
 })
@@ -606,6 +775,7 @@ export const deleteTransactionAttachment = mutation({
 /** Compra/despesa com Pix, Debito ou Credito (parcelas). Dedupe por plano+indice. */
 export const addExpenseWithPayment = mutation({
   args: {
+    requestId: v.optional(v.string()),
     userId: v.optional(v.string()),
     organizationId: v.optional(v.id("organizations")),
     amount: v.number(),
@@ -633,9 +803,7 @@ export const addExpenseWithPayment = mutation({
     if (!category || !belongsToFinanceScope(category, scope) || category.kind !== "expense") {
       throw new Error("Categoria de despesa invalida.")
     }
-    if (!Number.isFinite(args.amount) || args.amount <= 0) {
-      throw new Error("Valor deve ser maior que zero.")
-    }
+    validateMoneyAndDate(args.amount, args.date)
     if (!args.description.trim()) {
       throw new Error("Descricao obrigatoria.")
     }
@@ -643,52 +811,46 @@ export const addExpenseWithPayment = mutation({
     const now = Date.now()
 
     if (args.paymentMethod === "credit") {
-      const count = Math.min(24, Math.max(1, Math.floor(args.installmentCount ?? 1)))
-      const first = firstDayOfIsoMonth(args.firstChargeDate ?? args.date)
-      const desc = args.description.trim()
-      const planId = `credit_${scope.organizationId}_${args.categoryId}_${args.amount}_${first}_${count}_${desc}`
+      const count = args.installmentCount ?? 1
       const totalCents = Math.round(args.amount * 100)
+      if (!Number.isInteger(count) || count < 1 || count > 24 || count > totalCents)
+        throw new ConvexError("Escolha de 1 a 24 parcelas de pelo menos um centavo.")
+      const firstDate = args.firstChargeDate ?? args.date
+      validateMoneyAndDate(args.amount, firstDate)
+      const first = firstDayOfIsoMonth(firstDate)
       const baseCents = Math.floor(totalCents / count)
       const remainderCents = totalCents % count
-      const ids: Id<"transactions">[] = []
-
-      for (let i = 1; i <= count; i += 1) {
-        const existing = await ctx.db
-          .query("transactions")
-          .withIndex("by_organization_plan_index", (q) =>
-            q
-              .eq("organizationId", scope.organizationId)
-              .eq("installmentPlanId", planId)
-              .eq("installmentIndex", i),
-          )
-          .first()
-        if (existing) {
-          ids.push(existing._id)
-          continue
-        }
-
-        const due = addMonthsIsoDate(first, i - 1)
-        const id = await ctx.db.insert("transactions", {
+      const entries = Array.from(
+        { length: count },
+        (_, i): NewTransaction => ({
           userId: scope.userId,
           organizationId: scope.organizationId,
           createdByUserId: scope.userId,
           kind: "expense",
-          amount: (baseCents + (i <= remainderCents ? 1 : 0)) / 100,
-          date: due,
-          description: `${desc} — Parcela ${i} de ${count}`,
+          amount: (baseCents + (i < remainderCents ? 1 : 0)) / 100,
+          date: addMonthsIsoDate(first, i),
+          description: `${args.description.trim()} — Parcela ${i + 1} de ${count}`,
           categoryId: args.categoryId,
           expenseType: args.expenseType,
           periodicity: args.periodicity,
           createdAt: now,
           paymentMethod: "credit",
-          installmentPlanId: planId,
-          installmentIndex: i,
+          installmentIndex: i + 1,
           installmentCount: count,
           payStatus: "pending",
-        })
-        ids.push(id)
-      }
-      return { kind: "installments" as const, planId, transactionIds: ids }
+        }),
+      )
+      if (entries[count - 1].date > "2099-12-31")
+        throw new ConvexError("A última parcela deve ser até 2099.")
+      const { planId, transactionIds } = await writeOnce(
+        ctx,
+        scope,
+        "expense",
+        args.requestId,
+        entries,
+      )
+      if (!planId) throw new ConvexError("Não foi possível identificar o parcelamento.")
+      return { kind: "installments" as const, planId, transactionIds }
     }
 
     const pay =
@@ -698,22 +860,24 @@ export const addExpenseWithPayment = mutation({
           ? ("paid" as const)
           : ("none" as const)
 
-    const id = await ctx.db.insert("transactions", {
-      userId: scope.userId,
-      organizationId: scope.organizationId,
-      createdByUserId: scope.userId,
-      kind: "expense",
-      amount: args.amount,
-      date: args.date,
-      description: args.description.trim(),
-      categoryId: args.categoryId,
-      expenseType: args.expenseType,
-      periodicity: args.periodicity,
-      createdAt: now,
-      paymentMethod: args.paymentMethod,
-      payStatus: pay,
-    })
-    return { kind: "single" as const, transactionIds: [id] }
+    const { transactionIds } = await writeOnce(ctx, scope, "expense", args.requestId, [
+      {
+        userId: scope.userId,
+        organizationId: scope.organizationId,
+        createdByUserId: scope.userId,
+        kind: "expense",
+        amount: args.amount,
+        date: args.date,
+        description: args.description.trim(),
+        categoryId: args.categoryId,
+        expenseType: args.expenseType,
+        periodicity: args.periodicity,
+        createdAt: now,
+        paymentMethod: args.paymentMethod,
+        payStatus: pay,
+      },
+    ])
+    return { kind: "single" as const, transactionIds }
   },
 })
 
@@ -730,6 +894,8 @@ export const markInstallmentPaid = mutation({
       throw new Error("Lancamento nao encontrado.")
     }
     guardPayableEntry(tx)
+    if (tx.payStatus === "paid") return
+    if (isCreditExpense(tx)) throw new ConvexError("Quite a parcela pela fatura em Contas a pagar.")
     await ctx.db.patch(args.transactionId, {
       payStatus: "paid",
     })
@@ -749,6 +915,7 @@ export const startReturnForTransaction = mutation({
     ),
     note: v.string(),
     proofStorageId: v.optional(v.string()),
+    proofFileName: v.optional(v.string()),
     productId: v.optional(v.id("stockProducts")),
     creditAmount: v.number(),
   },
@@ -759,6 +926,38 @@ export const startReturnForTransaction = mutation({
       throw new Error("Lancamento origem nao encontrado.")
     }
     guardPayableEntry(source)
+    if (
+      source.kind !== "expense" ||
+      source.payStatus === "pending" ||
+      !Number.isFinite(args.creditAmount) ||
+      args.creditAmount <= 0 ||
+      args.creditAmount > source.amount
+    ) {
+      throw new Error("Confira o gasto quitado e o valor do crédito.")
+    }
+    if (args.productId) {
+      await requireOrgPermission(ctx, "stock:manage", scope.organizationId)
+      const product = await ctx.db.get(args.productId)
+      if (!product || !belongsToFinanceScope(product, scope))
+        throw new Error("Produto não encontrado.")
+    }
+    if (args.proofStorageId !== undefined) {
+      await checkDocumentAccess(ctx, scope, true)
+      const id = ctx.db.system.normalizeId("_storage", args.proofStorageId)
+      const meta = id && (await ctx.db.system.get("_storage", id))
+      const mime = meta?.contentType?.split(";")[0].trim().toLowerCase()
+      const extension = mime === "application/pdf" ? "pdf" : mime?.split("/")[1]
+      const fileName = args.proofFileName?.trim() || (extension && `comprovante.${extension}`)
+      if (!meta || !fileName) throw new Error("Comprovante inválido.")
+      await assertNewFile(
+        ctx,
+        args.proofStorageId,
+        meta.size,
+        mime ?? "",
+        fileName,
+        "payment_proof",
+      )
+    }
 
     const dup = await ctx.db
       .query("transactionReturns")
@@ -856,7 +1055,7 @@ export const getWorkspaceSummary = query({
     ) {
       throw new Error("Periodo invalido.")
     }
-    const [categories, transactions] = await Promise.all([
+    const [categories, records] = await Promise.all([
       ctx.db
         .query("categories")
         .withIndex("by_organization", (q) => q.eq("organizationId", scope.organizationId))
@@ -872,7 +1071,11 @@ export const getWorkspaceSummary = query({
         .order("desc")
         .take(2001),
     ])
-    const complete = transactions.length <= 2000
+    // The read limit applies before separating commitments. A hidden installment
+    // must never make a truncated period appear complete.
+    const complete = records.length <= 2000
+    const transactions = records.filter(countsInCash)
+    const pending = records.filter(isPendingCredit)
     const sum = (kind: "income" | "expense") =>
       transactions
         .filter((t) => t.kind === kind)
@@ -898,7 +1101,33 @@ export const getWorkspaceSummary = query({
           })
         : []
     return {
+      pendingCredit: complete
+        ? {
+            count: pending.length,
+            amount: pending.reduce((sum, t) => sum + Math.round(t.amount * 100), 0) / 100,
+          }
+        : null,
+      hasPaidCredit: transactions.some(isPaidCredit),
       categoryTotals,
+      dreTotals: categoryTotals.flatMap((c) => {
+        const matching = transactions.filter((t) => t.categoryId === c.id && t.kind === c.kind)
+        const stock = matching.reduce((n, t) => n + (t.stockCents ?? 0), 0)
+        const fees = matching.reduce((n, t) => n + (t.feeCents ?? 0), 0)
+        const other = Math.round(c.amount * 100) - stock - fees
+        return [
+          ...(other ? [{ ...c, amount: other / 100 }] : []),
+          ...(fees
+            ? [
+                {
+                  ...c,
+                  id: c.id + "-fees",
+                  name: "Encargos de cartão · " + c.name,
+                  amount: fees / 100,
+                },
+              ]
+            : []),
+        ]
+      }),
       income,
       expense,
       result:
@@ -912,12 +1141,13 @@ export const getWorkspaceSummary = query({
   },
 })
 
-/** Reactive pagination for all historical transactions in the selected period. */
+/** The raw history remains available in getDashboardData. */
 export const listWorkspaceTransactions = query({
   args: {
     organizationId: v.id("organizations"),
     startDate: v.string(),
     endDate: v.string(),
+    pendingCreditOnly: v.optional(v.boolean()),
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, args) => {
@@ -928,7 +1158,7 @@ export const listWorkspaceTransactions = query({
       args.startDate > args.endDate
     )
       throw new Error("Periodo invalido.")
-    return ctx.db
+    const result = await ctx.db
       .query("transactions")
       .withIndex("by_organization_date", (q) =>
         q
@@ -938,6 +1168,12 @@ export const listWorkspaceTransactions = query({
       )
       .order("desc")
       .paginate(args.paginationOpts)
+    // Keep the indexed page's cursor and isDone even when all its rows belong
+    // to the other view. A later page may contain more posted movements.
+    return {
+      ...result,
+      page: result.page.filter(args.pendingCreditOnly ? isPendingCredit : countsInCash),
+    }
   },
 })
 
@@ -1033,6 +1269,24 @@ export const getListingCosts = query({
           )
           .order("desc")
           .first()
+        const latest = await ctx.db
+          .query("supplyCostVersions")
+          .withIndex("by_organizationId_and_itemId", (q) =>
+            q.eq("organizationId", org.organizationId).eq("itemId", listing.itemId),
+          )
+          .order("desc")
+          .first()
+        const weighted =
+          latest &&
+          !latest.detached &&
+          (!current || current.updatedAt <= latest.effectiveAt) &&
+          (!listing.sku || listing.sku.trim().toUpperCase() === latest.sku)
+            ? latest
+            : null
+        const overrides =
+          current?.sku && weighted && current.sku.trim().toUpperCase() !== weighted.sku
+            ? null
+            : current
         const candidates =
           legacy.length > 2000
             ? []
@@ -1054,16 +1308,27 @@ export const getListingCosts = query({
             : null
         return {
           itemId: listing.itemId,
-          current: current
+          current: weighted
             ? {
-                sku: current.sku ?? null,
-                unitCost: current.unitCost,
-                validFrom: current.validFrom,
-                packaging: current.packaging ?? null,
-                taxRate: current.taxRate ?? null,
-                flexCost: current.flexCost ?? null,
+                sku: listing.sku ?? weighted.sku,
+                unitCost: weighted.unitCost,
+                validFrom: new Intl.DateTimeFormat("sv-SE", {
+                  timeZone: "America/Sao_Paulo",
+                }).format(new Date(weighted.effectiveAt)),
+                packaging: overrides?.packaging ?? null,
+                taxRate: overrides?.taxRate ?? null,
+                flexCost: overrides?.flexCost ?? null,
               }
-            : null,
+            : current
+              ? {
+                  sku: current.sku ?? null,
+                  unitCost: current.unitCost,
+                  validFrom: current.validFrom,
+                  packaging: current.packaging ?? null,
+                  taxRate: current.taxRate ?? null,
+                  flexCost: current.flexCost ?? null,
+                }
+              : null,
           legacy: values.length === 1 ? values[0] : null,
           conflict: values.length > 1,
           reference: reference?.unitCost ?? null,
@@ -1174,16 +1439,38 @@ export const getProductCostHistory = query({
       .query("productCostVersions")
       .withIndex("by_org_item_date", (q) => q.eq("organizationId", org.organizationId))
       .take(5001)
-    if (rows.length > 5000) return null
-    return rows.map(({ itemId, sku, validFrom, unitCost, packaging, taxRate, flexCost }) => ({
-      itemId,
-      sku,
-      validFrom,
-      unitCost,
-      packaging: packaging ?? null,
-      taxRate: taxRate ?? null,
-      flexCost: flexCost ?? null,
-    }))
+    const automatic = await ctx.db
+      .query("supplyCostVersions")
+      .withIndex("by_organizationId", (q) => q.eq("organizationId", org.organizationId))
+      .order("desc")
+      .take(5001)
+    if (rows.length > 5000 || automatic.length > 5000) return null
+    const localDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" })
+    return [
+      ...rows.map(
+        ({ itemId, sku, validFrom, unitCost, packaging, taxRate, flexCost, updatedAt }) => ({
+          itemId,
+          sku,
+          validFrom,
+          unitCost,
+          packaging: packaging ?? null,
+          taxRate: taxRate ?? null,
+          flexCost: flexCost ?? null,
+          updatedAt,
+        }),
+      ),
+      ...automatic.map(({ itemId, sku, effectiveAt, unitCost, detached }) => ({
+        itemId,
+        sku,
+        validFrom: localDate.format(new Date(effectiveAt)),
+        unitCost,
+        packaging: null,
+        taxRate: null,
+        flexCost: null,
+        effectiveAt,
+        detached,
+      })),
+    ]
   },
 })
 

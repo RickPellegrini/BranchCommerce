@@ -6,6 +6,7 @@ export const organizationRoles = [
   "admin",
   "finance",
   "stock",
+  "purchasing",
   "operator",
   "viewer",
 ] as const
@@ -16,6 +17,7 @@ export type OrganizationPermission =
   | "marketplace:view"
   | "documents:view"
   | "stock:manage"
+  | "purchases:manage"
   | "integrations:manage"
   | "documents:manage"
   | "reports:view"
@@ -38,6 +40,7 @@ const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermissi
     "marketplace:view",
     "documents:view",
     "stock:manage",
+    "purchases:manage",
     "integrations:manage",
     "documents:manage",
     "reports:view",
@@ -49,6 +52,7 @@ const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermissi
     "marketplace:view",
     "documents:view",
     "stock:manage",
+    "purchases:manage",
     "integrations:manage",
     "documents:manage",
     "reports:view",
@@ -62,7 +66,8 @@ const rolePermissions: Record<OrganizationRole, ReadonlySet<OrganizationPermissi
     "documents:view",
     "documents:manage",
   ]),
-  stock: new Set(["stock:manage", "marketplace:view"]),
+  stock: new Set(["stock:manage"]),
+  purchasing: new Set(["purchases:manage"]),
   operator: new Set(["marketplace:view"]),
   viewer: new Set(["marketplace:view"]),
 }

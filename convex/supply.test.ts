@@ -1,0 +1,475 @@
+/// <reference types="vite/client" />
+// Generated test fixtures only. All records belong to a disposable synthetic database.
+import { convexTest } from "convex-test"
+import { describe, expect, it } from "vitest"
+import { api } from "./_generated/api"
+import { salesPage, summarizeSales } from "../lib/mercadolivre/workspace-sales-summary"
+import { summarizeCompleted } from "../lib/mercadolivre/completed-sales"
+import { summarizeProductCosts } from "../lib/mercadolivre/product-costs"
+import type { Id } from "./_generated/dataModel"
+import schema from "./schema"
+import { allocateFreight, syncLinkedCost } from "./supply"
+import { requireActiveOrg, type OrganizationRole } from "./tenant"
+
+const modules = import.meta.glob("./**/*.ts")
+const when = "2025-02-04"
+function identity(subject: string) {
+  return {
+    subject,
+    issuer: "https://supply.example.test",
+    tokenIdentifier: "https://supply.example.test|" + subject,
+  }
+}
+async function fixture() {
+  const t = convexTest(schema, modules)
+  const owner = t.withIdentity(identity("owner"))
+  const organizationId = await owner.mutation(api.organizations.createOwned, { name: "Depósito" })
+  const scope = { organizationId }
+  async function add(role: OrganizationRole) {
+    const who = identity(role),
+      user = t.withIdentity(who)
+    await t.run((ctx) =>
+      ctx.db.insert("organizationMembers", {
+        organizationId,
+        authUserId: who.tokenIdentifier,
+        role,
+        status: "active",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    )
+    await user.mutation(api.organizations.setActive, scope)
+    return user
+  }
+  const [buyer, stock, finance, viewer] = await Promise.all([
+    add("purchasing"),
+    add("stock"),
+    add("finance"),
+    add("viewer"),
+  ])
+  async function file(kind: "invoice" | "evidence" | "proof" = "invoice", role = "stock") {
+    return t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(["%PDF-1.5"]))
+      return ctx.db.insert("opsFiles", {
+        ...scope,
+        kind,
+        storageId,
+        name: "doc.pdf",
+        author: identity(role).tokenIdentifier,
+        size: 8,
+      })
+    })
+  }
+  const productId = (await owner.mutation(api.supply.product, {
+    ...scope,
+    requestId: "sku",
+    sku: "test-a",
+    name: "Produto sintético A",
+    boxSize: 5,
+    unitCents: 12000,
+  })) as Id<"supplyInventory">
+  const get = async () => (await owner.query(api.supply.inventory, scope)).products[0]
+  async function count(count: number, version: number, requestId: string) {
+    return {
+      ...scope,
+      requestId,
+      productId,
+      version,
+      count,
+      boxes: true,
+      fileId: await file("evidence"),
+      reason: "Conferência",
+    }
+  }
+  const data = {
+    date: when,
+    channel: "Canal fictício A",
+    number: "102",
+    items: [{ productId, quantity: 5, unitCents: 10800 }],
+  }
+  return { t, owner, buyer, stock, finance, viewer, scope, file, productId, get, count, data }
+}
+
+describe("Operação da filial", () => {
+  it("separa o pedido, a chegada parcial e a cobrança, com média ponderada e NF reutilizável", async () => {
+    const { t, owner, buyer, stock, finance, scope, file, get, count, data } = await fixture()
+    await stock.mutation(api.supply.count, await count(2, 1, "abertura"))
+    await buyer.mutation(api.supply.purchase, { ...scope, requestId: "compra", data })
+    await expect(
+      buyer.mutation(api.supply.purchase, { ...scope, requestId: "outra", data }),
+    ).rejects.toThrow("já cadastrado")
+    expect(await get()).toMatchObject({ quantity: 10, incoming: 5, unitCost: 120 })
+    const order = (
+      await stock.query(api.supply.orders, {
+        ...scope,
+        paginationOpts: { cursor: null, numItems: 25 },
+      })
+    ).page[0]
+    expect(order.lines[0].unitCents).toBeUndefined()
+    const purchaseId = order._id,
+      lineId = order.lines[0]._id
+    const partial = {
+      ...scope,
+      requestId: "entrega",
+      purchaseId,
+      version: 1,
+      date: when,
+      invoiceNumber: "293",
+      fileId: await file(),
+      items: [{ lineId, good: 2, damaged: 0 }],
+    }
+    const first = await stock.mutation(api.supply.receive, partial)
+    expect(await stock.mutation(api.supply.receive, partial)).toBe(first)
+    expect(await get()).toMatchObject({
+      quantity: 12,
+      incoming: 3,
+      unitCost: 120,
+      pendingCost: true,
+    })
+    const reviewed = (
+      await buyer.query(api.supply.orders, {
+        ...scope,
+        paginationOpts: { cursor: null, numItems: 25 },
+      })
+    ).page[0]
+    expect(reviewed.invoices[0].fileId).toBe(partial.fileId)
+    expect(
+      (
+        await stock.query(api.supply.orders, {
+          ...scope,
+          paginationOpts: { cursor: null, numItems: 25 },
+        })
+      ).page[0].invoices[0].fileId,
+    ).toBeUndefined()
+    expect(reviewed.status).toBe("partial")
+    const payment = {
+      ...scope,
+      requestId: "finance",
+      purchaseId,
+      version: 2,
+      prices: [{ lineId, unitCents: 10800 }],
+      freightCents: 0,
+      method: "paid" as const,
+    }
+    await expect(buyer.mutation(api.supply.pricePurchase, payment)).rejects.toThrow()
+    await finance.mutation(api.supply.pricePurchase, payment)
+    expect(await get()).toMatchObject({ quantity: 12, unitCost: 118, pendingCost: false })
+    const rest = {
+      ...scope,
+      purchaseId,
+      requestId: "saldo",
+      version: 3,
+      date: when,
+      invoiceId: reviewed.invoices[0]._id,
+      items: [{ lineId, good: 3, damaged: 0 }],
+    }
+    await stock.mutation(api.supply.receive, rest)
+    expect(await get()).toMatchObject({ quantity: 15, incoming: 0, unitCost: 116 })
+    await expect(
+      stock.mutation(api.supply.receive, { ...rest, requestId: "repetida" }),
+    ).rejects.toThrow()
+    await expect(
+      owner.mutation(api.supply.pricePurchase, { ...payment, requestId: "dup", version: 4 }),
+    ).rejects.toThrow()
+    expect(await t.run((ctx) => ctx.db.query("bills").collect())).toMatchObject([
+      { amount: 540, recognitionOnly: true },
+    ])
+    expect(await t.run((ctx) => ctx.db.query("transactions").collect())).toHaveLength(0)
+  })
+  it("recebe diretamente, bloqueia avarias, rejeita arquivos alheios e desfaz a compra em caso de nota duplicada", async () => {
+    const { t, owner, stock, buyer, scope, file, get, productId } = await fixture()
+    const args = {
+      ...scope,
+      requestId: "avulsa",
+      date: when,
+      direct: { channel: "Canal fictício B", date: when, items: [{ productId, quantity: 3 }] },
+      items: [{ good: 2, damaged: 1 }],
+      invoiceNumber: "9",
+      invoiceKey: "1".repeat(44),
+    }
+    await expect(
+      stock.mutation(api.supply.receive, { ...args, fileId: await file("invoice", "owner") }),
+    ).rejects.toThrow("Anexo")
+    await expect(
+      stock.mutation(api.supply.receive, { ...args, fileId: await file("evidence") }),
+    ).rejects.toThrow("incompatível")
+    await stock.mutation(api.supply.receive, { ...args, fileId: await file() })
+    expect(await get()).toMatchObject({ quantity: 2, blocked: 1, pendingCost: true, incoming: 0 })
+    await expect(
+      stock.mutation(api.supply.receive, { ...args, requestId: "outra", fileId: await file() }),
+    ).rejects.toThrow("Nota já registrada")
+    await expect(
+      stock.mutation(api.supply.receive, {
+        ...args,
+        invoiceKey: undefined,
+        requestId: "sem-chave",
+        fileId: await file(),
+      }),
+    ).rejects.toThrow("Nota já registrada")
+    expect(
+      (
+        await owner.query(api.supply.orders, {
+          ...scope,
+          paginationOpts: { cursor: null, numItems: 25 },
+        })
+      ).page,
+    ).toHaveLength(1)
+    expect(
+      (
+        await buyer.query(api.supply.orders, {
+          ...scope,
+          paginationOpts: { cursor: null, numItems: 25 },
+        })
+      ).page,
+    ).toHaveLength(0)
+    const tasks = await t.run((ctx) => ctx.db.query("opsTasks").collect())
+    expect(tasks.map((t) => t.kind).sort()).toEqual(["discrepancy", "followup"])
+  })
+  it("ajusta por caixa com prova e versão, preserva histórico, respeita revisão opcional e separa permissões", async () => {
+    const { t, owner, buyer, finance, stock, viewer, get, scope, productId, count } =
+      await fixture()
+    const draft = await count(5, 1, "contar")
+    await expect(buyer.mutation(api.supply.count, draft)).rejects.toThrow()
+    await expect(finance.mutation(api.supply.count, draft)).rejects.toThrow()
+    await expect(viewer.query(api.supply.inventory, scope)).rejects.toThrow()
+    const movement = (await stock.mutation(api.supply.count, draft)) as Id<"supplyMovements">
+    expect(await get()).toMatchObject({ quantity: 25, version: 2 })
+    await expect(stock.mutation(api.supply.count, await count(4, 1, "outra"))).rejects.toThrow(
+      "saldo mudou",
+    )
+    expect((await stock.query(api.supply.inventory, scope)).products[0].unitCost).toBeUndefined()
+    expect((await buyer.query(api.supply.inventory, scope)).products[0].quantity).toBeNull()
+    await t.run((ctx) =>
+      ctx.db.insert("opsSettings", {
+        ...scope,
+        reviewAdjustments: false,
+        alertDays: [3],
+        changedBy: "owner",
+      }),
+    )
+    await stock.mutation(api.supply.count, {
+      ...(await count(4, 2, "correcao")),
+      corrects: movement,
+    })
+    const history = await owner.query(api.supply.movements, { ...scope, productId })
+    expect(history[0]).toMatchObject({ corrects: movement, before: 25, after: 20 })
+    expect(
+      (await stock.query(api.supply.movements, { ...scope, productId }))[0].fileId,
+    ).toBeUndefined()
+    expect(await t.run((ctx) => ctx.db.query("opsTasks").collect())).toHaveLength(1)
+  })
+  it("impede que uma conta consulte ou mova estoque de outra empresa", async () => {
+    const { t, scope, productId } = await fixture()
+    const outsider = t.withIdentity(identity("outsider"))
+    const organizationId = await outsider.mutation(api.organizations.createOwned, { name: "Outra" })
+    await expect(outsider.query(api.supply.inventory, scope)).rejects.toThrow()
+    await expect(
+      outsider.query(api.supply.movements, { organizationId, productId }),
+    ).rejects.toThrow()
+    await expect(
+      outsider.mutation(api.supply.purchase, {
+        organizationId,
+        requestId: "cross",
+        data: { channel: "Empresa de teste", date: when, items: [{ productId, quantity: 1 }] },
+      }),
+    ).rejects.toThrow()
+  })
+  it("deduplica CNPJ e códigos de fornecedor e cria parcelas uma única vez", async () => {
+    const { buyer, scope, owner, finance, t, data, productId } = await fixture()
+    const supplier = { ...scope, name: "Empresa de teste", registration: "00.000.000/0000-00" }
+    const supplierId = (await buyer.mutation(api.supply.supplier, {
+      ...supplier,
+      requestId: "loja",
+    })) as Id<"supplySuppliers">
+    await expect(
+      owner.mutation(api.supply.supplier, { ...supplier, requestId: "dupla" }),
+    ).rejects.toThrow("CNPJ")
+    const items = [
+      { productId, quantity: 2, code: "kit" },
+      { productId, quantity: 3, code: "KIT" },
+    ]
+    await buyer.mutation(api.supply.purchase, {
+      ...scope,
+      requestId: "compra",
+      data: { ...data, supplierId, items },
+    })
+    const other = (await owner.mutation(api.supply.product, {
+      ...scope,
+      requestId: "outra",
+      name: "B",
+      sku: "B",
+    })) as Id<"supplyInventory">
+    await expect(
+      buyer.mutation(api.supply.purchase, {
+        ...scope,
+        requestId: "extra",
+        data: { ...data, number: "3", supplierId, items: [{ ...items[0], productId: other }] },
+      }),
+    ).rejects.toThrow("Código")
+    const order = (
+      await finance.query(api.supply.orders, {
+        ...scope,
+        paginationOpts: { cursor: null, numItems: 25 },
+      })
+    ).page[0]
+    const price = {
+      ...scope,
+      requestId: "prices",
+      version: 1,
+      purchaseId: order._id,
+      method: "pending" as const,
+      dueDate: "2025-04-01",
+      installments: 2,
+      prices: order.lines.map((l) => ({ lineId: l._id, unitCents: 100 })),
+      freightCents: 1,
+      paidCents: 101,
+    }
+    await finance.mutation(api.supply.pricePurchase, price)
+    await finance.mutation(api.supply.pricePurchase, price)
+    const bills = await t.run((ctx) => ctx.db.query("bills").collect())
+    expect(bills).toHaveLength(3)
+    expect(bills.filter((b) => b.recognitionOnly)).toMatchObject([{ amount: 1.01 }])
+    expect(bills.filter((b) => !b.recognitionOnly).map((b) => b.amount)).toEqual([2, 2])
+    expect(bills.reduce((s, b) => s + Math.round(b.amount * 100), 0)).toBe(501)
+    expect((await owner.query(api.supply.suppliers, scope)).codes).toHaveLength(1)
+  })
+  it("congela somente o saldo migrado e transfere a referência unitária para o anúncio vinculado", async () => {
+    const { owner, scope, file } = await fixture()
+    const legacyId = await owner.mutation(api.stock.addProduct, {
+      userId: "owner",
+      name: "Produto sintético B",
+      sku: "TEST-B",
+      category: "Casa",
+      quantity: 7,
+      minStock: 2,
+      unitCost: 18,
+      mlItemId: "MLB123456",
+    })
+    const id = (await owner.mutation(api.supply.product, {
+      ...scope,
+      requestId: "legado",
+      name: "Produto sintético B",
+      sku: "test-b",
+      count: 7,
+      fileId: await file("evidence", "owner"),
+      legacyId,
+    })) as Id<"supplyInventory">
+    await expect(
+      owner.mutation(api.stock.addMovement, {
+        userId: "owner",
+        productId: legacyId,
+        type: "out",
+        quantity: 1,
+        date: when,
+      }),
+    ).rejects.toThrow("migrado")
+    await owner.run(async (ctx) => {
+      const p = await ctx.db.get(id)
+      if (p) await syncLinkedCost(ctx, await requireActiveOrg(ctx), p, "MLB654321", "")
+    })
+    const listings = [
+      { itemId: "MLB654321", sku: "TEST-B" },
+      { itemId: "MLB654321", sku: "OUTRO" },
+    ]
+    const result = await owner.query(api.finance.getListingCosts, { ...scope, listings })
+    expect(result.results[0].current?.unitCost).toBe(18)
+    expect(result.results[1].current).toBeNull()
+  })
+  it("rateia o frete com precisão de centavos e sem cobrar duas vezes", () => {
+    expect(
+      allocateFreight(
+        [
+          { quantity: 1, unitCents: 10 },
+          { quantity: 3, unitCents: 10 },
+        ],
+        100,
+      ),
+    ).toEqual([25, 75])
+    expect(
+      allocateFreight(
+        [
+          { quantity: 1, unitCents: 0 },
+          { quantity: 1, unitCents: 0 },
+        ],
+        1,
+      ),
+    ).toEqual([1, 0])
+  })
+})
+
+it("preserva o custo da venda entre duas entradas no mesmo dia e as exceções da embalagem", () => {
+  const itemId = "MLB123456",
+    sku = "TEST-A",
+    validFrom = "2026-12-04"
+  const summary = summarizeSales(
+    "2026-12",
+    salesPage.parse({
+      paging: { total: 2, offset: 0, limit: 50 },
+      results: [11, 14].map((h, i) => ({
+        id: i + 1,
+        status: "paid",
+        date_created: validFrom + "T" + h + ":00:00-03:00",
+        currency_id: "BRL",
+        total_amount: 300,
+        shipping: { id: i + 1 },
+        order_items: [
+          { quantity: 2, unit_price: 150, sale_fee: 5, item: { id: itemId, seller_sku: sku } },
+        ],
+      })),
+    }).results,
+    true,
+  )
+  const financial = summarizeCompleted(
+    summary,
+    new Map(
+      ["1", "2"].map((k) => [k, { status: "delivered", cost: 5, logisticType: "fulfillment" }]),
+    ),
+  )
+  const product = { itemId, sku, validFrom }
+  const prices = [
+    { ...product, unitCost: 120, effectiveAt: Date.parse(validFrom + "T10:00:00-03:00") },
+    { ...product, unitCost: 118, effectiveAt: Date.parse(validFrom + "T13:00:00-03:00") },
+  ]
+  const defaults = [{ validFrom, packaging: 0.5, taxRate: 4, flexCost: null }]
+  expect(summarizeProductCosts(summary, financial, prices, defaults)).toMatchObject({
+    details: { "1": { merchandise: 240, packaging: 1 }, "2": { merchandise: 236, packaging: 1 } },
+  })
+  const manual = { ...product, validFrom: "2026-12-01", unitCost: 100, packaging: 1.5 }
+  expect(summarizeProductCosts(summary, financial, [manual, ...prices], defaults)).toMatchObject({
+    details: { "1": { merchandise: 240, packaging: 3 }, "2": { merchandise: 236, packaging: 3 } },
+  })
+  expect(
+    summarizeProductCosts(summary, financial, [{ ...manual, sku: "OUTRO" }, ...prices], defaults),
+  ).toMatchObject({
+    details: { "1": { merchandise: 240, packaging: 1 }, "2": { merchandise: 236, packaging: 1 } },
+  })
+})
+it("conferência de caixa 100 → 95 → 96 é imediata, auditada e não altera saldo novamente quando revista", async () => {
+  const { t, owner, stock, scope, count, productId, get } = await fixture()
+  await stock.mutation(api.supply.count, await count(20, 1, "100"))
+  const change = await count(19, 2, "95")
+  const movement = (await stock.mutation(api.supply.count, change)) as Id<"supplyMovements">
+  await stock.mutation(api.supply.count, change)
+  const review = await t.run(async (ctx) =>
+    (await ctx.db.query("opsTasks").collect()).find((x) => x.ref === movement),
+  )
+  expect(review?.kind).toBe("adjustment")
+  if (!review) throw new Error("Ausência de revisão")
+  await owner.mutation(api.ops.decide, {
+    ...scope,
+    id: review._id,
+    version: review.version,
+    action: "resolve",
+    reason: "Conferido",
+  })
+  expect(await get()).toMatchObject({ quantity: 95 })
+  await stock.mutation(api.supply.count, {
+    ...(await count(96, 3, "96")),
+    boxes: false,
+    corrects: movement,
+  })
+  const history = await owner.query(api.supply.movements, { ...scope, productId })
+  expect(history).toHaveLength(3)
+  expect(history[0]).toMatchObject({ before: 95, after: 96, corrects: movement })
+  expect(await get()).toMatchObject({ quantity: 96 })
+})

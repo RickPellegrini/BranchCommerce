@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test"
 import { describe, expect, it } from "vitest"
 import { api } from "./_generated/api"
+import { approved } from "../tests/cards-helper"
 import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
@@ -83,7 +84,10 @@ describe("Contas a pagar", () => {
     })
     const december = await month("2023-12")
     expect(december).toHaveLength(2)
-    await owner.mutation(api.payables.pay, { organizationId, billId: december[0]._id, ...payment })
+    await owner.mutation(
+      api.payables.pay,
+      await approved(owner, { organizationId, billId: december[0]._id, ...payment }),
+    )
     const open = await reminders("2023-12-31")
     expect(open.map((b) => [b.dueDate, b.status])).toEqual([
       [dates[0], "overdue"],
@@ -103,7 +107,11 @@ describe("Contas a pagar", () => {
     await save()
     const source = (await month())[0]
     const target = { organizationId, billId: source._id }
-    const payload = { ...target, ...payment, expectedUpdatedAt: source.updatedAt }
+    const payload = await approved(owner, {
+      ...target,
+      ...payment,
+      expectedUpdatedAt: source.updatedAt,
+    })
     await owner.mutation(api.payables.pay, payload)
     await owner.mutation(api.payables.pay, payload)
     expect(await reminders()).toEqual([])
@@ -134,16 +142,19 @@ describe("Contas a pagar", () => {
       kind: "expense" as const,
     }
     const manualId = await owner.mutation(api.finance.addTransaction, manual)
-    await owner.mutation(api.payables.reopen, target)
+    await owner.mutation(api.payables.reopen, { ...target, reason: "Correção documentada" })
     expect((await cash()).transactions.map((t) => t._id)).toEqual([manualId])
     expect(await reminders()).toHaveLength(1)
-    await owner.mutation(api.payables.pay, { ...target, ...payment, recordCash: false })
+    await owner.mutation(
+      api.payables.pay,
+      await approved(owner, { ...target, ...payment, recordCash: false }),
+    )
     expect((await month())[0]).toMatchObject({
       status: "paid",
       recordedCash: false,
       canReopen: true,
     })
-    await owner.mutation(api.payables.reopen, target)
+    await owner.mutation(api.payables.reopen, { ...target, reason: "Correção documentada" })
     expect((await cash()).transactions.map((t) => t._id)).toEqual([manualId])
   })
 
@@ -151,7 +162,7 @@ describe("Contas a pagar", () => {
     const { owner, organizationId, save, month, cash } = await setup()
     await save()
     const target = { organizationId, billId: (await month())[0]._id }
-    await owner.mutation(api.payables.pay, { ...target, ...payment })
+    await owner.mutation(api.payables.pay, await approved(owner, { ...target, ...payment }))
     const tx = (await cash()).transactions[0]
     const entry = { organizationId, transactionId: tx._id }
     await expect(owner.mutation(api.finance.deleteTransaction, entry)).rejects.toThrow(
@@ -245,7 +256,11 @@ describe("Contas a pagar", () => {
     await expect(
       owner.mutation(api.finance.addBill, { ...data, status: "pending", amount: -20 }),
     ).rejects.toThrow()
-    const paid = await owner.mutation(api.finance.addBill, { ...data, status: "paid" })
+    await expect(owner.mutation(api.finance.addBill, { ...data, status: "paid" })).rejects.toThrow(
+      /aprovação/,
+    )
+    const paid = await owner.mutation(api.finance.addBill, { ...data, status: "pending" })
+    await owner.run((ctx) => ctx.db.patch(paid, { status: "paid" }))
     const pending = await owner.mutation(api.finance.addBill, { ...data, status: "overdue" })
     expect((await month()).find((r) => r._id === paid)).toMatchObject({
       canReopen: false,
@@ -256,7 +271,7 @@ describe("Contas a pagar", () => {
     ).rejects.toThrow()
     expect(await reminders()).toMatchObject([{ _id: pending, status: "overdue", type: "other" }])
     const target = { organizationId, billId: pending }
-    await owner.mutation(api.payables.pay, { ...target, ...payment })
+    await owner.mutation(api.payables.pay, await approved(owner, { ...target, ...payment }))
     expect((await cash()).transactions[0].categoryId).toBe(categoryId)
     await expect(
       owner.mutation(api.finance.updateBillStatus, { ...target, status: "pending" }),
@@ -307,7 +322,10 @@ describe("Contas a pagar", () => {
       /não encontrada/,
     )
     await foreign.mutation(api.payables.create, { organizationId: otherId, ...request })
-    await owner.mutation(api.payables.pay, { organizationId, billId: id, ...payment })
+    await owner.mutation(
+      api.payables.pay,
+      await approved(owner, { organizationId, billId: id, ...payment }),
+    )
     await expect(foreign.mutation(api.payables.reopen, wrongTarget)).rejects.toThrow(
       /não encontrada/,
     )
@@ -356,7 +374,7 @@ describe("Contas a pagar", () => {
     const { db, owner, organizationId, month, save, cash } = await setup()
     await save()
     const target = { organizationId, billId: (await month())[0]._id }
-    await owner.mutation(api.payables.pay, { ...target, ...payment })
+    await owner.mutation(api.payables.pay, await approved(owner, { ...target, ...payment }))
     const tx = (await cash()).transactions[0]
     const manualId = await owner.mutation(api.finance.addTransaction, {
       organizationId,
@@ -367,7 +385,9 @@ describe("Contas a pagar", () => {
       kind: "expense",
     })
     await db.run((ctx) => ctx.db.patch(target.billId, { cashTransactionId: manualId }))
-    await expect(owner.mutation(api.payables.reopen, target)).rejects.toThrow(/mantido/)
+    await expect(
+      owner.mutation(api.payables.reopen, { ...target, reason: "Correção documentada" }),
+    ).rejects.toThrow(/mantido/)
     expect((await cash()).transactions).toHaveLength(2)
     expect((await month())[0].status).toBe("paid")
   })

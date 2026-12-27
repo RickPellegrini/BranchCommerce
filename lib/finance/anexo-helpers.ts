@@ -10,7 +10,7 @@ export function newAnexoId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-export function isAcceptedAnexoFile(file: File): boolean {
+export function isAcceptedAnexoFile(file: Pick<File, "name" | "type">): boolean {
   const lower = file.name.toLowerCase()
   if (lower.endsWith(".pdf")) {
     if (!file.type) return true

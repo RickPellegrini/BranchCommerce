@@ -16,6 +16,7 @@ const roleValidator = v.union(
   v.literal("admin"),
   v.literal("finance"),
   v.literal("stock"),
+  v.literal("purchasing"),
   v.literal("operator"),
   v.literal("viewer"),
 )

@@ -5,6 +5,7 @@ import type {
   MonthlyEvolutionPoint,
   TransactionFilters,
 } from "@/lib/finance/types"
+import { countsInCash } from "./cash"
 
 type StockInsightProduct = {
   id: string
@@ -92,7 +93,7 @@ export function summarizeTransactions(transactions: FinancialTransaction[]) {
     .filter((item) => item.kind === "income")
     .reduce((total, item) => total + item.amount, 0)
   const expense = transactions
-    .filter((item) => item.kind === "expense")
+    .filter((item) => item.kind === "expense" && countsInCash(item))
     .reduce((total, item) => total + item.amount, 0)
 
   return {
@@ -110,7 +111,7 @@ export function expensesByCategory(
   const totals = new Map<string, number>()
 
   transactions
-    .filter((item) => item.kind === "expense")
+    .filter((item) => item.kind === "expense" && countsInCash(item))
     .forEach((item) => {
       const current = totals.get(item.categoryId) ?? 0
       totals.set(item.categoryId, current + item.amount)
@@ -141,6 +142,7 @@ export function monthlyEvolution(
   }
 
   transactions.forEach((item) => {
+    if (!countsInCash(item)) return
     const key = item.date.slice(0, 7)
     if (!map.has(key)) {
       return
@@ -239,6 +241,7 @@ export function cashFlowByPeriod(transactions: FinancialTransaction[], period: F
   const map = new Map<string, { income: number; expense: number }>()
 
   transactions.forEach((transaction) => {
+    if (!countsInCash(transaction)) return
     const key = periodKey(parseDate(transaction.date), period)
     const current = map.get(key) ?? { income: 0, expense: 0 }
     if (transaction.kind === "income") {
@@ -266,7 +269,7 @@ export function calculateCostBreakdown(
   const categoryMap = new Map(categories.map((category) => [category.id, category]))
 
   return transactions
-    .filter((transaction) => transaction.kind === "expense")
+    .filter((transaction) => transaction.kind === "expense" && countsInCash(transaction))
     .reduce<CostBreakdown>(
       (acc, transaction) => {
         const isFixed = transaction.expenseType === "fixed"

@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { Id } from "@/convex/_generated/dataModel"
+import { marketplaceAccess } from "@/lib/mercadolivre/workspace-access"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
 import {
@@ -32,12 +32,15 @@ export async function GET(request: Request) {
   try {
     const userId = await requireAuthenticatedAppUserId()
     const query = new URL(request.url).searchParams
-    const organizationId = query.get("organizationId") as Id<"organizations"> | null
+    const organizationId = query.get("organizationId")
     const offset = Number(query.get("offset") ?? "0")
     if (!organizationId || !Number.isSafeInteger(offset) || offset < 0)
       return jsonError("Consulta invalida.", 400)
+    stage = "tenant"
+    const access = await marketplaceAccess(organizationId)
+    if (!access) return jsonError("Empresa não selecionada.", 403)
     stage = "connection"
-    const connection = await getValidMlConnection(userId, organizationId)
+    const connection = await getValidMlConnection(userId, access.organizationId)
     const params = new URLSearchParams({
       seller: connection.mlUserId,
       offset: String(offset),
@@ -48,8 +51,23 @@ export async function GET(request: Request) {
     const data = response.parse(
       await fetchMlApi<unknown>(`/orders/search?${params}`, connection.accessToken),
     )
-    // Only request and expose the fields required for the seller's own order list.
-    return jsonOk({ ...data, organizationId, fetchedAt: new Date().toISOString() })
+    stage = "tenant"
+    if (!(await access.stillCurrent()))
+      return jsonError("Acesso alterado. Recarregue a página.", 403)
+    const results = access.reports
+      ? data.results
+      : data.results.map(({ id, status, date_created, order_items }) => ({
+          id,
+          status,
+          date_created,
+          order_items,
+        }))
+    return jsonOk({
+      paging: data.paging,
+      results,
+      organizationId,
+      fetchedAt: new Date().toISOString(),
+    })
   } catch (error) {
     const diagnostic = classifyIntegrationError(stage, error)
     console.warn("[ml-workspace-orders]", diagnostic.code)

@@ -2,7 +2,7 @@
 import { HelpHint } from "./help-hint"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import { ChartNoAxesCombined, Wallet, FileSpreadsheet, CalendarClock } from "lucide-react"
-import { useState, type FormEvent } from "react"
+import { useRef, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button } from "./primitives"
@@ -51,9 +51,14 @@ export function WorkspaceFinance({
           endDate,
         },
   )
+  const [showCredit, setShowCredit] = useState(false)
+  const canViewCredit = !!data && (!data.complete || !!data.pendingCredit?.count)
+  const pendingCreditOnly = showCredit && canViewCredit
   const history = usePaginatedQuery(
     api.finance.listWorkspaceTransactions,
-    home || tab !== "cash" ? "skip" : { organizationId, startDate: `${month}-01`, endDate },
+    home || tab !== "cash"
+      ? "skip"
+      : { organizationId, startDate: `${month}-01`, endDate, pendingCreditOnly },
     { initialNumItems: 25 },
   )
   const visibleTransactions = history.results
@@ -67,8 +72,12 @@ export function WorkspaceFinance({
   const [date, setDate] = useState(today())
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")
+  const submitting = useRef(false)
+  const intent = useRef<{ key: string; id: string } | null>(null)
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (submitting.current) return
+    submitting.current = true
     setBusy(true)
     setFeedback("")
     try {
@@ -76,7 +85,18 @@ export function WorkspaceFinance({
       if (!categoryId && categoryName.trim())
         categoryId = await addCategory({ organizationId, kind, name: categoryName.trim() })
       if (!categoryId) throw new Error("Escolha ou crie uma categoria.")
+      const key = JSON.stringify([
+        organizationId,
+        kind,
+        Number(amount),
+        date,
+        description.trim(),
+        categoryId,
+      ])
+      if (!intent.current || key !== intent.current.key)
+        intent.current = { key, id: crypto.randomUUID() }
       await addTransaction({
+        requestId: intent.current.id,
         organizationId,
         kind,
         amount: Number(amount),
@@ -85,6 +105,7 @@ export function WorkspaceFinance({
         categoryId,
         origin: "Manual",
       })
+      intent.current = null
       setDescription("")
       setAmount("")
       setCategoryName("")
@@ -92,6 +113,7 @@ export function WorkspaceFinance({
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Não foi possível registrar.")
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
@@ -116,7 +138,10 @@ export function WorkspaceFinance({
               max={today().slice(0, 7)}
               value={month}
               onChange={(e) => {
-                if (e.target.value) setMonth(e.target.value)
+                if (e.target.value) {
+                  setShowCredit(false)
+                  setMonth(e.target.value)
+                }
               }}
             />
           </label>
@@ -198,6 +223,12 @@ export function WorkspaceFinance({
                   estimados.
                 </p>
               )}
+              {data.hasPaidCredit && (
+                <p role="status" className="bc-alert">
+                  O caixa já inclui parcelas de cartão pagas. Se também registrou a fatura, confira
+                  se incluiu a mesma despesa duas vezes.
+                </p>
+              )}
               <div className="rounded-2xl border bg-card p-5">
                 <h2 className="font-semibold">Entradas e saídas registradas</h2>
                 <div className="mt-5 space-y-4">
@@ -231,7 +262,13 @@ export function WorkspaceFinance({
               </div>
               <form onSubmit={submit} className="grid gap-4 rounded-2xl border bg-card p-5">
                 <h2 className="font-semibold">Novo lançamento</h2>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {kind === "expense" && (
+                  <p className="text-sm text-muted-foreground">
+                    Para quitar uma fatura, use Contas a pagar e selecione as parcelas. Registre
+                    aqui somente despesas que ainda não entraram no caixa.
+                  </p>
+                )}
+                <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="grid gap-1 text-sm">
                     Tipo
                     <select
@@ -301,7 +338,7 @@ export function WorkspaceFinance({
                       />
                     </label>
                   )}
-                </div>
+                </fieldset>
                 {data.categoriesTruncated && (
                   <p className="text-sm text-muted-foreground">
                     A lista de categorias está limitada a 200 itens.
@@ -319,21 +356,47 @@ export function WorkspaceFinance({
                 )}
               </form>
               <section className="overflow-hidden rounded-2xl border bg-card">
-                <div className="flex items-center justify-between border-b px-5 py-4">
-                  <h2 className="font-semibold">Lançamentos recentes</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4">
+                  <div>
+                    <h2 className="font-semibold">
+                      {pendingCreditOnly ? "Parcelas pendentes no cartão" : "Lançamentos recentes"}
+                    </h2>
+                    {canViewCredit && (
+                      <p className="text-sm text-muted-foreground">
+                        {data.pendingCredit
+                          ? `Crédito pendente no mês · ${money(data.pendingCredit.amount)}. `
+                          : ""}
+                        Parcelas pendentes ficam fora do caixa e da DRE. Selecione as parcelas ao
+                        pagar a fatura em Contas a pagar.
+                      </p>
+                    )}
+                  </div>
+                  {canViewCredit && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setShowCredit(!pendingCreditOnly)}
+                    >
+                      {pendingCreditOnly ? "Voltar ao caixa" : "Ver parcelas pendentes"}
+                    </Button>
+                  )}
                 </div>
                 {history.status === "LoadingFirstPage" ? (
                   <p className="p-5">Carregando histórico…</p>
                 ) : visibleTransactions.length === 0 ? (
                   <p className="p-8 text-center text-sm text-muted-foreground">
-                    Nenhum lançamento registrado neste período.
+                    {history.status !== "Exhausted"
+                      ? "Carregue mais registros para continuar a consulta."
+                      : pendingCreditOnly
+                        ? "Nenhuma parcela pendente neste período."
+                        : "Nenhuma movimentação de caixa neste período."}
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="text-muted-foreground">
                         <tr>
-                          <th className="px-5 py-3">Data</th>
+                          <th className="px-5 py-3">{pendingCreditOnly ? "Previsão" : "Data"}</th>
                           <th>Descrição</th>
                           <th>Categoria</th>
                           <th className="text-right pr-5">Valor</th>
@@ -359,7 +422,8 @@ export function WorkspaceFinance({
                             <td
                               className={`pr-5 text-right tabular-nums whitespace-nowrap ${tx.kind === "income" ? "text-emerald-700" : ""}`}
                             >
-                              {tx.kind === "income" ? "+" : "−"} {money(tx.amount)}
+                              {pendingCreditOnly ? "" : tx.kind === "income" ? "+" : "−"}{" "}
+                              {money(tx.amount)}
                             </td>
                           </tr>
                         ))}

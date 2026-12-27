@@ -1,0 +1,187 @@
+.sp-root {
+  min-width: 0;
+}
+.sp-root fieldset {
+  display: grid;
+  gap: 1.05rem;
+  border: none;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.sp-root fieldset:disabled {
+  opacity: 0.7;
+}
+.sp-root
+  :is(.sp-fields, .sp-links, .sp-tools, .sp-stats, .sp-card, .sp-summary, .sp-line, .sp-item) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sp-root label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  min-width: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.sp-root :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  min-height: 2.55rem;
+  border: 1px solid var(--bc-line);
+  border-radius: 8px;
+  background: var(--bc-panel);
+  color: var(--bc-text);
+  padding: 0.5rem 0.65rem;
+  font: inherit;
+  font-weight: 400;
+}
+.sp-root :is(select, input):focus-visible,
+.sp-root summary:focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: 2px;
+}
+.sp-root small {
+  display: block;
+  color: var(--bc-muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  font-weight: 400;
+}
+.sp-root p {
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--bc-muted);
+  margin: 0.4rem 0;
+}
+.sp-root summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.sp-root summary svg {
+  display: inline-block;
+  vertical-align: middle;
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.35rem;
+}
+.sp-root .sp-tools,
+.sp-root .sp-links,
+.sp-root .sp-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.85rem;
+}
+.sp-root .sp-tools {
+  margin-bottom: 1rem;
+}
+.sp-root .sp-tools > input {
+  flex: 3 1 15rem;
+}
+.sp-root .sp-tools > select {
+  flex: 1 1 10.5rem;
+}
+.sp-root .sp-fields,
+.sp-root .sp-stats {
+  display: grid;
+  gap: 0.8rem;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+}
+.sp-root .sp-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(114px, 100%), 1fr));
+  border-top: 1px solid var(--bc-line);
+  padding-top: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.sp-root .sp-stats strong {
+  font-size: 1rem;
+}
+.sp-root .sp-stats strong,
+.sp-root .sp-tag,
+.sp-root .sp-links a {
+  color: var(--bc-accent);
+}
+.sp-root .sp-card {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 0.9rem;
+  border: 1px solid var(--bc-line);
+  border-radius: 12px;
+  padding: 1rem;
+}
+.sp-root .sp-summary,
+.sp-root .sp-warning,
+.sp-root .sp-tag {
+  background: var(--bc-bg);
+  border-radius: 8px;
+  font-size: 0.84rem;
+  padding: 0.65rem 0.85rem;
+}
+.sp-root .sp-tag {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--bc-accent) 10%, transparent);
+  padding: 0.3rem 0.65rem;
+  width: fit-content;
+}
+.sp-root .sp-line {
+  border-top: 1px solid var(--bc-line);
+  padding-top: 0.85rem;
+  align-items: center;
+}
+.sp-root .sp-line + .sp-line {
+  margin-top: 0.6rem;
+}
+.sp-root .sp-item {
+  justify-content: space-between;
+  border-top: 1px solid var(--bc-line);
+  padding-top: 0.8rem;
+}
+.sp-root .sp-warning {
+  border-left: 4px solid #c68b24;
+}
+.sp-root .sp-warning label {
+  display: block;
+}
+.sp-root .sp-attention,
+.sp-root .sp-attention strong,
+.sp-root [role="alert"] {
+  color: var(--bc-danger);
+  font-weight: 600;
+}
+.sp-root .sp-links:empty {
+  display: none;
+}
+@media (max-width: 640px) {
+  .sp-root .sp-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sp-root .sp-card {
+    padding: 0.8rem;
+  }
+  .sp-root .bc-row {
+    flex-wrap: wrap;
+  }
+  .sp-root .sp-tools :is(input, select),
+  .sp-root .sp-links button {
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+  }
+}
+
+.sp-root > * {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 480px) {
+  .sp-root .bc-button {
+    white-space: normal;
+    max-width: 100%;
+    height: auto;
+    min-height: 36px;
+  }
+}

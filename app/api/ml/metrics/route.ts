@@ -1,6 +1,6 @@
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 import { fetchMlApi } from "@/lib/mercadolivre/storage"
-import { requireMlConnection } from "@/lib/mercadolivre/server"
+import { marketplaceReportConnection } from "@/lib/mercadolivre/workspace-access"
 import { searchUserItemsIncludingPaused } from "@/lib/mercadolivre/user-items-search"
 
 type MlOrdersResponse = {
@@ -14,7 +14,9 @@ type MlOrdersResponse = {
 
 export async function GET() {
   try {
-    const { connection } = await requireMlConnection()
+    const access = await marketplaceReportConnection()
+    if (!access) return jsonError("Acesso restrito aos relatórios da empresa.", 403)
+    const { connection } = access
 
     const [listingsPayload, ordersPayload] = await Promise.all([
       searchUserItemsIncludingPaused(connection.accessToken, connection.mlUserId, 1, 0),
@@ -38,6 +40,8 @@ export async function GET() {
       ordersPayload.results.length > 0 ? grossAmount / ordersPayload.results.length : 0
     const lastOrderDate = ordersPayload.results[0]?.date_created ?? null
 
+    if (!(await access.stillCurrent()))
+      return jsonError("Acesso alterado. Recarregue a página.", 403)
     return jsonOk({
       listingsTotal: listingsPayload.paging?.total ?? 0,
       ordersTotal: ordersPayload.paging?.total ?? 0,

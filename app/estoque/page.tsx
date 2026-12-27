@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation"
+import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
 export default function Page() {
-  redirect("/dashboard")
+  return <AuthenticatedModulePage module="stock" />
 }

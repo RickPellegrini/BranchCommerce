@@ -47,6 +47,7 @@ export type FinancialTransaction = {
   installmentIndex?: number
   installmentCount?: number
   payStatus?: PayStatus
+  payableId?: string
   linkedSourceTransactionId?: string
 }
 

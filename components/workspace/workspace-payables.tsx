@@ -23,6 +23,7 @@ import {
   Wallet,
 } from "lucide-react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import {
@@ -45,7 +46,15 @@ const metrics = [
   ["today", "Vencem hoje", CalendarClock],
   ["paid", "Pagas", Check],
 ] as const
-type Filter = (typeof metrics)[number][0] | "all" | "pending"
+type Filter =
+  | (typeof metrics)[number][0]
+  | "all"
+  | "pending"
+  | "review"
+  | "approved"
+  | "returned"
+  | "recognition"
+  | "waiting"
 const normalize = (text: string) =>
   text
     .normalize("NFD")
@@ -61,7 +70,10 @@ export function WorkspacePayables({
   due: boolean
 }) {
   const today = useBusinessDay()
-  const [month, setMonth] = useState(today.slice(0, 7))
+  const from = useSearchParams().get("month") ?? ""
+  const [month, setMonth] = useState(
+    /^20\d\d-(0[1-9]|1[0-2])$/.test(from) ? from : today.slice(0, 7),
+  )
   const [filter, setFilter] = useState<Filter>("all")
   const [search, setSearch] = useState("")
   const [action, setAction] = useState<BillAction | null>(null)
@@ -70,13 +82,36 @@ export function WorkspacePayables({
   const upcoming = useQuery(api.payables.upcoming, due ? { organizationId, today } : "skip")
   const data = due ? upcoming : period
   const rows = data?.rows ?? []
-  const totals = calendarSummary(rows, today)
+  const recognition = (row: Payable) => row.recognitionOnly && row.status !== "paid"
+  const totals = calendarSummary(
+    rows.filter((r) => !recognition(r)),
+    today,
+  )
+  const duplicate = (row: Payable) =>
+    rows.some(
+      (candidate) =>
+        candidate._id !== row._id &&
+        candidate.dueDate === row.dueDate &&
+        candidate.dueTotal === row.dueTotal &&
+        (normalize(candidate.title) === normalize(row.title) ||
+          (!!row.payee && row.payee === candidate.payee)),
+    )
   const term = normalize(search)
   const visible = rows.filter((row) => {
     const status = billStatus(row, today)
     return (
-      (filter === "all" || (filter === "open" && status !== "paid") || status === filter) &&
-      (!term || normalize([row.title, billTypes[row.type], row.note].join(" ")).includes(term))
+      (filter === "all" ||
+        (filter === "recognition" && recognition(row)) ||
+        (status !== "paid" &&
+          ((filter === "review" && row.approval === "draft") ||
+            (filter === "waiting" && row.approval === "open") ||
+            (filter === "returned" && ["returned", "rejected"].includes(row.approval)) ||
+            (filter === "approved" && row.approval === "approved"))) ||
+        (!recognition(row) && ((filter === "open" && status !== "paid") || status === filter))) &&
+      (!term ||
+        normalize(
+          [row.title, billTypes[row.type], row.note, row.payee, row.account].join(" "),
+        ).includes(term))
     )
   })
   const filtered = calendarSummary(visible, today)
@@ -209,6 +244,11 @@ export function WorkspacePayables({
                 aria-label="Situação da conta"
               >
                 <option value="all">Todas as situações</option>
+                <option value="review">Para conferir</option>
+                <option value="waiting">Em aprovação</option>
+                <option value="returned">Devolvidas ou recusadas</option>
+                <option value="approved">Liberadas para baixa</option>
+                {!due && <option value="recognition">Já pagas a conciliar</option>}
                 <option value="open">Em aberto</option>
                 <option value="late">Vencidas</option>
                 <option value="today">Vencem hoje</option>
@@ -257,9 +297,37 @@ export function WorkspacePayables({
                             <strong>{row.title}</strong>
                             <small>
                               {billTypes[row.type]}
+                              {row.installmentsPaid > 0 &&
+                                (row.installmentsPaid === 1
+                                  ? " · 1 parcela vinculada"
+                                  : ` · ${row.installmentsPaid} parcelas vinculadas`)}
                               {row.repeatCount > 1 && ` · ${row.repeatIndex}/${row.repeatCount}`}
                             </small>
                             {row.note && <p>{row.note}</p>}
+                            {state !== "paid" && (
+                              <p>
+                                {(
+                                  {
+                                    open: "Em aprovação",
+                                    returned: "Devolvida",
+                                    approved: "Aprovada",
+                                    rejected: "Recusada",
+                                  } as Record<string, string>
+                                )[row.approval] ?? "Para conferir"}
+                                {row.paidCents > 0
+                                  ? " · Pago " +
+                                    formatReais(row.paidCents / 100) +
+                                    " de " +
+                                    formatReais(row.dueTotal)
+                                  : ""}
+                                {row.recognitionOnly ? " · Já pago. Apenas conciliar" : ""}
+                                {row.beneficiary ? " · Reembolso" : ""}
+                              </p>
+                            )}
+                            {duplicate(row) && (
+                              <small>Possível duplicidade · confira as referências</small>
+                            )}
+                            {row.reason && <small>{row.reason}</small>}
                           </div>
                         </div>
                         <div className="bp-date">
@@ -267,41 +335,57 @@ export function WorkspacePayables({
                           {row.paidOn && <small>Pago em {brDate(row.paidOn)}</small>}
                         </div>
                         <div className="bp-state">
-                          <span className={"bp-chip bp-" + state}>{labels[state]}</span>
+                          <span className={"bp-chip bp-" + (recognition(row) ? "pending" : state)}>
+                            {recognition(row) ? "A conciliar" : labels[state]}
+                          </span>
                           {row.paidOn && (
                             <small>{row.recordedCash ? "No caixa" : "Só na agenda"}</small>
                           )}
                         </div>
                         <strong className="bp-amount">{formatReais(row.amount)}</strong>
                         <div className="bp-actions">
-                          {state === "paid" ? (
-                            row.canReopen ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => start({ kind: "reopen", row })}
-                              >
-                                <RotateCcw size={14} /> Reabrir
-                              </Button>
-                            ) : (
-                              <span className="bc-subtle">Pago</span>
-                            )
-                          ) : (
+                          {state !== "paid" && row.approval === "approved" && (
+                            <Button size="sm" onClick={() => start({ kind: "pay", row })}>
+                              {row.recognitionOnly ? "Conciliar" : "Baixar"}
+                            </Button>
+                          )}
+                          {state !== "paid" && !row.beneficiary && !row.paidCents && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => start({ kind: "review", row })}
+                            >
+                              {row.approval === "draft" ? "Conferir" : "Revisar"}
+                            </Button>
+                          )}
+                          {row.canReopen && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => start({ kind: "reopen", row })}
+                            >
+                              <RotateCcw size={14} />
+                              Reabrir
+                            </Button>
+                          )}
+                          {(row.paidCents > 0 ||
+                            row.sourceFile ||
+                            state === "paid" ||
+                            row.approval === "draft") && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => start({ kind: "history", row })}
+                            >
+                              Histórico
+                            </Button>
+                          )}
+                          {state !== "paid" && !row.managed && !row.paidCents && (
                             <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                aria-label={"Marcar como paga · " + row.title}
-                                onClick={() => start({ kind: "pay", row })}
-                              >
-                                <Check size={15} />
-                                Marcar paga
-                              </Button>
                               <Button
                                 size="sm"
                                 variant="ghost"
                                 aria-label={"Editar · " + row.title}
-                                title="Editar"
                                 onClick={() => start({ kind: "edit", row })}
                               >
                                 <Pencil size={15} />
@@ -310,7 +394,6 @@ export function WorkspacePayables({
                                 size="sm"
                                 variant="ghost"
                                 aria-label={"Excluir · " + row.title}
-                                title="Excluir"
                                 onClick={() => start({ kind: "remove", row })}
                               >
                                 <Trash2 size={15} />
@@ -334,9 +417,9 @@ export function WorkspacePayables({
         </>
       )}
       <p className="bp-help">
-        O total em aberto inclui as vencidas e as de hoje. O aviso aparece no painel 7 dias antes do
-        vencimento e continua até a baixa. Registrar o pagamento aqui não movimenta sua conta
-        bancária.
+        O total em aberto inclui as vencidas e as de hoje. Os avisos seguem os dias configurados
+        pela empresa. Os valores já pagos a conciliar ficam fora do total em aberto. Registrar o
+        pagamento aqui não movimenta sua conta bancária.
       </p>
       {action && (
         <BillDialog

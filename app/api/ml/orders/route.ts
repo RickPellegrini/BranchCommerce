@@ -1,6 +1,6 @@
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
 import { fetchMlApi } from "@/lib/mercadolivre/storage"
-import { requireMlConnection } from "@/lib/mercadolivre/server"
+import { marketplaceReportConnection } from "@/lib/mercadolivre/workspace-access"
 import { fetchItemDetailsBatched } from "@/lib/mercadolivre/batch-fetch"
 import { normalizeMercadoLibreItemId } from "@/lib/mercadolivre/item-id"
 import { fetchMlOrdersSearchPages } from "@/lib/mercadolivre/orders-pagination"
@@ -80,7 +80,9 @@ export async function GET(request: Request) {
     const startDate = url.searchParams.get("startDate")
     const endDate = url.searchParams.get("endDate")
 
-    const { connection } = await requireMlConnection()
+    const access = await marketplaceReportConnection()
+    if (!access) return jsonError("Acesso restrito aos relatórios da empresa.", 403)
+    const { connection } = access
     const payload = await fetchMlOrdersSearchPages({
       sellerId: connection.mlUserId,
       loadAll,
@@ -219,6 +221,8 @@ export async function GET(request: Request) {
       }
     })
 
+    if (!(await access.stillCurrent()))
+      return jsonError("Acesso alterado. Recarregue a página.", 403)
     return jsonOk({
       total: payload.paging?.total ?? payload.results.length,
       limit: loadAll ? payload.results.length : (payload.paging?.limit ?? limit),

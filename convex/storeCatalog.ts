@@ -269,6 +269,18 @@ export const upsertStoreProduct = mutation({
     if (!stockProduct || stockProduct.organizationId !== branchOrganizationId) {
       throw new Error("Produto de estoque nao encontrado.")
     }
+    const managed = await ctx.db
+      .query("supplyInventory")
+      .withIndex("by_organizationId_and_sku_and_variation", (q) =>
+        q
+          .eq("organizationId", branchOrganizationId)
+          .eq("sku", stockProduct.sku.trim().toUpperCase()),
+      )
+      .first()
+    if (managed)
+      throw new Error(
+        "Este SKU é administrado em Operação. Separe o saldo da loja antes de publicar.",
+      )
     if (!args.title.trim()) throw new Error("Titulo obrigatorio.")
     if (!Number.isFinite(args.price) || args.price <= 0) {
       throw new Error("Preco publico deve ser maior que zero.")

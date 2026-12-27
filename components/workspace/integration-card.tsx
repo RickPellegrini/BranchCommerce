@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { Store, Link2, RefreshCw, Unlink, CircleCheck, CircleAlert } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Section } from "./primitives"
@@ -11,6 +11,30 @@ type Account = {
   nickname?: string | null
   sellerId?: string
 }
+function subscribeToNavigation(notify: () => void) {
+  window.addEventListener("popstate", notify)
+  return () => window.removeEventListener("popstate", notify)
+}
+
+function oauthError() {
+  const code = new URLSearchParams(window.location.search).get("ml_error")
+  if (code === null) return ""
+  switch (code) {
+    case "configuracao_oauth":
+      return "Integração OAuth pendente de configuração."
+    case "empresa_alterada":
+      return "A empresa ativa mudou. Selecione a empresa correta e tente novamente."
+    case "usar_url_integracao":
+      return "Acesse pelo domínio principal da plataforma para conectar."
+    case "state_invalido":
+      return "Sessão de autorização expirada. Tente novamente."
+    case "falha_callback":
+      return "O Mercado Livre não concluiu a autorização."
+    default:
+      return "Autorização não concluída."
+  }
+}
+
 export function IntegrationCard({
   organizationId,
   managers,
@@ -19,8 +43,10 @@ export function IntegrationCard({
   managers: boolean
 }) {
   const [data, setData] = useState<Account | null>(null)
-  const [error, setError] = useState("")
+  const [requestError, setError] = useState("")
+  const authError = useSyncExternalStore(subscribeToNavigation, oauthError, () => "")
   const [version, setVersion] = useState(0)
+  const error = requestError || (version === 0 ? authError : "")
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
@@ -40,22 +66,6 @@ export function IntegrationCard({
       })
     return () => controller.abort()
   }, [organizationId, version])
-  useEffect(() => {
-    const p = new URLSearchParams(window.location.search)
-    if (p.has("ml_error"))
-      setError(
-        (
-          {
-            configuracao_oauth: "Integração OAuth pendente de configuração.",
-            empresa_alterada:
-              "A empresa ativa mudou. Selecione a empresa correta e tente novamente.",
-            usar_url_integracao: "Acesse pelo domínio principal da plataforma para conectar.",
-            state_invalido: "Sessão de autorização expirada. Tente novamente.",
-            falha_callback: "O Mercado Livre não concluiu a autorização.",
-          } as Record<string, string>
-        )[p.get("ml_error") ?? ""] ?? "Autorização não concluída.",
-      )
-  }, [])
   function refresh() {
     setError("")
     setData(null)

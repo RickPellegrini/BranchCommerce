@@ -156,6 +156,9 @@
       const original = stock.describe(row, main)
       if (
         !card?.canBuy ||
+        card.store !== row.store ||
+        card.price !== row.price ||
+        (card.sellerId && row.sellerId && card.sellerId !== row.sellerId) ||
         row.ignoreMain ||
         !row.store ||
         !row.publicUnits ||
@@ -183,7 +186,8 @@
         price: row.price,
         low: 1,
         high: Infinity,
-        deliveryAt: null,
+        stoppedAt: null,
+        refusal: null,
         conflict: false,
       })
     }
@@ -221,32 +225,31 @@
         s.reported < s.high
       )
         return stock.describe({ ...row, publicUnits: { low: s.reported, high: s.reported } }, main)
-      const deliveryHint = s.deliveryAt
-        ? " O Mercado Livre não oferece entrega de " +
-          s.deliveryAt +
-          " un. neste destino. Isso não determina o estoque físico."
-        : ""
-      if (s.low <= s.min)
-        return deliveryHint ? { ...original, hint: (original.hint || "") + deliveryHint } : original
-      const range =
-        original.style === "stockRange" &&
-        original.value.split("–").map((n) => Number(n.replaceAll(".", "")))
-      if (range && s.low <= range[1]) {
-        if (s.low <= range[0]) return original
-        if (s.low < range[1])
+      if (s.stoppedAt) {
+        const why =
+          s.refusal === "delivery"
+            ? "Entrega indisponível neste destino"
+            : s.refusal === "stock"
+              ? "Estoque indisponível"
+              : "Compra desativada"
+        const hint = why + " com " + s.stoppedAt + " un. Isso não confirma o estoque físico."
+        if (s.low + 1 !== s.stoppedAt) return { ...original, hint }
+        if (s.refusal === "stock" && s.low >= s.min && s.low <= s.max)
           return {
-            ...original,
-            value: s.low + "–" + range[1].toLocaleString("pt-BR"),
-            hint: "Mínimo observado na compra dentro da faixa informada." + deliveryHint,
+            value: String(s.low),
+            style: "stockChecked",
+            hint: "Limite de compra observado. " + hint,
           }
+        return {
+          style: "purchaseCeiling",
+          value: String(s.low),
+          hint: "Compra disponível até " + s.low + " un. " + hint,
+        }
       }
-      return {
-        value: "≥ " + s.low,
-        style: "stockLower",
-        capped: s.low === maxQuantity,
-        hint:
-          "Oferta disponível com " + s.low + " unidades. O total pode ser maior." + deliveryHint,
-      }
+      // The selector belongs to the page. Its value can change even when ML
+      // returns the same unfiltered rows. Never publish a probe as a per-item
+      // minimum, including an interrupted check or an unchanged list at 100.
+      return original
     }
     function apply(batch) {
       const q = batch.quantity
@@ -269,17 +272,29 @@
           comparable = false
           continue
         }
-        if (!card.canBuy || !card.publicUnits) {
-          if (s && card.deliveryBlocked && q > s.low)
-            s.deliveryAt = Math.min(s.deliveryAt ?? Infinity, q)
-          if (!card.deliveryBlocked) comparable = false
+        if (s?.stoppedAt) continue
+        const refusal = card.refusal || (card.deliveryBlocked ? "delivery" : null)
+        if (refusal || !card.canBuy || !card.publicUnits) {
+          if (s && refusal && q > s.low && !closed(s)) {
+            s.stoppedAt = q
+            s.refusal = refusal
+          }
+          if (!refusal) comparable = false
           continue
         }
         matched.add(card.itemId)
       }
       if (!matched.size && !batch.empty) comparable = false
+      // An empty page shared by multiple live offers cannot attribute a limit to each seller.
+      if (
+        batch.empty &&
+        [...states.values()].filter(
+          (s) => !s.conflict && !s.stoppedAt && !closed(s) && s.low === q - 1,
+        ).length > 1
+      )
+        comparable = false
       for (const [id, s] of states) {
-        if (s.conflict) continue
+        if (s.conflict || s.stoppedAt) continue
         if (matched.has(id)) {
           // A later card can include an explicit count absent from the
           // initial page. Require more than the selected quantity because
@@ -288,7 +303,6 @@
           if (Number.isSafeInteger(units.low) && units.low > q && units.low === units.high)
             s.reported = s.reported === undefined || s.reported === units.low ? units.low : null
           s.low = Math.max(s.low, q)
-          if (s.deliveryAt && s.low >= s.deliveryAt) s.deliveryAt = null
         } else if (comparable && !batch.cards.has(id) && q < s.high) {
           s.high = q
         }
@@ -451,21 +465,18 @@
             note = "Limites de compra conferidos"
             break
           }
-          const limited = offers.some((s) => s.deliveryAt && !closed(s))
+          const limited = offers.some((s) => s.refusal === "delivery")
           const capped = offers.some((s) => !s.conflict && s.low === maxQuantity)
           note = limited
             ? "Conferência parcial · entrega limitada para algumas quantidades"
             : changedOffers
               ? "Ofertas ou preços mudaram · dados parciais"
               : "Conferência parcial"
-          if (capped) {
-            note = offers.every((s) => closed(s) || (!s.conflict && s.low === maxQuantity))
-              ? "Limites de compra · 100+ indica pelo menos 100 unidades"
-              : note + " · até 100 un."
-          }
+          if (capped) note += " · teste até 100 un. sem confirmar todos os limites"
           // Continue only while a comparable offer accepted this quantity.
           // Absence in a partial list or a delivery block never closes a limit.
-          if (!offers.some((s) => !s.conflict && s.low === quantity)) break
+          if (!offers.some((s) => !s.conflict && !closed(s) && !s.stoppedAt && s.low === quantity))
+            break
         }
       } catch (error) {
         if (!active.aborted) {

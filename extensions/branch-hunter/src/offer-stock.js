@@ -78,7 +78,7 @@
     if (!low || high < low) return null
     return { low, high: high === Infinity ? null : high }
   }
-  // A native quantity filter only proves a lower bound for rows where the
+  // A native quantity filter identifies the page being checked. The
   // marketplace actually offers the purchase. An enabled action does not establish physical stock.
   function selection(doc, page) {
     const triggers = doc.querySelectorAll('.ui-pdp-buybox__quantity__trigger[role="combobox"]')
@@ -93,6 +93,48 @@
       return null
     return Number(match[1])
   }
+  // ML can keep the seller in the list after the selected quantity is refused.
+  // Inspect this row only. A location warning does not establish physical stock.
+  function refusal(card, rendered) {
+    // Active rows are by far the most frequent. Do not rescan every title,
+    // price and seller node on each quantity change.
+    const disabled =
+      '[disabled],[aria-disabled="true"],.andes-button--disabled,.ui-pdp-action--disabled,[data-disabled="true"]'
+    let text = ""
+    if (/indisponível|não|insuficiente|sem\s+estoque|esgotado/iu.test(card.textContent)) {
+      function visibleText(node) {
+        if (node.nodeType === 3) return node.textContent
+        if (node.nodeType !== 1 || node.matches(blocked + ",script,style,template,noscript"))
+          return ""
+        return Array.from(node.childNodes, visibleText).join(" ")
+      }
+      text = (rendered ? card.innerText || "" : visibleText(card)).replace(/\s+/g, " ")
+    }
+    if (
+      /não (?:podemos|é possível|conseguimos) (?:te )?(?:enviar|entregar).{0,100}(?:localização|endereço|região|destino|cep)|(?:envio|entrega) indisponível (?:para|no|na)/iu.test(
+        text,
+      )
+    )
+      return "delivery"
+    if (
+      /(?:estoque (?:indisponível|insuficiente)|sem estoque|quantidade (?:selecionada )?indisponível|não (?:há|temos) (?:estoque|unidades) (?:suficiente|disponíve)|não (?:temos|há) (?:essa|esta) quantidade|produto esgotado)/iu.test(
+        text,
+      )
+    )
+      return "stock"
+    if (!card.querySelector(disabled)) return null
+    const buttons = card.querySelectorAll('button,[role="button"]')
+    for (const button of buttons) {
+      if (
+        button.closest(blocked) ||
+        (rendered && !visible(button)) ||
+        !/^comprar agora$/iu.test(button.textContent.trim().replace(/\s+/g, " "))
+      )
+        continue
+      if (button.closest(disabled)) return "button"
+    }
+    return null
+  }
   function buyable(card, rendered, count) {
     if (!count) return null
     const buttons = card.querySelectorAll("button.ui-pdp-action--primary")
@@ -104,7 +146,8 @@
       !/^comprar agora$/iu.test(button.textContent.trim().replace(/\s+/g, " "))
     )
       return null
-    return { low: count, high: null }
+    // The shared selector can echo any quantity. This button only establishes availability.
+    return { low: 1, high: null }
   }
   function fromCard(card, rendered, metadata, selected) {
     const evidence = labels(
@@ -247,5 +290,13 @@
       style: "stockReported",
     }
   }
-  globalThis.BranchOfferStock = { primary, fromCard, inventory, describe, selection, buyable }
+  globalThis.BranchOfferStock = {
+    primary,
+    fromCard,
+    inventory,
+    describe,
+    selection,
+    buyable,
+    refusal,
+  }
 })()

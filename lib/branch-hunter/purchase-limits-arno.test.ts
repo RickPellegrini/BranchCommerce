@@ -12,6 +12,7 @@ afterEach(() => vi.useRealTimers())
 // comparison, even when another seller appears at a higher quantity.
 function open(
   options: {
+    unchanged?: boolean
     partial?: number
     delivery?: number
     report?: number
@@ -40,7 +41,7 @@ function open(
   function cards() {
     const result = new Map()
     for (const [i, row] of rows.entries()) {
-      if (limits[i] < quantity || result.size >= 10) continue
+      if (!options.unchanged && (limits[i] < quantity || result.size >= 10)) continue
       const denied = i === 1 && quantity > (options.delivery ?? 100)
       const count = i === 1 && quantity === 2 ? options.report : null
       result.set(row.itemId, {
@@ -141,8 +142,8 @@ it.each([3900, 4100])(
     expect(Array.from({ length: 12 }, (_, i) => view.read(i).value)).toEqual([
       "5",
       "92",
-      "≥ 100",
-      "≥ 100",
+      "≥ 1",
+      "≥ 1",
       "10",
       "10",
       "14",
@@ -175,8 +176,8 @@ it.each([{ partial: 93 }, { count: 100, delivery: 92 }])(
   async (options) => {
     const view = open(options)
     await view.finish()
-    expect(view.read().style).toBe("stockLower")
-    expect(view.read().value).toBe("≥ 92")
+    expect(view.read().style).toBe(options.delivery ? "purchaseCeiling" : "stockLower")
+    expect(view.read().value).toBe(options.delivery ? "92" : "≥ 50")
   },
 )
 it("reaproveita a contagem explícita da mesma loja sem confundir o filtro de quantidade com estoque", async () => {
@@ -197,15 +198,27 @@ it("preserva o estoque confirmado da conta mesmo com quantidade diferente no cat
 it("fecha cada loja assim que a quantidade seguinte é confirmada, sem esperar a última", async () => {
   const view = open({ other: 41 })
   await vi.advanceTimersByTimeAsync(40 * 1250 + 200)
-  expect(view.read(2).value).toBe("≥ 41")
+  expect(view.read(2).value).toBe("≥ 1")
   expect(view.read().value).toBe("≥ 50")
   await vi.advanceTimersByTimeAsync(1250)
   expect(view.read(2)).toMatchObject({ value: "41", style: "stockChecked" })
   await vi.advanceTimersByTimeAsync(50 * 1250)
-  expect(view.read().value).toBe("≥ 92")
+  expect(view.read().value).toBe("≥ 50")
   await vi.advanceTimersByTimeAsync(1250)
   expect(view.read()).toMatchObject({ value: "92", style: "stockChecked" })
   await view.finish()
   expect(view.read(2)).toMatchObject({ value: "41", style: "stockChecked" })
-  expect(view.read(3)).toMatchObject({ value: "≥ 100", style: "stockLower" })
+  expect(view.read(3)).toMatchObject({ value: "≥ 1", style: "stockMuted" })
+})
+
+it("Arno com 12 ofertas inalteradas no teste 97 não replica 96 nem 100 nas linhas", async () => {
+  const v = open({ unchanged: true })
+  await vi.advanceTimersByTimeAsync(95 * 1250 + 200)
+  expect(v.calls.at(-1)).toBe(96)
+  const prices = () => Array.from({ length: 12 }, (_, i) => v.read(i).value)
+  const original = Array.from({ length: 12 }, (_, i) => (i === 1 ? "≥ 50" : "≥ 1"))
+  expect(prices()).toEqual(original)
+  await v.finish()
+  expect(v.calls.at(-1)).toBe(100)
+  expect(prices()).toEqual(original)
 })

@@ -1,7 +1,7 @@
 import { shippingFacts } from "@/lib/mercadolivre/shipping-facts"
 import { getOutcomes } from "@/lib/mercadolivre/outcomes"
 import { api } from "@/convex/_generated/api"
-import { getConvexHttpClient } from "@/lib/auth/convex-http"
+import { marketplaceAccess } from "@/lib/mercadolivre/workspace-access"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
 import { fetchMlApi, getValidMlConnection } from "@/lib/mercadolivre/storage"
 import {
@@ -28,15 +28,10 @@ export async function GET(request: Request) {
       .format(new Date())
       .slice(0, 7)
     if (month > currentMonth) return jsonError("Selecione um mês atual ou anterior.", 400)
-    const client = await getConvexHttpClient({ requireAuth: true })
     stage = "tenant"
-    const current = await client.query(api.organizations.getCurrent, {})
-    if (
-      !current ||
-      current.organization._id !== params.get("organizationId") ||
-      !["owner", "admin", "finance"].includes(current.membership.role)
-    )
-      return jsonError("Acesso restrito ao financeiro da empresa.", 403)
+    const access = await marketplaceAccess(params.get("organizationId"))
+    if (!access?.reports) return jsonError("Acesso restrito ao financeiro da empresa.", 403)
+    const { client, organizationId } = access
     // The provider retains up to 12 months, so do not report zero for an older month.
     const cutoff = new Date()
     cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1)
@@ -46,7 +41,7 @@ export async function GET(request: Request) {
         422,
       )
     stage = "connection"
-    const connection = await getValidMlConnection(userId, current.organization._id)
+    const connection = await getValidMlConnection(userId, organizationId)
     stage = "provider"
     const rows: z.infer<typeof salesPage>["results"] = []
     let offset = 0,
@@ -120,17 +115,13 @@ export async function GET(request: Request) {
       }),
     )
     const financial = summarizeCompleted(summary, facts)
-    const versions = await client.query(api.finance.getProductCostHistory, {
-      organizationId: current.organization._id,
-    })
-    const defaults = await client.query(api.finance.getMarketplaceCostDefaults, {
-      organizationId: current.organization._id,
-    })
+    const versions = await client.query(api.finance.getProductCostHistory, { organizationId })
+    const defaults = await client.query(api.finance.getMarketplaceCostDefaults, { organizationId })
     const flexIds = ids.filter((id) => facts.get(id)?.logisticType === "self_service")
     const credits = flexIds.length
       ? await client
           .query(api.finance.flexCredits, {
-            organizationId: current.organization._id,
+            organizationId,
             shipmentIds: flexIds,
           })
           .catch(() => null)
@@ -142,6 +133,9 @@ export async function GET(request: Request) {
       defaults,
       credits ?? [],
     )
+    stage = "tenant"
+    if (!(await access.stillCurrent()))
+      return jsonError("Acesso alterado. Recarregue a página.", 403)
     return jsonOk({
       outcomes: getOutcomes(summary, financial, productCosts),
       productCosts,
@@ -149,7 +143,7 @@ export async function GET(request: Request) {
       ...summary,
       financial,
       recent: params.get("detail") === "true" ? summary.recent : summary.recent.slice(0, 5),
-      organizationId: current.organization._id,
+      organizationId,
       month,
       fetchedAt: new Date().toISOString(),
     })

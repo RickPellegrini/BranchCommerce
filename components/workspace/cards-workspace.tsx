@@ -1,0 +1,1151 @@
+"use client"
+import { useRef, useState, type ReactNode } from "react"
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
+import type { FunctionReturnType } from "convex/server"
+import { ConvexError } from "convex/values"
+import { CreditCard, ReceiptText, FilePlus2, ChevronRight, Banknote } from "lucide-react"
+import Link from "next/link"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import {
+  parseCents,
+  cycleDay,
+  firstDue,
+  divideCents,
+  readStatement,
+  statementDate,
+  matchKey,
+} from "@/lib/finance/cards"
+import { brDate } from "@/lib/finance/payment-calendar"
+import { formatReais, useBusinessDay } from "./payable-notice"
+import { Button } from "./primitives"
+import { uploadOpsFile, OpsFileLink } from "./ops-files"
+import "./cards.css"
+
+type Overview = FunctionReturnType<typeof api.cards.overview>
+type Card = Overview["cards"][number]
+type Cycle = FunctionReturnType<typeof api.cards.cycles>[number]
+type Org = Id<"organizations">
+const money = (c: number) => formatReais(c / 100)
+const str = (d: FormData, n: string) => String(d.get(n) ?? "").trim()
+const accept = ".pdf,.jpg,.jpeg,.png,.webp"
+const status = {
+  draft: "Aberta",
+  paid: "Paga",
+  partial: "Parcial",
+  open: "Em aprovação",
+  approved: "Aprovada",
+  returned: "Devolvida",
+  rejected: "Recusada",
+  closed: "Encerrada",
+}
+const errorText = (e: unknown) =>
+  e instanceof ConvexError && typeof e.data === "string"
+    ? e.data
+    : e instanceof Error && !e.message.includes("[CONVEX")
+      ? e.message
+      : "Confira os campos e tente novamente."
+
+function Entry({
+  action,
+  run,
+  children,
+}: {
+  action: string
+  run: (data: FormData, id: string) => Promise<string | void>
+  children?: ReactNode
+}) {
+  const [message, setMessage] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("")
+  const token = useRef(""),
+    lock = useRef(false)
+  return (
+    <form
+      onChange={() => {
+        token.current = ""
+        setMessage("")
+        setError("")
+      }}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (lock.current) return
+        lock.current = true
+        const data = new FormData(e.currentTarget)
+        setBusy(true)
+        setMessage("")
+        setError("")
+        try {
+          token.current ||= crypto.randomUUID()
+          const result = await run(data, token.current)
+          setMessage(result || "Salvo.")
+          token.current = ""
+        } catch (ex) {
+          setError(errorText(ex))
+        } finally {
+          lock.current = false
+          setBusy(false)
+        }
+      }}
+    >
+      <fieldset disabled={busy}>
+        {children}
+        <Button size="sm" type="submit">
+          {busy ? "Salvando…" : action}
+        </Button>
+      </fieldset>
+      {error && (
+        <p className="bc-alert" role="alert">
+          {error}
+        </p>
+      )}
+      {message && <p role="status">{message}</p>}
+    </form>
+  )
+}
+
+export function CardsWorkspace({
+  organizationId,
+  section,
+}: {
+  organizationId: Org
+  section: "cards" | "reimbursements"
+}) {
+  const data = useQuery(api.cards.overview, { organizationId })
+  const [selected, select] = useState(""),
+    [adding, setAdding] = useState(false)
+  if (!data) return <p role="status">Consultando cartões…</p>
+  const mine = section === "reimbursements"
+  const cards = data.cards.filter((c) => !mine || (c.mine && c.payer === "holder"))
+  const card = cards.find((c) => c._id === selected) ?? cards.find((c) => !c.archived) ?? cards[0]
+  const finance = !mine && data.finance
+  return (
+    <section className="bc-cards bc-stack" key={organizationId}>
+      <header className="bc-row bc-between">
+        <div>
+          <h2>{mine ? "Meus reembolsos" : "Cartões e faturas"}</h2>
+          <p className="bc-subtle">
+            {mine
+              ? "Registre somente as despesas da empresa que você pagou."
+              : "Confira parcelas, extratos e saldos antes da aprovação."}
+          </p>
+        </div>
+        {finance && (
+          <Button onClick={() => setAdding(!adding)}>
+            <CreditCard size={16} />
+            {adding ? "Cancelar" : "Cadastrar cartão"}
+          </Button>
+        )}
+      </header>
+      {finance && adding && (
+        <CardForm
+          organizationId={organizationId}
+          members={data.members}
+          onSave={(id) => {
+            select(id)
+            setAdding(false)
+          }}
+        />
+      )}
+      {!card ? (
+        <p className="cc-panel">
+          {mine
+            ? "Você ainda não tem cartão para reembolso. Solicite o cadastro ao Financeiro."
+            : "Nenhum cartão disponível. Cadastre o primeiro cartão para começar."}
+        </p>
+      ) : (
+        <>
+          <nav className="cc-strip" aria-label="Escolher cartão">
+            {cards.map((c) => (
+              <button
+                type="button"
+                key={c._id}
+                aria-pressed={card._id === c._id}
+                onClick={() => select(c._id)}
+              >
+                <CreditCard size={18} />
+                <b>
+                  {c.alias} {c.lastFour ? "·· " + c.lastFour : ""}
+                </b>
+                <small>
+                  {c.archived
+                    ? "Arquivado"
+                    : c.payer === "holder"
+                      ? "Reembolso"
+                      : "Pago pela empresa"}
+                </small>
+              </button>
+            ))}
+          </nav>
+          <Panel key={card._id} card={card} finance={finance} members={data.members} />
+        </>
+      )}
+    </section>
+  )
+}
+function CardForm({
+  organizationId,
+  members,
+  card,
+  onSave,
+}: {
+  organizationId: Org
+  members: Overview["members"]
+  card?: Card
+  onSave?: (id: string) => void
+}) {
+  const save = useMutation(api.cards.save)
+  const mode =
+    card?.ownership === "personal"
+      ? card.mixed
+        ? "mixed"
+        : card.payer === "holder"
+          ? "holder"
+          : "direct"
+      : "business"
+  return (
+    <div className="cc-panel">
+      <p>
+        Informe somente os quatro últimos dígitos. Nunca inclua senha, número completo ou código de
+        segurança.
+      </p>
+      <Entry
+        action="Salvar cartão"
+        run={async (d) => {
+          const m = card ? mode : str(d, "mode")
+          const id = await save({
+            organizationId,
+            id: card?._id,
+            updatedAt: card?.updatedAt,
+            alias: str(d, "alias"),
+            memberId: card?.memberId ?? (str(d, "holder") as Id<"organizationMembers">),
+            ownership: m === "business" ? "business" : "personal",
+            mixed: m === "mixed",
+            payer: m === "holder" || m === "mixed" ? "holder" : "company",
+            closes: Number(str(d, "closes")),
+            due: Number(str(d, "due")),
+            account: str(d, "account"),
+            lastFour: str(d, "last") || undefined,
+            budgetCents: str(d, "budget") ? parseCents(str(d, "budget")) : undefined,
+          })
+          onSave?.(id)
+        }}
+      >
+        <label>
+          Apelido
+          <input
+            name="alias"
+            required
+            maxLength={55}
+            defaultValue={card?.alias}
+            placeholder="Ex. Compras Itaú"
+          />
+        </label>
+        <label>
+          Titular
+          <select disabled={!!card} name="holder" defaultValue={card?.memberId ?? ""} required>
+            <option value="">Selecione…</option>
+            {members.map((m) => (
+              <option key={m._id} value={m._id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Uso e pagamento
+          <select name="mode" disabled={!!card} defaultValue={mode}>
+            <option value="business">Empresarial</option>
+            <option value="direct">Pessoal exclusivo · empresa paga</option>
+            <option value="holder">Pessoal exclusivo · reembolso</option>
+            <option value="mixed">Pessoal misto · reembolso</option>
+          </select>
+        </label>
+        <label>
+          Conta da empresa
+          <input
+            name="account"
+            maxLength={70}
+            required
+            defaultValue={card?.account}
+            placeholder="Ex. Conta corrente"
+          />
+        </label>
+        <label>
+          Dia de fechamento
+          <input
+            name="closes"
+            type="number"
+            min="1"
+            max="31"
+            required
+            defaultValue={card?.closes}
+          />
+        </label>
+        <label>
+          Dia de vencimento
+          <input name="due" type="number" min="1" max="31" required defaultValue={card?.due} />
+        </label>
+        <label>
+          Últimos quatro (opcional)
+          <input
+            name="last"
+            inputMode="numeric"
+            maxLength={4}
+            pattern="[0-9]{4}"
+            defaultValue={card?.lastFour}
+          />
+        </label>
+        <label>
+          Limite empresarial (R$)
+          <input
+            name="budget"
+            inputMode="decimal"
+            placeholder="Opcional"
+            defaultValue={card?.budgetCents != null ? card.budgetCents / 100 : ""}
+          />
+        </label>
+      </Entry>
+    </div>
+  )
+}
+
+function Panel({
+  card,
+  finance,
+  members,
+}: {
+  card: Card
+  finance: boolean
+  members: Overview["members"]
+}) {
+  const today = useBusinessDay()
+  const [from, setFrom] = useState(today.slice(0, 7)),
+    [month, setMonth] = useState(""),
+    [purchase, setPurchase] = useState(false),
+    [csv, setCsv] = useState(false)
+  const organizationId = card.organizationId
+  const archive = useMutation(api.cards.archive)
+  const cycles = useQuery(api.cards.cycles, { organizationId, cardId: card._id, from })
+  const cycle = cycles?.find((c) => c.month === month) ?? cycles?.[0]
+  const canAdd = !card.archived && (finance || card.mine)
+  return (
+    <>
+      <div className="cc-panel">
+        <div className="bc-row bc-between">
+          <div>
+            <b>
+              {card.holderName} ·{" "}
+              {card.ownership === "personal"
+                ? card.mixed
+                  ? "Pessoal misto"
+                  : "Pessoal exclusivo"
+                : "Empresarial"}
+            </b>
+            <p>
+              Fecha no dia {card.closes} · vence no dia {card.due}
+              {card.budgetCents != null ? " · Limite empresarial " + money(card.budgetCents) : ""}
+            </p>
+          </div>
+          {canAdd && (
+            <div className="bc-row">
+              <Button size="sm" onClick={() => setPurchase(!purchase)}>
+                <FilePlus2 size={15} />
+                {purchase ? "Cancelar" : "Registrar compra"}
+              </Button>
+              {(!card.mixed || card.mine) && (
+                <Button size="sm" variant="outline" onClick={() => setCsv(!csv)}>
+                  {csv ? "Fechar extrato" : "Importar CSV"}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        {finance && (
+          <details>
+            <summary>Dados e arquivamento</summary>
+            <CardForm organizationId={organizationId} members={members} card={card} />
+            <Entry
+              action={card.archived ? "Reativar cartão" : "Arquivar cartão"}
+              run={async () => {
+                await archive({
+                  organizationId,
+                  cardId: card._id,
+                  archived: !card.archived,
+                  updatedAt: card.updatedAt,
+                })
+              }}
+            >
+              <p>O arquivamento mantém faturas e pagamentos anteriores.</p>
+            </Entry>
+          </details>
+        )}
+      </div>
+      {canAdd && purchase && (
+        <Purchase
+          card={card}
+          finance={finance}
+          today={today}
+          show={(m) => {
+            setMonth(m)
+            setFrom(m)
+            setPurchase(false)
+          }}
+        />
+      )}
+      {canAdd && csv && (!card.mixed || card.mine) && cycles && (
+        <Statement card={card} from={from} cycles={cycles} show={(m) => setMonth(m)} />
+      )}
+      <div className="bc-row bc-between">
+        <h3>Faturas e parcelas</h3>
+        <label>
+          A partir de
+          <input
+            type="month"
+            min="2000-01"
+            max="2099-12"
+            value={from}
+            onChange={(e) => {
+              if (e.target.value && e.target.validity.valid) {
+                setFrom(e.target.value)
+                setMonth("")
+              }
+            }}
+          />
+        </label>
+      </div>
+      {!cycles ? (
+        <p>Consultando…</p>
+      ) : !cycle ? (
+        <p className="cc-panel">
+          Nenhuma fatura neste período. Para consultar meses anteriores, altere o mês inicial.
+        </p>
+      ) : (
+        <>
+          <nav className="cc-strip" aria-label="Escolher fatura">
+            {cycles.map((c) => (
+              <button
+                type="button"
+                key={c._id}
+                aria-pressed={cycle._id === c._id}
+                onClick={() => setMonth(c.month)}
+              >
+                <ReceiptText size={17} />
+                <b>{brDate(c.dueDate)}</b>
+                <small>
+                  {c.total < 0 ? "Crédito" : status[c.status]} · {money(c.total)}
+                </small>
+              </button>
+            ))}
+          </nav>
+          <Invoice key={cycle._id} card={card} cycle={cycle} today={today} finance={finance} />
+        </>
+      )}
+    </>
+  )
+}
+
+function Purchase({
+  card,
+  today,
+  finance,
+  show,
+}: {
+  card: Card
+  today: string
+  finance: boolean
+  show: (month: string) => void
+}) {
+  const add = useMutation(api.cards.add)
+  const organizationId = card.organizationId
+  const [amount, setAmount] = useState(""),
+    [fees, setFees] = useState("0"),
+    [date, setDate] = useState(today),
+    [count, setCount] = useState(1),
+    [paid, setPaid] = useState(0),
+    [override, setOverride] = useState(""),
+    [link, setLink] = useState(false)
+  const [ids, setIds] = useState<Id<"transactions">[]>([])
+  const pending = usePaginatedQuery(
+    api.finance.listWorkspaceTransactions,
+    finance && link
+      ? { organizationId, startDate: "2000-01-01", endDate: "2099-12-31", pendingCreditOnly: true }
+      : "skip",
+    { initialNumItems: 50 },
+  )
+  let preview = "",
+    first = ""
+  try {
+    const start = firstDue(date, card.closes, card.due)
+    first = override || cycleDay(start.slice(0, 7), card.due, paid)
+    const parts = divideCents(parseCents(amount), count),
+      charges = divideCents(parseCents(fees || "0"), count)
+    const active = parts.map((a, i) => a + charges[i]).slice(paid)
+    if (active.length)
+      preview =
+        "Parcelas em aberto · " +
+        active.map(money).join(" + ") +
+        " = " +
+        money(active.reduce((n, i) => n + i, 0))
+  } catch {}
+  return (
+    <div className="cc-panel">
+      <h3>Registrar compra no cartão</h3>
+      <p>
+        Para compras de fornecedor já lançadas, confira a fatura antes de incluir novamente. Este
+        lançamento não movimenta o estoque.
+      </p>
+      <Entry
+        action="Confirmar compra"
+        run={async (d, requestId) => {
+          if (link && ids.length !== count - paid)
+            throw Error("Vincule uma parcela por vencimento.")
+          const file = d.get("doc") as File
+          const fileId = file?.size
+            ? await uploadOpsFile(organizationId, file, "invoice")
+            : undefined
+          await add({
+            organizationId,
+            cardId: card._id,
+            requestId,
+            title: str(d, "title"),
+            date,
+            amountCents: parseCents(amount),
+            installments: count,
+            interest: parseCents(fees || "0"),
+            firstDate: override || undefined,
+            alreadyPaid: paid,
+            stock: d.has("stock"),
+            fileId,
+            legacyIds: link ? ids : undefined,
+          })
+          show(first.slice(0, 7))
+        }}
+      >
+        <label>
+          Fornecedor ou descrição
+          <input name="title" required maxLength={120} />
+        </label>
+        <label>
+          Data da compra
+          <input
+            type="date"
+            min="2000-01-01"
+            max={today}
+            required
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </label>
+        <label>
+          Principal (R$)
+          <input
+            inputMode="decimal"
+            placeholder="0,00"
+            required
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </label>
+        <label>
+          Juros totais (R$)
+          <input inputMode="decimal" value={fees} onChange={(e) => setFees(e.target.value)} />
+        </label>
+        <label>
+          Parcelas
+          <input
+            type="number"
+            required
+            min={1}
+            max={60}
+            value={count || ""}
+            onChange={(e) => setCount(Number(e.target.value))}
+          />
+        </label>
+        <label>
+          Já pagas
+          <input
+            type="number"
+            min="0"
+            max={count - 1}
+            required
+            value={paid}
+            onChange={(e) => setPaid(Number(e.target.value))}
+          />
+        </label>
+        <label>
+          1º vencimento pendente
+          <input
+            type="date"
+            min={date}
+            max="2099-12-31"
+            required
+            value={first}
+            onChange={(e) => setOverride(e.target.value)}
+          />
+        </label>
+        <label>
+          Nota (opcional)
+          <input type="file" accept={accept} name="doc" />
+        </label>
+        <label>
+          <input type="checkbox" name="stock" />
+          Mercadoria para revenda
+        </label>
+        {finance && card.payer === "company" && (
+          <label>
+            <input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} />
+            Vincular parcelas pendentes
+          </label>
+        )}
+        {link && (
+          <div className="cc-wide">
+            <p>
+              Selecione as parcelas pendentes em ordem de vencimento · {ids.length} de{" "}
+              {count - paid}
+            </p>
+            {pending.results.map((t) => (
+              <label key={t._id}>
+                <input
+                  type="checkbox"
+                  checked={ids.includes(t._id)}
+                  onChange={(e) =>
+                    setIds(e.target.checked ? [...ids, t._id] : ids.filter((i) => i !== t._id))
+                  }
+                />
+                {brDate(t.date)} · {t.description} · {formatReais(t.amount)}
+              </label>
+            ))}
+            {pending.status === "CanLoadMore" && (
+              <Button type="button" variant="outline" onClick={() => pending.loadMore(50)}>
+                Carregar parcelas
+              </Button>
+            )}
+          </div>
+        )}
+        <p className="cc-wide">
+          {preview || "Informe o valor e confira o primeiro vencimento previsto."}
+        </p>
+      </Entry>
+    </div>
+  )
+}
+
+function Invoice({
+  card,
+  cycle,
+  today,
+  finance,
+}: {
+  card: Card
+  cycle: Cycle
+  today: string
+  finance: boolean
+}) {
+  const organizationId = card.organizationId
+  const target = { organizationId, cycleId: cycle._id }
+  const info = useQuery(api.cards.detail, target)
+  const claim = useMutation(api.cards.claim),
+    statement = useMutation(api.cards.statement),
+    credit = useMutation(api.cards.credit),
+    undo = useMutation(api.cards.undoImport)
+  const personal = card.payer === "holder"
+  if (!info) return <p>Consultando lançamentos…</p>
+  const review =
+    personal &&
+    card.mine &&
+    cycle.total > 0 &&
+    ["draft", "returned", "rejected"].includes(cycle.status)
+  const closed = cycleDay(cycle.month, card.closes, card.due <= card.closes ? -1 : 0) < today
+  const creditable = info.lines.filter((l) => l.amount > (l.credited ?? 0))
+  return (
+    <article className="cc-panel">
+      <div className="cc-print">
+        <h3>
+          {cycle.claimedOn
+            ? "Solicitação de reembolso nº " + cycle._id.slice(-8)
+            : card.alias + " · " + brDate(cycle.dueDate)}
+        </h3>
+        <p>
+          {card.holderName} · {card.alias} ·{" "}
+          {closed && cycle.status === "draft" ? "Fechada · conferir" : status[cycle.status]} ·
+          Vencimento da fatura em {brDate(cycle.dueDate)}
+        </p>
+        {cycle.claimedOn && (
+          <p>
+            Pagamento do titular em {brDate(cycle.claimedOn)} · {cycle.reason} · Documento interno
+            de controle
+          </p>
+        )}
+        {cycle.reasonForReturn && <p className="bc-alert">{cycle.reasonForReturn}</p>}
+        <div className="cc-totals">
+          <span>
+            Fatura<strong>{money(cycle.total)}</strong>
+          </span>
+          <span>
+            Pago pela empresa<strong>{money(cycle.paidCents)}</strong>
+          </span>
+          <span>
+            {cycle.total < 0 ? "Crédito" : "Em aberto"}
+            <strong>{money(Math.abs(cycle.total - cycle.paidCents))}</strong>
+          </span>
+        </div>
+        {info.truncated && <p role="alert">Detalhamento parcial. Revise antes de confirmar.</p>}
+        <div className="cc-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Compra</th>
+                <th>Descrição</th>
+                <th>Parcela</th>
+                <th>Juros</th>
+                <th>Valor</th>
+              </tr>
+            </thead>
+            <tbody>
+              {info.lines.map((l) => (
+                <tr key={l._id}>
+                  <td>{brDate(l.date)}</td>
+                  <td>
+                    {l.title} {l.stock && <small> · Mercadoria</small>}
+                    {l.legacyId && <small> · Vinculada</small>}
+                    {l.fileId && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <OpsFileLink organizationId={organizationId} id={l.fileId}>
+                          Nota
+                        </OpsFileLink>
+                      </>
+                    )}
+                    {!!l.credited && <small> · Estorno de {money(l.credited)}</small>}
+                  </td>
+                  <td>
+                    {l.installment}/{l.count}
+                  </td>
+                  <td>{money(l.interest)}</td>
+                  <td>{money(l.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="bc-row">
+          {cycle.sourceFile && (
+            <OpsFileLink organizationId={organizationId} id={cycle.sourceFile}>
+              Nota fiscal
+            </OpsFileLink>
+          )}
+          {cycle.proofFile && (
+            <OpsFileLink organizationId={organizationId} id={cycle.proofFile}>
+              Comprovante do titular
+            </OpsFileLink>
+          )}
+          {cycle.statementId && (
+            <OpsFileLink organizationId={organizationId} id={cycle.statementId}>
+              Extrato
+            </OpsFileLink>
+          )}
+        </div>
+        {info.payments.map((p, i) => (
+          <p key={i}>
+            {p.reversed ? "Reaberto" : "Pago"} · {brDate(p.date)} · {money(p.amount)}{" "}
+            {p.proof && (
+              <OpsFileLink organizationId={organizationId} id={p.proof}>
+                Comprovante da empresa
+              </OpsFileLink>
+            )}
+          </p>
+        ))}
+      </div>
+      {cycle.claimedOn && (
+        <Button size="sm" variant="outline" onClick={() => window.print()}>
+          Imprimir ou salvar PDF
+        </Button>
+      )}
+      {review && (
+        <details>
+          <summary>Solicitar reembolso de {money(cycle.total)}</summary>
+          <p>
+            Confira todos os itens do ciclo. Use apenas os documentos da empresa e o comprovante
+            restrito ao gasto. Outro administrador precisará aprovar.
+          </p>
+          <Entry
+            action="Solicitar reembolso"
+            run={async (d) => {
+              const invoice = await uploadOpsFile(
+                organizationId,
+                d.get("invoice") as File,
+                "invoice",
+              )
+              const proof = await uploadOpsFile(organizationId, d.get("proof") as File, "proof")
+              await claim({
+                ...target,
+                updatedAt: cycle.updatedAt,
+                reason: str(d, "reason"),
+                paidOn: str(d, "date"),
+                dueDate: str(d, "due"),
+                invoice,
+                proof,
+              })
+            }}
+          >
+            <label>
+              Motivo
+              <input required maxLength={260} name="reason" defaultValue={cycle.reason} />
+            </label>
+            <label>
+              Pagamento ao emissor
+              <input
+                type="date"
+                name="date"
+                required
+                max={today}
+                defaultValue={cycle.claimedOn ?? today}
+              />
+            </label>
+            <label>
+              Reembolsar até
+              <input type="date" name="due" required defaultValue={today} />
+            </label>
+            <label>
+              Nota fiscal
+              <input type="file" required name="invoice" accept={accept} />
+            </label>
+            <label>
+              Comprovante restrito
+              <input type="file" required name="proof" accept={accept} />
+            </label>
+          </Entry>
+        </details>
+      )}
+      {finance && !personal && !cycle.paidCents && (
+        <details>
+          <summary>Anexar fatura empresarial</summary>
+          <p>Ao substituir a fatura, será preciso pedir nova aprovação.</p>
+          <Entry
+            action="Anexar"
+            run={async (d) => {
+              const fileId = await uploadOpsFile(organizationId, d.get("doc") as File, "statement")
+              await statement({ ...target, updatedAt: cycle.updatedAt, fileId })
+            }}
+          >
+            <label>
+              Documento
+              <input type="file" name="doc" required accept={accept} />
+            </label>
+          </Entry>
+        </details>
+      )}
+      {finance && !!creditable.length && (
+        <details>
+          <summary>Registrar estorno</summary>
+          <p>
+            Informe a fatura em que o crédito foi lançado. Para uma fatura paga ou reembolso
+            enviado, use o próximo ciclo disponível.
+          </p>
+          <Entry
+            action="Registrar crédito"
+            run={async (d, requestId) => {
+              await credit({
+                organizationId,
+                id: str(d, "id") as Id<"cardLines">,
+                amount: parseCents(str(d, "amount")),
+                reason: str(d, "reason"),
+                month: str(d, "month"),
+                requestId,
+              })
+            }}
+          >
+            <label>
+              Compra
+              <select name="id" required>
+                {creditable.map((l) => (
+                  <option key={l._id} value={l._id}>
+                    {l.title} · até {money(l.amount - (l.credited ?? 0))}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Valor (R$)
+              <input inputMode="decimal" name="amount" required />
+            </label>
+            <label>
+              Fatura com crédito
+              <input
+                type="month"
+                name="month"
+                min={cycle.month}
+                required
+                defaultValue={cycle.month}
+              />
+            </label>
+            <label>
+              Motivo
+              <input name="reason" maxLength={88} required />
+            </label>
+          </Entry>
+        </details>
+      )}
+      {info.imports.length > 0 && (
+        <details>
+          <summary>Histórico do extrato</summary>
+          {info.imports.map((i) => (
+            <div className="bc-row bc-between" key={i._id}>
+              <p>
+                {brDate(i.date)} · {i.description} · {money(i.amount)} ·{" "}
+                {i.undone ? "Desfeito" : i.decision === "match" ? "Vinculado" : "Incluído"}
+              </p>
+              {!i.undone && !cycle.claimedOn && !cycle.paidCents && (
+                <Entry
+                  action="Desfazer"
+                  run={async () => {
+                    await undo({ organizationId, id: i._id })
+                  }}
+                />
+              )}
+            </div>
+          ))}
+        </details>
+      )}
+      {finance && cycle.billId && (
+        <Link
+          className="bc-row"
+          href={"/financeiro?tab=payables&month=" + cycle.billDueDate?.slice(0, 7)}
+        >
+          <Banknote size={16} /> Conferir em Contas a pagar <ChevronRight size={14} />
+        </Link>
+      )}
+    </article>
+  )
+}
+
+function Statement({
+  card,
+  cycles,
+  from,
+  show,
+}: {
+  card: Card
+  cycles: Cycle[]
+  from: string
+  show: (month: string) => void
+}) {
+  const [success, setSuccess] = useState("")
+  const [csv, setCsv] = useState<ReturnType<typeof readStatement>>(),
+    [cols, setCols] = useState([0, 1, 2, -1]),
+    [month, setMonth] = useState(from),
+    [error, setError] = useState("")
+  const [invert, setInvert] = useState(false)
+  const organizationId = card.organizationId
+  const cycle = cycles.find((c) => c.month === month)
+  const detail = useQuery(api.cards.detail, cycle ? { organizationId, cycleId: cycle._id } : "skip")
+  const reconcile = useMutation(api.cards.reconcile)
+  const rows = (csv?.rows ?? []).map((r) => {
+    try {
+      const amount = parseCents(r[cols[2]]) * (invert ? -1 : 1),
+        description = r[cols[1]]
+      if (amount <= 0 || !description) return null
+      return {
+        date: statementDate(r[cols[0]]),
+        description,
+        amount,
+        source: r[cols[3]] || undefined,
+      }
+    } catch {
+      return null
+    }
+  })
+  return (
+    <div className="cc-panel">
+      <h3>Conferir extrato CSV</h3>
+      <p>
+        O CSV fica neste navegador. Selecione apenas os débitos da empresa. Para um crédito, use
+        Registrar estorno na fatura.
+      </p>
+      <label>
+        Arquivo com cabeçalho
+        <input
+          type="file"
+          accept=".csv"
+          onChange={async (e) => {
+            const file = e.currentTarget.files?.[0]
+            setCsv(undefined)
+            setError("")
+            setSuccess("")
+            if (!file) return
+            try {
+              if (file.size > 2000000) throw Error("Limite de 2 MB.")
+              setCsv(readStatement(await file.text()))
+            } catch (ex) {
+              setError(errorText(ex))
+            }
+          }}
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      {success && <p role="status">{success}</p>}
+      {csv && (
+        <>
+          <div className="cc-grid">
+            {["Data da compra", "Descrição", "Valor", "ID do lançamento (opcional)"].map(
+              (name, i) => (
+                <label key={name}>
+                  {name}
+                  <select
+                    value={cols[i]}
+                    onChange={(e) =>
+                      setCols(cols.map((c, n) => (n === i ? Number(e.target.value) : c)))
+                    }
+                  >
+                    {i === 3 && <option value={-1}>Sem ID</option>}
+                    {csv.columns.map((c, j) => (
+                      <option key={j} value={j}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ),
+            )}
+            <label>
+              Fatura de destino
+              <input
+                type="month"
+                min={from}
+                value={month}
+                onChange={(e) => {
+                  if (e.target.validity.valid && e.target.value) setMonth(e.target.value)
+                }}
+              />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={invert}
+                onChange={(e) => setInvert(e.target.checked)}
+              />
+              Débitos negativos
+            </label>
+          </div>
+          {cycle && !detail ? (
+            <p>Comparando a fatura…</p>
+          ) : (
+            <Entry
+              key={cols.join() + month + invert}
+              action="Confirmar selecionados"
+              run={async (d, batch) => {
+                const selected = rows.flatMap((r, i) => {
+                  if (!r || !d.has("pick" + i)) return []
+                  const choice = str(d, "choice" + i)
+                  return [
+                    {
+                      ...r,
+                      lineId:
+                        choice && choice !== "separate" ? (choice as Id<"cardLines">) : undefined,
+                      separate: choice === "separate",
+                      stock: d.has("stock" + i),
+                    },
+                  ]
+                })
+                const result = await reconcile({
+                  organizationId,
+                  cardId: card._id,
+                  month,
+                  batch,
+                  rows: selected,
+                })
+                show(month)
+                setCsv(undefined)
+                setSuccess(
+                  result.inserted +
+                    " registros conciliados · " +
+                    result.skipped +
+                    " repetições ignoradas.",
+                )
+              }}
+            >
+              <div className="cc-wide cc-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Incluir</th>
+                      <th>Data</th>
+                      <th>Descrição</th>
+                      <th>Valor</th>
+                      <th>Decisão</th>
+                      <th>Revenda</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r, i) => {
+                      if (!r)
+                        return (
+                          <tr key={i}>
+                            <td colSpan={6}>Linha {i + 2} · crédito ou dados inválidos</td>
+                          </tr>
+                        )
+                      const duplicate = detail?.imports.some(
+                        (x) => x.key === matchKey(r) && !x.undone,
+                      )
+                      const candidates =
+                        detail?.lines.filter(
+                          (l) =>
+                            l.amount === r.amount &&
+                            !detail.imports.some((x) => !x.undone && x.lineId === l._id),
+                        ) ?? []
+                      return (
+                        <tr key={i}>
+                          <td>
+                            <input
+                              aria-label={"Incluir linha " + (i + 2)}
+                              type="checkbox"
+                              name={"pick" + i}
+                            />
+                          </td>
+                          <td>{brDate(r.date)}</td>
+                          <td>{r.description}</td>
+                          <td>{money(r.amount)}</td>
+                          <td>
+                            <select aria-label={"Decisão na linha " + (i + 2)} name={"choice" + i}>
+                              <option value="">
+                                {duplicate
+                                  ? "Já importado"
+                                  : candidates.length
+                                    ? "Escolha o vínculo"
+                                    : "Nova cobrança"}
+                              </option>
+                              {candidates.map((c) => (
+                                <option key={c._id} value={c._id}>
+                                  Vincular · {c.title} {c.installment}/{c.count}
+                                </option>
+                              ))}
+                              {(!duplicate || !r.source) && (
+                                <option value="separate">Confirmo outra cobrança</option>
+                              )}
+                            </select>
+                          </td>
+                          <td>
+                            <input
+                              type="checkbox"
+                              name={"stock" + i}
+                              aria-label={"Mercadoria na linha " + (i + 2)}
+                            />
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <p className="cc-wide">
+                Até 100 débitos por vez. O vínculo preserva a classificação anterior de mercadoria.
+              </p>
+            </Entry>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

@@ -2,7 +2,7 @@
 
 import { useAction, useMutation, useQuery } from "convex/react"
 import { Copy, Loader2, Play, Plus, Trash2 } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useState } from "react"
 import { z } from "zod"
 
 import { api } from "@/convex/_generated/api"
@@ -96,24 +96,17 @@ export function BranchNotifyPage({ userId }: BranchNotifyPageProps) {
   const settings = useQuery(api.settings.get, { userId })
   const recent = useQuery(api.notifications.listRecent, { userId, limit: 20 })
 
-  const [tgEnabled, setTgEnabled] = useState(false)
-  const [tgChat, setTgChat] = useState("")
-  const [pixChave, setPixChave] = useState("")
-  const [pixNome, setPixNome] = useState("")
-  const [pixCidade, setPixCidade] = useState("")
-
-  const settingsHydrated = useRef(false)
-  useEffect(() => {
-    if (settings === undefined || settingsHydrated.current) return
-    if (settings) {
-      setTgEnabled(settings.telegramEnabled)
-      setTgChat(settings.telegramChatId ?? "")
-      setPixChave(settings.pixChave ?? "")
-      setPixNome(settings.pixNome ?? "")
-      setPixCidade(settings.pixCidade ?? "")
-    }
-    settingsHydrated.current = true
-  }, [settings])
+  // Keep server values live until the user edits that field.
+  const [enabledDraft, setTgEnabled] = useState<boolean>()
+  const [chatDraft, setTgChat] = useState<string>()
+  const [keyDraft, setPixChave] = useState<string>()
+  const [nameDraft, setPixNome] = useState<string>()
+  const [cityDraft, setPixCidade] = useState<string>()
+  const tgEnabled = enabledDraft ?? settings?.telegramEnabled ?? false
+  const tgChat = chatDraft ?? settings?.telegramChatId ?? ""
+  const pixChave = keyDraft ?? settings?.pixChave ?? ""
+  const pixNome = nameDraft ?? settings?.pixNome ?? ""
+  const pixCidade = cityDraft ?? settings?.pixCidade ?? ""
 
   const add = useMutation(api.products.add)
   const setAtivo = useMutation(api.products.setAtivo)
@@ -321,7 +314,7 @@ export function BranchNotifyPage({ userId }: BranchNotifyPageProps) {
                 type="button"
                 size="sm"
                 variant={tgEnabled ? "default" : "outline"}
-                onClick={() => setTgEnabled((v) => !v)}
+                onClick={() => setTgEnabled(!tgEnabled)}
               >
                 {tgEnabled ? "Activo" : "Off"}
               </Button>

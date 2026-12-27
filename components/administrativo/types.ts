@@ -11,8 +11,6 @@ export type AdministrativeDocument = {
   fileName: string
   fileType: string
   fileSize: number
-  storageId: Id<"_storage">
-  storagePath?: string
   uploadedBy?: string
   tags?: string[]
   createdAt: number

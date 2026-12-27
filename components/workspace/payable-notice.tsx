@@ -36,14 +36,22 @@ export function PayableNotice({
   const params = useSearchParams()
   const inReminders = finance && params.get("tab") === "payables" && params.get("due") === "1"
   const data = useQuery(api.payables.upcoming, inReminders ? "skip" : { organizationId, today })
-  if (!data?.rows.length || inReminders) return null
-  const { late, today: due, pending, open } = calendarSummary(data.rows, today)
+  const prefs = useQuery(api.ops.preferences, inReminders ? "skip" : { organizationId })
+  const rows = data?.rows.filter(
+    (r) =>
+      r.dueDate <= today ||
+      (prefs?.alertDays ?? [7, 3, 1]).includes(
+        (Date.parse(r.dueDate) - Date.parse(today)) / 86400000,
+      ),
+  )
+  if (!data || !rows?.length || inReminders) return null
+  const { late, today: due, pending, open } = calendarSummary(rows, today)
   const items = [
     late.count ? late.count + (late.count === 1 ? " vencida" : " vencidas") : "",
     due.count ? due.count + (due.count === 1 ? " vence hoje" : " vencem hoje") : "",
-    pending.count ? pending.count + " nos próximos 7 dias" : "",
+    pending.count ? pending.count + " a vencer" : "",
   ].filter(Boolean)
-  const first = data.rows[0]
+  const first = rows[0]
   return (
     <div className={`bc-due-banner ${late.count ? "is-late" : ""}`} role="status">
       <BellRing size={20} aria-hidden="true" />

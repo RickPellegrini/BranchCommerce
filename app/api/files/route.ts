@@ -1,3 +1,4 @@
+import { opsMetadata, maxOpsBytes } from "@/lib/administrativo/ops-files"
 import { auth } from "@clerk/nextjs/server"
 import {
   privateFileUrl,
@@ -70,5 +71,42 @@ export async function GET(request: Request) {
     })
   } catch {
     return deny(502)
+  }
+}
+
+export async function POST(request: Request) {
+  const deny = (status: number) => new Response(null, { status, headers: privateHeaders })
+  try {
+    const origin = request.headers.get("origin")
+    if (!origin || origin !== new URL(request.url).origin) return deny(403)
+    const session = await auth()
+    if (!session.userId) return deny(401)
+    const token = await getClerkConvexToken(session)
+    if (!token) return deny(401)
+    const meta = opsMetadata(request.headers)
+    if (!meta) return deny(400)
+    const size = Number(request.headers.get("content-length"))
+    if (!Number.isSafeInteger(size) || size < 1 || size > maxOpsBytes) return deny(413)
+    const bytes = await request.arrayBuffer()
+    if (bytes.byteLength !== size) return deny(400)
+    const response = await fetch(convexSite() + "/api/files", {
+      method: "POST",
+      body: bytes,
+      redirect: "error",
+      cache: "no-store",
+      signal: request.signal,
+      headers: {
+        Authorization: "Bearer " + token,
+        "x-file-name": encodeURIComponent(meta.name),
+        "x-file-kind": meta.kind,
+        "x-file-org": meta.organizationId,
+      },
+    })
+    if (!response.ok) return deny(response.status === 413 ? 413 : 400)
+    const result = await response.json()
+    if (typeof result.id !== "string") return deny(502)
+    return Response.json({ id: result.id }, { headers: privateHeaders })
+  } catch {
+    return deny(400)
   }
 }

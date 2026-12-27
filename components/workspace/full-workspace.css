@@ -1,0 +1,147 @@
+.bc-full {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bc-full h2 {
+  font-weight: 700;
+  font-size: 19px;
+}
+.bc-full p {
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.bc-full .bc-row {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.bc-full .bc-row > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bc-full .fl-stack,
+.bc-full .fl-shipment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.bc-full .fl-fields,
+.bc-full .fl-cards,
+.bc-full .fl-pick {
+  display: grid;
+  align-items: end;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 12px;
+}
+.bc-full .fl-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(370px, 100%), 1fr));
+  align-items: start;
+}
+.bc-full .fl-pick {
+  grid-template-columns: minmax(0, 1fr) minmax(90px, 120px) auto;
+}
+.bc-full label:not(.bc-row) {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bc-full input:not([type="checkbox"]),
+.bc-full select,
+.bc-full textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--bc-line);
+  background: var(--bc-panel);
+  color: var(--bc-text);
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-weight: 400;
+}
+.bc-full input[type="file"]::file-selector-button {
+  color: var(--bc-accent);
+  margin-right: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.bc-full summary {
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--bc-accent);
+}
+.bc-full .fl-status {
+  position: sticky;
+  top: 12px;
+  z-index: 2;
+}
+.bc-full .fl-drop,
+.bc-full .fl-empty,
+.bc-full .fl-shipment {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--bc-line);
+  border-radius: 12px;
+  background: var(--bc-panel);
+}
+.bc-full .fl-shipment[data-open="true"] {
+  grid-column: 1/-1;
+  border-color: var(--bc-accent);
+}
+.bc-full .fl-drop,
+.bc-full .fl-empty {
+  background: var(--bc-bg);
+  border-style: dashed;
+}
+.bc-full .fl-drop p {
+  margin-top: 7px;
+}
+.bc-full .fl-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  padding-block: 28px;
+}
+.bc-full .fl-line {
+  border-top: 1px solid var(--bc-line);
+  padding: 12px 0;
+}
+.bc-full .fl-badge {
+  color: var(--bc-accent);
+  background: var(--bc-soft);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-weight: 650;
+  font-size: 12px;
+}
+.bc-full .fl-attention {
+  color: #895011;
+  background: #fff2db;
+  padding: 8px;
+  border-radius: 8px;
+}
+.dark .bc-full .fl-attention {
+  color: #ffd794;
+  background: #49351c;
+}
+.bc-full .fl-amount {
+  background: var(--bc-bg);
+  padding: 8px 10px;
+  border-radius: 8px;
+  flex: 1 1 108px;
+}
+@container (max-width:540px) {
+  .bc-full .fl-pick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bc-full .fl-shipment {
+    padding: 12px;
+  }
+  .bc-full button {
+    white-space: normal;
+    height: auto;
+    min-height: 38px;
+  }
+}

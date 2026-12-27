@@ -1,3 +1,7 @@
+import { opsTables } from "./opsSchema"
+import { cardsTables, cardBillFields, cardTxFields } from "./cardsSchema"
+import { supplyTables } from "./supplySchema"
+import { fullTables } from "./fullSchema"
 import { defineSchema, defineTable } from "convex/server"
 import { v } from "convex/values"
 
@@ -66,6 +70,10 @@ const storeShippingRuleStatusValidator = v.union(v.literal("active"), v.literal(
 const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 
 export default defineSchema({
+  ...opsTables,
+  ...cardsTables,
+  ...supplyTables,
+  ...fullTables,
   shipmentCredits: defineTable({
     organizationId: v.id("organizations"),
     shipmentId: v.string(),
@@ -105,6 +113,7 @@ export default defineSchema({
       v.literal("admin"),
       v.literal("finance"),
       v.literal("stock"),
+      v.literal("purchasing"),
       v.literal("operator"),
       v.literal("viewer"),
     ),
@@ -131,6 +140,7 @@ export default defineSchema({
       v.literal("admin"),
       v.literal("finance"),
       v.literal("stock"),
+      v.literal("purchasing"),
       v.literal("operator"),
       v.literal("viewer"),
     ),
@@ -209,6 +219,7 @@ export default defineSchema({
   }).index("by_organization_and_period", ["organizationId", "period"]),
 
   transactions: defineTable({
+    ...cardTxFields,
     userId: v.string(),
     organizationId: v.id("organizations"),
     createdByUserId: v.optional(v.string()),
@@ -263,6 +274,18 @@ export default defineSchema({
     .index("by_linked_source", ["linkedSourceTransactionId"]),
 
   // Request receipts survive edits and deletion without retaining descriptions or amounts.
+  financeRequests: defineTable({
+    organizationId: v.id("organizations"),
+    createdByUserId: v.string(),
+    requestId: v.string(),
+    operation: v.union(v.literal("manual"), v.literal("expense")),
+    transactionIds: v.array(v.id("transactions")),
+  }).index("by_organization_and_createdByUserId_and_requestId", [
+    "organizationId",
+    "createdByUserId",
+    "requestId",
+  ]),
+
   payableRequests: defineTable({
     organizationId: v.id("organizations"),
     createdByUserId: v.string(),
@@ -275,6 +298,7 @@ export default defineSchema({
   ]),
 
   bills: defineTable({
+    ...cardBillFields,
     userId: v.string(),
     organizationId: v.id("organizations"),
     createdByUserId: v.optional(v.string()),
@@ -289,6 +313,8 @@ export default defineSchema({
     repeatCount: v.optional(v.number()),
     paidOn: v.optional(v.string()),
     cashTransactionId: v.optional(v.id("transactions")),
+    // At most 100 explicitly selected credit installments per payment.
+    installmentIds: v.optional(v.array(v.id("transactions"))),
     categoryId: v.id("categories"),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -465,6 +491,7 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"])
     .index("by_transaction", ["transactionId"])
+    .index("by_storageId", ["storageId"])
     .index("by_dedupe_key", ["dedupeKey"]),
 
   administrativeDocuments: defineTable({
@@ -488,6 +515,7 @@ export default defineSchema({
     .index("by_organization", ["organizationId"])
     .index("by_organization_status", ["organizationId", "status"])
     .index("by_organization_category", ["organizationId", "category"])
+    .index("by_storageId", ["storageId"])
     .index("by_user_status", ["userId", "status"])
     .index("by_user_category", ["userId", "category"]),
 
@@ -513,6 +541,7 @@ export default defineSchema({
     .index("by_organization", ["organizationId"])
     .index("by_organization_source_transaction", ["organizationId", "sourceTransactionId"])
     .index("by_source_transaction", ["userId", "sourceTransactionId"])
+    .index("by_proofStorageId", ["proofStorageId"])
     .index("by_credit_transaction", ["creditTransactionId"]),
 
   mercadoLivreAccounts: defineTable({
@@ -949,4 +978,26 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"]),
+
+  // Internal, one entry per business record. Staged copies have no public links.
+  privateFileRotations: defineTable({
+    organizationId: v.id("organizations"),
+    rowId: v.union(
+      v.id("administrativeDocuments"),
+      v.id("transactionAttachments"),
+      v.id("transactionReturns"),
+    ),
+    original: v.id("_storage"),
+    replacement: v.id("_storage"),
+    bytes: v.number(),
+    sha256: v.string(),
+    beforeMs: v.number(),
+    generation: v.number(),
+    preparedAt: v.number(),
+    verifiedAt: v.optional(v.number()),
+    revokedAt: v.optional(v.number()),
+  })
+    .index("by_rowId", ["rowId"])
+    .index("by_replacement", ["replacement"])
+    .index("by_organizationId", ["organizationId"]),
 })

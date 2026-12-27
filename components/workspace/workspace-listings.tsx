@@ -243,13 +243,17 @@ export function WorkspaceListings({
             <HelpHint label={catalog ? "Disputas de catálogo" : "Seus anúncios"}>
               {catalog
                 ? "Compare sua oferta com a oferta vencedora quando os dados estiverem disponíveis."
-                : "Acompanhe preço, envio e vínculo de cada anúncio com o custo do SKU."}
+                : canCost
+                  ? "Acompanhe preço, envio e vínculo de cada anúncio com o custo do SKU."
+                  : "Acompanhe preço, envio e SKU de cada anúncio."}
             </HelpHint>
           </div>
           <p className="bc-subtle">
             {catalog
               ? "Acompanhe a posição dos seus anúncios e compare os preços da disputa."
-              : "Confira os preços e custos de cada oferta."}
+              : canCost
+                ? "Confira os preços e custos de cada oferta."
+                : "Confira os preços e a logística de cada oferta."}
           </p>
         </div>
         <Button variant="outline" onClick={reset}>
@@ -444,7 +448,7 @@ export function WorkspaceListings({
             >
               <option value="default">Ordem padrão</option>
               <option value="price">Maior preço</option>
-              <option value="sales">Mais vendidos</option>
+              {canCost && <option value="sales">Mais vendidos</option>}
               {catalog && <option value="gap">Maior diferença</option>}
             </select>
           </label>
@@ -636,10 +640,12 @@ export function WorkspaceListings({
                                     )}
                                   </strong>
                                 </div>
-                                <div>
-                                  <small>Preço para competir</small>
-                                  <strong>{format(c?.price_to_win, c?.currency_id)}</strong>
-                                </div>
+                                {canCost && (
+                                  <div>
+                                    <small>Preço para competir</small>
+                                    <strong>{format(c?.price_to_win, c?.currency_id)}</strong>
+                                  </div>
+                                )}
                               </div>
                               {!c && (
                                 <p className="bc-market-note">
@@ -672,9 +678,11 @@ export function WorkspaceListings({
                                   </span>
                                 )}
                                 {list.length > 1 && <span className="bc-subtle">{row.id}</span>}
-                                <span className="bc-subtle">
-                                  {row.sold_quantity?.toLocaleString("pt-BR") ?? "—"} un. vendidas
-                                </span>
+                                {canCost && (
+                                  <span className="bc-subtle">
+                                    {row.sold_quantity?.toLocaleString("pt-BR") ?? "—"} un. vendidas
+                                  </span>
+                                )}
                               </div>
                               {list.length > 1 && safeListingUrl(row.permalink) && (
                                 <a

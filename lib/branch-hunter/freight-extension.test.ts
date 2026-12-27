@@ -2,12 +2,16 @@ import { createContext, runInContext } from "node:vm"
 import { unzipSync, strFromU8 } from "fflate"
 import { JSDOM } from "jsdom"
 import { it, expect, vi, beforeAll, afterEach, describe } from "vitest"
+const access = vi.hoisted(() => ({ role: "owner" }))
 const pilot = vi.hoisted(() => vi.fn(async () => true))
 vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: pilot }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
-    query: async () => ({ organization: { _id: "org" }, membership: { authUserId: "session" } }),
+    query: async () => ({
+      organization: { _id: "org" },
+      membership: { authUserId: "session", role: access.role },
+    }),
   }),
 }))
 import { GET } from "@/app/api/branch-hunter/download/route"
@@ -1744,7 +1748,7 @@ it("usa disponibilidade estruturada apenas na oferta correspondente e rejeita a 
   await widgets.seeOffers.onclick?.()
   const rows = widgets.offerRows.children
   expect(rows[0].children[0].children.map((e) => e.textContent)).not.toContain("Oferta vencedora")
-  expect(rows[0].children[2].children[0].textContent).toBe("Mín. 1")
+  expect(rows[0].children[2].children[0].textContent).toBe("Disp.")
   expect(rows[1].children[2].children[0].textContent).toBe("—")
 })
 
@@ -1814,7 +1818,7 @@ describe("Estoque automático no ZIP", () => {
       "Est. 9",
       "Est. 10",
       "Est. 80",
-      "Mín. 1",
+      "Disp.",
       "Mín. 8",
       "Mín. 10",
       "0",
@@ -1903,7 +1907,7 @@ describe("Estoque automático no ZIP", () => {
         JSON.stringify({ "@type": "Product", offers }) +
         "</script>",
     )
-    expect(numbers(widgets)).toEqual(["Est. 4", "—", "—", "Mín. 1", "—", "—", "2–8", "—", "—"])
+    expect(numbers(widgets)).toEqual(["Est. 4", "—", "—", "Disp.", "—", "—", "2–8", "—", "—"])
   })
   it("captura os IDs das ofertas mesmo em uma página lenta, no mesmo lote", async () => {
     const { widgets, readPage, sendMessage } = calculator("Ferro", 259.99, () => ({}))
@@ -1954,7 +1958,7 @@ describe("Estoque automático no ZIP", () => {
       card(4, qty("4 disponíveis") + buy) +
       card(5, buy.replace("<button", '<button aria-disabled="true"'))
     const { widgets } = await open(trigger + html)
-    expect(numbers(widgets)).toEqual(["Mín. 1", "—", "—", "Est. 4", "—"])
+    expect(numbers(widgets)).toEqual(["Disp.", "—", "—", "Est. 4", "—"])
     const invalid = await open(trigger.replaceAll("1 unidade", "4 unidades") + html)
     expect(numbers(invalid.widgets)).toEqual(["—", "—", "—", "Est. 4", "—"])
   })
@@ -3197,7 +3201,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
         expect(await finish()).toEqual(["item_id:MLB2", "item_id:MLB3"])
         expect(quantities.at(-1)).toBeGreaterThanOrEqual(q)
         expect(modes(widgets)).toEqual([["Flex"], ["Coleta"]])
-        expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+        expect(values(widgets)).toEqual(["Disp.", "Disp."])
       },
     )
     it("a página individual pode confirmar Flex além da Coleta presente na lista", async () => {
@@ -3450,7 +3454,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     async (access) => {
       const { widgets, finish } = await start("ok", [18, 100], [], access)
       expect(await finish()).toEqual([1])
-      expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+      expect(values(widgets)).toEqual(["Disp.", "Disp."])
     },
   )
   it("reabrir na pausa mostra contagem regressiva e retoma uma única vez sem outro clique", async () => {
@@ -3495,7 +3499,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     const { widgets, finish } = await start("iron-filter", [18, 100, 100, 5, 6, 14, 2, 2, 2, 2])
     const requests = await finish()
     expect(requests).toEqual(consecutive(100))
-    expect(values(widgets)).toEqual(["18", "100+", "100+", "5", "6", "14", "2", "2", "2", "2"])
+    expect(values(widgets)).toEqual(["18", "Disp.", "Disp.", "5", "6", "14", "2", "2", "2", "2"])
   })
   it("usa a página quando a lista oficial está restrita, sem atribuir Flex pelo prazo", async () => {
     const { widgets, finish, text } = await start("ok", [4, 100], [], {
@@ -3504,7 +3508,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     })
     const requests = await finish()
     expect(requests).toEqual(consecutive(100))
-    expect(values(widgets)).toEqual(["4", "100+"])
+    expect(values(widgets)).toEqual(["4", "Disp."])
     expect(widgets.colMode.hidden).toBe(false)
     expect(widgets.modeCoverage.textContent).toBe("0 de 2")
     expect(text("offerStatus")).toContain("Lista parcial")
@@ -3522,7 +3526,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     })
     expect(await finish()).toEqual(sequence)
     expect(values(widgets)).toEqual(values(control.widgets))
-    expect(values(widgets)).toEqual(["18", "2", "100+"])
+    expect(values(widgets)).toEqual(["18", "2", "Disp."])
     expect(widgets.colMode.hidden).toBe(false)
     expect(modes(widgets)).toEqual([[], ["Flex"], ["Coleta"]])
     expect(widgets.byMode.children.map((option) => option.textContent)).toEqual([
@@ -3535,7 +3539,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(values(widgets)).toEqual(["2"])
     widgets.byMode.value = "cross_docking"
     widgets.byMode.onchange?.()
-    expect(values(widgets)).toEqual(["100+"])
+    expect(values(widgets)).toEqual(["Disp."])
     widgets.clearFilters.onclick?.()
     expect(modes(widgets)).toEqual([[], ["Flex"], ["Coleta"]])
   })
@@ -3615,7 +3619,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       expect(widgets.colMode.hidden).toBe(false)
       expect(widgets.modeCoverage.textContent).toBe("0 de 2")
       expect(widgets.byMode.children.map((option) => option.textContent)).not.toContain("Flex")
-      expect(values(widgets)[1]).toBe("100+")
+      expect(values(widgets)[1]).toBe("Disp.")
     },
   )
 
@@ -3631,7 +3635,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       expect(widgets.colMode.hidden).toBe(false)
       expect(widgets.modeCoverage.textContent).toBe("0 de 2")
       expect(widgets.byMode.children.map((option) => option.textContent)).toEqual(["Logística"])
-      expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+      expect(values(widgets)).toEqual(["Disp.", "Disp."])
     },
   )
 
@@ -3648,10 +3652,10 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     )
     await finish()
     expect(modes(widgets)).toEqual([[], ["Flex"], []])
-    expect(values(widgets)).toEqual(["14", "100+", "Mín. 8"])
+    expect(values(widgets)).toEqual(["14", "Disp.", "Lim. 8"])
   })
 
-  it("preserva as 32 unidades aceitas nas ofertas iguais e os demais limites após recusa de entrega na unidade 33", async () => {
+  it("não replica o seletor nas ofertas sem limite individual após recusa de entrega na unidade 33", async () => {
     const { widgets, finish, text } = await start(
       "shipping-cutoff",
       [18, 100, 100, 11, 10, 14, 3, 2, 2, 2],
@@ -3659,12 +3663,12 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "true")
     await vi.advanceTimersByTimeAsync(9100)
     expect(values(widgets)).toEqual([
-      "Mín. 8",
-      "Mín. 8",
-      "Mín. 8",
-      "Mín. 8",
-      "Mín. 8",
-      "Mín. 8",
+      "Disp.",
+      "Disp.",
+      "Disp.",
+      "Disp.",
+      "Disp.",
+      "Disp.",
       "3",
       "2",
       "2",
@@ -3675,8 +3679,8 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(requests).toEqual(consecutive(33))
     expect(values(widgets)).toEqual([
       "18",
-      "Mín. 32",
-      "Mín. 32",
+      "Lim. 32",
+      "Lim. 32",
       "11",
       "10",
       "14",
@@ -3694,31 +3698,31 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     const requests = await finish()
     expect(requests).toEqual(consecutive(32))
     expect(values(widgets)[0]).toBe("18")
-    expect(values(widgets)[1]).toBe("Mín. 31")
+    expect(values(widgets)[1]).toBe("Lim. 31")
     expect(values(widgets).slice(3)).toEqual(["14", "3", "2"])
     expect(text("offerTime")).not.toContain("preços")
   })
   it("uma compra recusada não é confundida com uma compra possível em outra linha do mesmo lote", async () => {
     const { widgets, finish } = await start("mixed-delivery", [14, 100, 100])
     await finish()
-    expect(values(widgets)).toEqual(["14", "100+", "Mín. 8"])
+    expect(values(widgets)).toEqual(["14", "Disp.", "Lim. 8"])
   })
-  it("não perde a quantidade válida após preços diferentes em uma consulta posterior", async () => {
+  it("mantém apenas o limite confirmado após preços diferentes em uma consulta posterior", async () => {
     const { widgets, finish, text } = await start("temporary-price", [18, 100, 100])
     await finish()
     expect(values(widgets)[0]).toBe("18")
-    expect(values(widgets).slice(1)).toEqual(["Mín. 99", "Mín. 99"])
+    expect(values(widgets).slice(1)).toEqual(["Disp.", "Disp."])
     expect(text("offerTime")).toContain("preços mudaram")
   })
   it("uma página parcial com três unidades não interrompe os demais anúncios", async () => {
     const { widgets, finish } = await start("limited-three", [2, 100])
     await finish()
-    expect(values(widgets)).toEqual(["Mín. 2", "100+"])
+    expect(values(widgets)).toEqual(["Disp.", "Disp."])
   })
   it("explica no rodapé quando nenhum preço corresponde", async () => {
     const { widgets, finish, text } = await start("all-prices", [2, 100])
     expect(await finish()).toEqual([1, 2])
-    expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+    expect(values(widgets)).toEqual(["Disp.", "Disp."])
     expect(text("offerTime")).toContain("Ofertas ou preços mudaram")
   })
 
@@ -3727,7 +3731,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     const requests = await finish()
     expect(widgets.stockToggle).toBeUndefined()
     expect(widgets.stockQty).toBeUndefined()
-    expect(values(widgets)).toEqual(["18", "100+", "100+", "4", "14", "2", "2", "2"])
+    expect(values(widgets)).toEqual(["18", "Disp.", "Disp.", "4", "14", "2", "2", "2"])
     expect(requests).toEqual(consecutive(100))
   })
   it("protege a quantidade da conta e distingue dois anúncios da mesma loja com o mesmo preço", async () => {
@@ -3737,7 +3741,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       [{ itemId: "MLB1", sellerId: "99", price: 270, stock: "23" }],
     )
     await finish()
-    expect(values(widgets)).toEqual(["23", "2", "100+"])
+    expect(values(widgets)).toEqual(["23", "2", "Disp."])
   })
   it.each(["403", "429", "wrong-quantity", "wrong-product"] as const)(
     "interrompe a consulta em %s sem inferir ausência",
@@ -3745,7 +3749,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       const { widgets, finish } = await start(scenario, [2, 100, 4])
       expect(await finish()).toHaveLength(2)
       expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
-      expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1", "Mín. 1"])
+      expect(values(widgets)).toEqual(["Disp.", "Disp.", "Disp."])
     },
   )
   it("fecha o painel durante a leitura, aborta a requisição e ignora a resposta atrasada", async () => {
@@ -3768,28 +3772,28 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
   it.each(["partial", "incomplete"] as const)("ignora ausência em página %s", async (scenario) => {
     const { widgets, finish } = await start(scenario, [1, 100])
     await finish()
-    expect(values(widgets)).toEqual(["Mín. 1", "100+"])
+    expect(values(widgets)).toEqual(["Disp.", "Disp."])
   })
   it.each(["variant", "destination"] as const)(
     "descarta os limites já observados ao mudar %s",
     async (scenario) => {
       const { widgets, finish } = await start(scenario, [4, 100])
       expect(await finish()).toEqual([1, 2, 3, 4])
-      expect(values(widgets)).toEqual(["Mín. 1", "Mín. 1"])
+      expect(values(widgets)).toEqual(["Disp.", "Disp."])
     },
   )
   it("aceita atributos equivalentes em ordem diferente e não sobrepõe preço alterado", async () => {
     const ok = await start("stable", [18, 100])
     await ok.finish()
-    expect(values(ok.widgets)).toEqual(["18", "100+"])
+    expect(values(ok.widgets)).toEqual(["18", "Disp."])
     const changed = await start("price", [4, 100])
     await changed.finish()
-    expect(values(changed.widgets)).toEqual(["Mín. 1", "100+"])
+    expect(values(changed.widgets)).toEqual(["Disp.", "Disp."])
   })
   it("não transforma mínimo de dez em uma unidade se o vendedor sumir", async () => {
     const { widgets, finish } = await start("minimum", [1, 100])
     await finish()
-    expect(values(widgets)).toEqual(["Mín. 10", "100+"])
+    expect(values(widgets)).toEqual(["Mín. 10", "Disp."])
   })
   it("um resultado vazio requer mensagem explícita para a quantidade", async () => {
     const ok = await start("empty", [4])
@@ -3797,7 +3801,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(values(ok.widgets)).toEqual(["4"])
     const hidden = await start("hidden", [4])
     await hidden.finish()
-    expect(values(hidden.widgets)).toEqual(["Mín. 4"])
+    expect(values(hidden.widgets)).toEqual(["Disp."])
   })
   it.each(["403", "429", "challenge"] as const)(
     "ao receber %s interrompe e não tenta outra leitura ao reabrir",
@@ -3812,6 +3816,33 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       expect(text("offerTime")).toContain("Consulta pausada pelo Mercado Livre")
     },
   )
+  it("para cada oferta na primeira recusa, mesmo reaparecendo com o mesmo vendedor e preço", async () => {
+    const { widgets, finish } = await start("ok", [100, 100, 100], [], undefined, (row, id, q) => {
+      if (id === "MLB2" && q === 51)
+        return row.replace(
+          '<button class="ui-pdp-action--primary">',
+          '<span>No momento, não podemos enviar este produto para sua localização atual.</span><button disabled class="ui-pdp-action--primary">',
+        )
+      if (id === "MLB3" && q === 5)
+        return row.replace(
+          '<button class="ui-pdp-action--primary">',
+          '<span role="alert">Estoque indisponível</span><button class="ui-pdp-action--primary">',
+        )
+      if (id === "MLB1" && q === 56)
+        return row.replace(
+          '<button class="ui-pdp-action--primary">',
+          '<button class="ui-pdp-action--primary andes-button--disabled">',
+        )
+      return row
+    })
+    expect(await finish()).toEqual(consecutive(56))
+    expect(values(widgets)).toEqual(["Lim. 55", "Lim. 50", "4"])
+  })
+  it("não atribui limite idêntico a todos ao receber apenas aviso global de lista vazia", async () => {
+    const { widgets, finish } = await start("empty", [12, 12, 12])
+    expect(await finish()).toEqual(consecutive(13))
+    expect(values(widgets)).toEqual(["Disp.", "Disp.", "Disp."])
+  })
   it("confere o Arno de 1 em 1 mesmo com +50 e só fecha 92 após a ausência explícita em 93", async () => {
     const { widgets, finish, readPage, text } = await start(
       "empty",
@@ -3835,7 +3866,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(text("stockProgress")).toBe("Testando 3 un.")
     await vi.advanceTimersByTimeAsync(90 * 1250)
     expect(readPage).toHaveBeenCalledTimes(92)
-    expect(values(widgets)).toEqual(["Mín. 92"])
+    expect(values(widgets)).toEqual(["Mín. 50"])
     expect(text("stockProgress")).toBe("Testando 93 un.")
     expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "true")
     expect(await finish()).toEqual(consecutive(93))
@@ -3853,7 +3884,7 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       const limits = consecutive(Math.min(9, 101 - first)).map((n) => first + n - 1)
       const { finish, widgets } = await start("empty", limits)
       expect(await finish()).toEqual(consecutive(Math.min(100, first + limits.length)))
-      expect(values(widgets)).toEqual(limits.map((n) => (n === 100 ? "100+" : String(n))))
+      expect(values(widgets)).toEqual(limits.map((n) => (n === 100 ? "Disp." : String(n))))
     }
   }, 30000)
 })
@@ -3912,5 +3943,20 @@ it.each([
     expect(badges()).toEqual([["Agência", "Flex"]])
     widgets.closeOffers.onclick?.()
     expect(text("profit")).toBe(value)
+  },
+)
+
+it.each(["stock", "purchasing", "finance"])(
+  "bloqueia o download direto para o perfil %s",
+  async (role) => {
+    access.role = role
+    try {
+      const result = await GET(
+        new Request("https://branchcommercehub.com/api/branch-hunter/download"),
+      )
+      expect(result.status).toBe(403)
+    } finally {
+      access.role = "owner"
+    }
   },
 )

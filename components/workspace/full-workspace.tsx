@@ -1,0 +1,1144 @@
+"use client"
+import { useRef, useState, type FormEvent } from "react"
+import { useMutation, useQuery } from "convex/react"
+import type { FunctionReturnType } from "convex/server"
+import {
+  Box,
+  CalendarDays,
+  ClipboardList,
+  FileUp,
+  PackageCheck,
+  Plus,
+  RefreshCw,
+  Truck,
+  Warehouse,
+} from "lucide-react"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import { localDay } from "@/lib/mercadolivre/full-planning"
+import { extractSheet, readSheet } from "@/lib/mercadolivre/full-sheet"
+import { OpsFileLink, uploadOpsFile } from "./ops-files"
+import { Button, Section } from "./primitives"
+import "./full-workspace.css"
+
+type Model = FunctionReturnType<typeof api.full.dashboard>
+type Row = Model["shipments"][number]
+type Props = {
+  organizationId: Id<"organizations">
+  data: Model
+  busy: boolean
+  run: (action: () => Promise<unknown>, success?: string) => void
+}
+type Item = { productId: Id<"supplyInventory">; quantity: number }
+const stages = {
+  draft: "Rascunho",
+  approval: "Em aprovação",
+  reserved: "Reservado",
+  packed: "Separado",
+  moving: "Em trânsito",
+  closed: "Finalizado",
+  canceled: "Cancelado",
+}
+const stageName = (r: Row) =>
+  r.stage === "approval"
+    ? r.approval === "approved"
+      ? "Reserva autorizada"
+      : r.approval === "returned"
+        ? "Devolvido"
+        : r.approval === "rejected"
+          ? "Rejeitado"
+          : stages.approval
+    : stages[r.stage]
+const fmt = (d: string) => d.split("-").reverse().join("/")
+const stamp = (t: number) =>
+  new Date(t).toLocaleString("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "short",
+    timeZone: "America/Sao_Paulo",
+  })
+const s = (fd: FormData, k: string) => String(fd.get(k) ?? "")
+const n = (fd: FormData, k: string) => Number(s(fd, k))
+const accept = ".pdf,.jpg,.jpeg,.png,.webp"
+const quantity = (r: Row) => r.items.reduce((sum, l) => sum + l.quantity, 0)
+const pending = (r: Row, tomorrow: string) =>
+  r.issue ||
+  r.stage === "approval" ||
+  (!["closed", "canceled", "moving"].includes(r.stage) &&
+    (!r.label || !r.hasInvoice || !r.inboundId || r.date <= tomorrow))
+async function attach(
+  fd: FormData,
+  o: Props["organizationId"],
+  k: "invoice" | "label" | "evidence" | "sheet",
+) {
+  const file = fd.get(k)
+  return file instanceof File &&
+    file.size &&
+    !(k === "sheet" && !file.name.toLowerCase().endsWith(".pdf"))
+    ? uploadOpsFile(o, file, k === "sheet" ? "label" : k)
+    : undefined
+}
+function Files({ row }: { row?: Row }) {
+  return (
+    <div className="fl-fields">
+      {!row?.label && (
+        <label>
+          Etiquetas oficiais
+          <input type="file" name="label" accept={accept} />
+        </label>
+      )}
+      {!row?.hasInvoice && (
+        <label>
+          Nota de remessa
+          <input type="file" name="invoice" accept={accept} />
+        </label>
+      )}
+    </div>
+  )
+}
+function Choices({ data }: { data: Model }) {
+  return (
+    <>
+      <option value="">Selecione um produto</option>
+      {data.products.map((p) => (
+        <option key={p.productId} value={p.productId}>
+          {[p.sku, p.variation, p.name].filter(Boolean).join(" · ")} ({p.available} livres)
+        </option>
+      ))}
+    </>
+  )
+}
+function Draft({
+  organizationId: o,
+  data,
+  row,
+  run,
+  busy,
+  done,
+}: { row?: Row; done: () => void } & Props) {
+  const save = useMutation(api.full.draft)
+  const token = useRef("")
+  const [items, setItems] = useState<Item[]>(
+    row?.items.map(({ productId, quantity }) => ({ productId, quantity })) ?? [],
+  )
+  const [inbound, setInbound] = useState(row?.inboundId ?? "")
+  const [notice, setNotice] = useState("")
+  const [selected, choose] = useState("")
+  const [amount, setAmount] = useState(1)
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState("")
+  async function sheet(f?: File) {
+    if (!f) return
+    setReading(true)
+    try {
+      const info = extractSheet(await readSheet(f), data.products)
+      if (info.inboundId && !inbound) setInbound(info.inboundId)
+      const fresh = info.items.filter((i) => !items.some((row) => row.productId === i.productId))
+      setItems((old) => [...old, ...fresh])
+      const skipped = info.items.length - fresh.length
+      setNotice(
+        fresh.length +
+          " linhas adicionadas. " +
+          skipped +
+          " já incluídas. " +
+          (info.uncertain.length
+            ? "Confira as linhas sem vínculo ou repetidas. " +
+              info.uncertain.slice(0, 6).join(" · ")
+            : "Confira o número e todas as quantidades. PDF digitalizado ou com fonte não reconhecida exige entrada manual."),
+      )
+    } catch {
+      setNotice("Não foi possível ler a folha. Inclua os produtos manualmente.")
+    } finally {
+      setReading(false)
+    }
+  }
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const fd = new FormData(e.currentTarget)
+    run(async () => {
+      token.current ||= crypto.randomUUID()
+      await save({
+        requestId: token.current,
+        organizationId: o,
+        id: row?._id,
+        version: row?.version,
+        name: s(fd, "name"),
+        date: s(fd, "date"),
+        origin: s(fd, "origin"),
+        destination: s(fd, "destination"),
+        owner: s(fd, "owner"),
+        notes: s(fd, "notes"),
+        inboundId: inbound,
+        boxes: n(fd, "boxes"),
+        pallets: n(fd, "pallets"),
+        items,
+        label: await attach(fd, o, "label"),
+        invoice: await attach(fd, o, "invoice"),
+        sheet: await attach(fd, o, "sheet"),
+      })
+      done()
+    }, "Rascunho salvo. O estoque ainda está livre.")
+  }
+  return (
+    <Section
+      title={row ? "Editar rascunho" : "Criar envio Full"}
+      description="Planeje no depósito e confirme a data no Mercado Livre. O rascunho não agenda coleta nem reserva unidades."
+    >
+      <form onSubmit={submit} className="fl-stack">
+        <div className="fl-fields">
+          <label>
+            Nome do envio
+            <input
+              required
+              maxLength={100}
+              name="name"
+              placeholder="Reposição de janeiro"
+              defaultValue={row?.name}
+            />
+          </label>
+          <label>
+            Retirada prevista
+            <input required type="date" name="date" defaultValue={row?.date} />
+          </label>
+          <label>
+            Responsável
+            <input required name="owner" defaultValue={row?.owner} />
+          </label>
+          <label>
+            Origem
+            <input required name="origin" defaultValue={row?.origin ?? "Depósito próprio"} />
+          </label>
+          <label>
+            Número oficial do envio
+            <input
+              name="inbound"
+              inputMode="numeric"
+              value={inbound}
+              onChange={(e) => setInbound(e.target.value)}
+            />
+          </label>
+          <label>
+            Centro de distribuição
+            <input name="destination" defaultValue={row?.destination} />
+          </label>
+          <label>
+            Caixas
+            <input
+              name="boxes"
+              type="number"
+              min={0}
+              max={1000000}
+              defaultValue={row?.boxes ?? 0}
+            />
+          </label>
+          <label>
+            Paletes
+            <input
+              name="pallets"
+              type="number"
+              min={0}
+              max={1000000}
+              defaultValue={row?.pallets ?? 0}
+            />
+          </label>
+        </div>
+        <div className="fl-drop">
+          <label>
+            <span className="bc-row">
+              <FileUp size={17} /> Importar folha de instruções
+            </span>
+            <input
+              type="file"
+              accept=".pdf,.csv,.txt"
+              name="sheet"
+              disabled={reading}
+              onChange={(e) => void sheet(e.target.files?.[0])}
+            />
+          </label>
+          <p>
+            PDF com texto ou planilha CSV em formato SKU, variação e quantidade. A leitura acontece
+            neste dispositivo. Só o PDF será anexado.
+          </p>
+          {notice && <p role="status">{notice}</p>}
+        </div>
+        <div className="fl-pick">
+          <label>
+            Produto ou SKU
+            <select value={selected} onChange={(e) => choose(e.target.value)}>
+              <Choices data={data} />
+            </select>
+          </label>
+          <label>
+            Unidades
+            <input
+              type="number"
+              min={1}
+              value={amount || ""}
+              onChange={(e) => setAmount(Number(e.target.value))}
+            />
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!selected || amount < 1 || reading}
+            onClick={() => {
+              if (items.some((i) => i.productId === selected))
+                return setError("Esse SKU já está na lista. Altere a quantidade abaixo.")
+              setError("")
+              setItems([...items, { productId: selected as Item["productId"], quantity: amount }])
+              choose("")
+              setAmount(1)
+            }}
+          >
+            <Plus size={15} /> Adicionar
+          </Button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {items.map((line, i) => {
+          const p = data.products.find((x) => x.productId === line.productId)
+          return (
+            <div className="fl-pick fl-line" key={line.productId}>
+              <div>
+                <strong>
+                  {p?.sku} {p?.variation}
+                </strong>{" "}
+                · {p?.name}
+                <p className={(p?.available ?? 0) < line.quantity ? "fl-attention" : ""}>
+                  {p?.available ?? 0} livres{" "}
+                  {(p?.available ?? 0) < line.quantity && "· saldo insuficiente para reservar"}
+                </p>
+              </div>
+              <label>
+                Quantidade
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={1000000}
+                  value={line.quantity || ""}
+                  onChange={(e) =>
+                    setItems(
+                      items.map((x, j) =>
+                        j === i ? { ...x, quantity: Number(e.target.value) } : x,
+                      ),
+                    )
+                  }
+                />
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setItems(items.filter((_, j) => j !== i))}
+              >
+                Remover
+              </Button>
+            </div>
+          )
+        })}
+        <Files row={row} />
+        <label>
+          Observações
+          <textarea name="notes" rows={2} maxLength={1000} defaultValue={row?.notes} />
+        </label>
+        {notice && (
+          <label className="bc-row">
+            <input required type="checkbox" /> Conferi a folha, o número e os produtos sem vínculo.
+          </label>
+        )}
+        <div className="bc-row">
+          <Button disabled={busy || reading || !items.length}>Salvar rascunho</Button>
+          <Button type="button" variant="outline" onClick={done}>
+            Voltar
+          </Button>
+        </div>
+      </form>
+    </Section>
+  )
+}
+function Details({
+  organizationId: o,
+  row: r,
+  data,
+  run,
+  busy,
+  edit,
+}: Props & { row: Row; edit: () => void }) {
+  const step = useMutation(api.full.step),
+    docs = useMutation(api.full.documents)
+  const history = useQuery(api.full.history, { organizationId: o, id: r._id })
+  const base = { organizationId: o, id: r._id, version: r.version }
+  const action = (
+    action: "submit" | "reserve" | "returnDraft" | "pack" | "dispatch" | "cancel",
+    label: string,
+  ) => {
+    return (
+      <Button
+        variant={action === "cancel" ? "outline" : "default"}
+        disabled={busy}
+        onClick={() => {
+          if (
+            (action === "dispatch" || action === "cancel") &&
+            !window.confirm(
+              action === "dispatch"
+                ? "Confirma que o transporte já retirou os produtos? Isso baixa o depósito."
+                : "Cancelar a remessa e liberar qualquer reserva?",
+            )
+          )
+            return
+          run(() => step({ ...base, action }))
+        }}
+      >
+        {label}
+      </Button>
+    )
+  }
+  const moving = r.stage === "moving"
+  return (
+    <div className="fl-stack">
+      <p>
+        {r.origin} → {r.destination || "CD a preencher"} · {r.owner}
+      </p>
+      {r.notes && <p>{r.notes}</p>}
+      {r.reason && <p className="fl-attention">{r.reason}</p>}
+      <div className="bc-row">
+        {r.sheet && (
+          <OpsFileLink organizationId={o} id={r.sheet}>
+            Folha do ML
+          </OpsFileLink>
+        )}
+        {r.label && (
+          <OpsFileLink organizationId={o} id={r.label}>
+            Etiquetas
+          </OpsFileLink>
+        )}
+        {r.invoice && (
+          <OpsFileLink organizationId={o} id={r.invoice}>
+            Nota de remessa
+          </OpsFileLink>
+        )}
+        {!data.admin && r.hasInvoice && <span>Nota anexada</span>}
+      </div>
+      {(!r.hasInvoice || !r.label) && ["approval", "reserved", "packed"].includes(r.stage) && (
+        <form
+          className="fl-stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const fd = new FormData(e.currentTarget)
+            run(async () =>
+              docs({
+                ...base,
+                label: await attach(fd, o, "label"),
+                invoice: await attach(fd, o, "invoice"),
+              }),
+            )
+          }}
+        >
+          <Files row={r} />
+          <Button disabled={busy} variant="outline">
+            Anexar documentos
+          </Button>
+        </form>
+      )}
+      {history?.operations.map((op) => (
+        <p key={op._id}>
+          ML · {op.inventoryId} · {op.kind} · {op.quantity} un. · {stamp(op.observed)}
+        </p>
+      ))}
+      <form
+        key={r.version}
+        className="fl-stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!moving) return
+          const fd = new FormData(e.currentTarget)
+          const checks = r.items.map((line, i) => ({
+            productId: line.productId,
+            received: n(fd, "available" + i),
+            blocked: n(fd, "blocked" + i),
+            returned: n(fd, "returned" + i),
+          }))
+          const final = fd.get("final") === "on"
+          if (
+            final &&
+            !window.confirm(
+              "Encerrar a conferência? As faltas serão enviadas à fila de divergências.",
+            )
+          )
+            return
+          run(async () =>
+            step({
+              ...base,
+              action: final ? "finish" : "receive",
+              checks,
+              evidence: await attach(fd, o, "evidence"),
+            }),
+          )
+        }}
+      >
+        {moving && (
+          <p>
+            Confira os totais acumulados informados pelo ML. Separe os itens liberados dos
+            bloqueados. Inclua retornos só após conferência física.
+          </p>
+        )}
+        {r.items.map((l, i) => {
+          const p = data.products.find((x) => x.productId === l.productId)
+          const missing = l.quantity - l.received - l.blocked - l.returned
+          return (
+            <div className="fl-line" key={l.productId}>
+              <strong>
+                {p?.sku} {p?.variation} · {l.quantity} un.
+              </strong>{" "}
+              {p?.name}
+              {r.stage === "closed" && (
+                <p>
+                  {l.received} liberadas · {l.blocked} bloqueadas · {l.returned} devolvidas ·{" "}
+                  {missing} faltantes
+                </p>
+              )}
+              {moving && (
+                <div className="fl-fields">
+                  {(
+                    [
+                      ["available", "Liberadas", l.received],
+                      ["blocked", "Bloqueadas", l.blocked],
+                      ["returned", "Devolvidas", l.returned],
+                    ] as const
+                  ).map(([field, title, value]) => (
+                    <label key={field}>
+                      {title}
+                      <input
+                        name={field + i}
+                        type="number"
+                        min={value}
+                        required
+                        max={l.quantity}
+                        defaultValue={value}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {moving && (
+          <>
+            <label>
+              Prova do retorno físico, se houver
+              <input type="file" name="evidence" accept={accept} />
+            </label>
+            <label className="bc-row">
+              <input name="final" type="checkbox" /> O ML encerrou o recebimento
+            </label>
+            <Button disabled={busy}>Registrar conferência</Button>
+          </>
+        )}
+      </form>
+      <div className="bc-row">
+        {r.stage === "draft" && (
+          <>
+            <Button onClick={edit} variant="outline">
+              Editar
+            </Button>
+            {action("submit", "Solicitar reserva")}
+          </>
+        )}
+        {r.stage === "approval" &&
+          r.approval === "approved" &&
+          action("reserve", "Confirmar reserva")}
+        {r.stage === "approval" &&
+          ["returned", "rejected"].includes(r.approval ?? "") &&
+          action("returnDraft", "Revisar rascunho")}
+        {r.stage === "reserved" && action("pack", "Volumes separados")}
+        {r.stage === "packed" && action("dispatch", "Confirmar retirada")}
+        {!["moving", "closed", "canceled"].includes(r.stage) && action("cancel", "Cancelar envio")}
+      </div>
+      <details>
+        <summary>Histórico da remessa</summary>
+        {history?.events.map((x) => (
+          <p key={x._id}>
+            {stamp(x.time)} · {x.event}{" "}
+            {x.evidence && data.admin && (
+              <OpsFileLink organizationId={o} id={x.evidence}>
+                Prova
+              </OpsFileLink>
+            )}
+          </p>
+        ))}
+      </details>
+    </div>
+  )
+}
+function Shipments(props: Props) {
+  const [tomorrow] = useState(() => localDay(Date.now() + 86400000))
+  const { data } = props
+  const [edit, setEdit] = useState<Row | null | "new">(null)
+  const [current, setCurrent] = useState("")
+  const [filter, setFilter] = useState("")
+  const [tab, pick] = useState("Em andamento")
+  const [canceled, showCanceled] = useState(false)
+  const [stage, setStage] = useState("")
+  if (edit)
+    return (
+      <Draft
+        {...props}
+        row={edit === "new" ? undefined : edit}
+        done={() => {
+          setEdit(null)
+          pick("Em andamento")
+          setFilter("")
+          setStage("")
+        }}
+      />
+    )
+  const visible = data.shipments.filter(
+    (row) =>
+      (tab === "Pendências"
+        ? pending(row, tomorrow)
+        : tab === "Histórico"
+          ? row.stage === "closed" || (row.stage === "canceled" && canceled)
+          : row.stage !== "closed" && row.stage !== "canceled") &&
+      (!stage || row.stage === stage) &&
+      [row.name, row.inboundId, row.owner, row.destination]
+        .join(" ")
+        .toLowerCase()
+        .includes(filter.toLowerCase().trim()),
+  )
+  return (
+    <>
+      <div className="bc-row bc-between">
+        <div>
+          <h2>Envios Full</h2>
+          <p>Da separação no depósito até a conferência no centro de distribuição.</p>
+        </div>
+        <Button onClick={() => setEdit("new")}>
+          <Plus size={16} /> Criar envio
+        </Button>
+      </div>
+      <Section title="Remessas" icon={<Truck size={18} />}>
+        <div className="fl-stack">
+          <div className="bc-row">
+            {["Em andamento", "Pendências", "Histórico"].map((t) => (
+              <Button
+                key={t}
+                variant={t === tab ? "default" : "outline"}
+                aria-pressed={t === tab}
+                onClick={() => {
+                  pick(t)
+                  setStage("")
+                }}
+              >
+                {t}{" "}
+                {t === "Pendências"
+                  ? data.shipments.filter((row) => pending(row, tomorrow)).length
+                  : ""}
+              </Button>
+            ))}
+          </div>
+          <div className="fl-fields">
+            <label>
+              Busca
+              <input
+                type="search"
+                placeholder="Nome, número, CD ou responsável"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </label>
+            <label>
+              Etapa
+              <select value={stage} onChange={(e) => setStage(e.target.value)}>
+                <option value="">Todas as etapas</option>
+                {Object.entries(stages).map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {tab === "Histórico" && (
+            <label className="bc-row">
+              <input
+                type="checkbox"
+                checked={canceled}
+                onChange={(e) => showCanceled(e.target.checked)}
+              />{" "}
+              Mostrar envios cancelados
+            </label>
+          )}
+          {!data.sellerId && (
+            <p>
+              Conecte a conta do Mercado Livre para vincular o número oficial. Você já pode salvar
+              rascunhos.
+            </p>
+          )}
+          {!visible.length && (
+            <div className="fl-empty">
+              <PackageCheck size={26} />
+              <strong>
+                {data.shipments.length
+                  ? "Nenhum envio com estes filtros"
+                  : "Crie a primeira remessa"}
+              </strong>
+              <p>
+                {data.shipments.length
+                  ? "Altere a busca ou confira outra etapa."
+                  : "Escolha os SKUs do depósito ou importe a folha de instruções do ML."}
+              </p>
+            </div>
+          )}
+          <div className="fl-cards">
+            {visible.map((row) => {
+              const open = row._id === current
+              return (
+                <article key={row._id} className="fl-shipment" data-open={open}>
+                  <div className="bc-row bc-between">
+                    <strong>{row.name}</strong>
+                    <span className="fl-badge">{stageName(row)}</span>
+                  </div>
+                  <p>
+                    {row.inboundId ? "Envio ML " + row.inboundId : "Sem número oficial"} ·{" "}
+                    {row.destination || row.origin}
+                  </p>
+                  <div className="bc-row">
+                    <span>
+                      <CalendarDays size={15} />
+                      {fmt(row.date)}
+                    </span>
+                    <span>
+                      <Box size={15} />
+                      {quantity(row)} un.
+                    </span>
+                    <span>
+                      <Warehouse size={15} />
+                      {row.boxes} cx · {row.pallets} paletes
+                    </span>
+                  </div>
+                  {pending(row, tomorrow) && (
+                    <p className="fl-attention">
+                      {[
+                        row.issue ? "Divergência aberta" : "",
+                        !row.hasInvoice ? "Falta nota" : "",
+                        !row.label ? "Faltam etiquetas" : "",
+                        row.stage === "approval" ? "Confira a aprovação" : "",
+                        row.date <= tomorrow && row.stage !== "closed" ? "Confira a retirada" : "",
+                        !row.inboundId ? "Falta número oficial" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+                  <Button
+                    variant="outline"
+                    aria-expanded={open}
+                    onClick={() => setCurrent(open ? "" : row._id)}
+                  >
+                    {open ? "Fechar detalhes" : "Ver detalhes"}
+                  </Button>
+                  {open && <Details {...props} row={row} edit={() => setEdit(row)} />}
+                </article>
+              )
+            })}
+          </div>
+          {data.more && <p>Exibindo as 100 remessas mais recentes.</p>}
+        </div>
+      </Section>
+    </>
+  )
+}
+function Automation({ organizationId: o, data, busy, run }: Props) {
+  const [search, find] = useState("")
+  const retry = useMutation(api.full.retry)
+  const change = useMutation(api.full.configure),
+    link = useMutation(api.full.link),
+    unlink = useMutation(api.full.unlink)
+  const returned = useMutation(api.fullChanges.physicalReturn),
+    reconcile = useMutation(api.full.reconcileFull)
+  const cfg = data.cfg
+  const active = cfg?.enabled,
+    live = active && cfg?.liveAt
+  const stateNames = {
+    reserved: "Reservado",
+    shadow: "Simulação",
+    pending: "Conferir",
+    sent: "Despachado",
+    returned: "Devolvido",
+    full: "Full",
+    canceled: "Cancelado",
+  }
+  const kindNames = {
+    reserve: "Reservar",
+    sent: "Baixar",
+    cancel: "Cancelar",
+    return: "Conferir retorno",
+    review: "Revisar",
+    full: "Full",
+  }
+  if (!data.admin) return <p>Área exclusiva da administração.</p>
+  return (
+    <>
+      <Section
+        title="Reposição e baixas"
+        description="O planejamento usa os últimos 30 dias completos de vendas pagas. Nenhum alerta realiza compras nem altera os anúncios."
+        icon={<RefreshCw size={17} />}
+      >
+        <div className="fl-stack">
+          <div className="bc-row">
+            <strong>
+              {live ? "Baixa automática ativa" : active ? "Simulação ativa" : "Automação pausada"}
+            </strong>
+            <p>
+              {cfg?.lastSync
+                ? "Última tentativa em " + stamp(cfg.lastSync)
+                : "Aguardando a primeira consulta"}
+            </p>
+          </div>
+          {cfg?.lastError && <p className="fl-attention">{cfg.lastError}</p>}
+          {data.failed.map((f) => (
+            <div className="bc-row" key={f._id}>
+              <span className="fl-attention">
+                {f.resource} · {f.attempts} tentativas sem sucesso
+              </span>
+              <Button
+                variant="outline"
+                disabled={!active || busy}
+                onClick={() =>
+                  run(() => retry({ organizationId: o, id: f._id }), "Reprocessamento solicitado.")
+                }
+              >
+                Reprocessar
+              </Button>
+            </div>
+          ))}
+          <p>
+            {live
+              ? "Novas vendas locais reservam o produto. O despacho confirmado baixa o físico. Vendas Full não baixam o depósito."
+              : "A simulação registra o que ocorreria em cada venda sem movimentar o depósito. Confira os vínculos e conte o saldo antes de ativar."}
+          </p>
+          <div className="bc-row">
+            {!active && (
+              <Button
+                disabled={busy || !data.sellerId}
+                onClick={() =>
+                  run(() => change({ organizationId: o, mode: "shadow" }), "Simulação solicitada.")
+                }
+              >
+                Iniciar simulação
+              </Button>
+            )}
+            {active && (
+              <>
+                <Button
+                  disabled={busy}
+                  variant="outline"
+                  onClick={() =>
+                    run(() => change({ organizationId: o, mode: "refresh" }), "Consulta agendada.")
+                  }
+                >
+                  Sincronizar agora
+                </Button>
+                {!live && (
+                  <Button
+                    disabled={busy || !cfg.lastSync || !!cfg.lastError || data.failed.length > 0}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Conferiu o saldo físico, os vínculos e as simulações? As novas vendas locais passarão a reservar e baixar o estoque automaticamente.",
+                        )
+                      )
+                        run(() => change({ organizationId: o, mode: "live", confirmed: true }))
+                    }}
+                  >
+                    Ativar baixas futuras
+                  </Button>
+                )}
+                <Button
+                  disabled={busy}
+                  variant="outline"
+                  onClick={() => {
+                    if (confirm("Pausar novas leituras? As reservas em aberto serão preservadas."))
+                      run(() => change({ organizationId: o, mode: "pause" }))
+                  }}
+                >
+                  Pausar
+                </Button>
+              </>
+            )}
+          </div>
+          {!data.sellerId && <p>Conecte o Mercado Livre em Integrações.</p>}
+          <form
+            className="fl-fields"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const form = e.currentTarget,
+                fd = new FormData(form)
+              run(async () => {
+                await link({
+                  organizationId: o,
+                  productId: s(fd, "product") as Item["productId"],
+                  itemId: s(fd, "item"),
+                  variationId: s(fd, "variation"),
+                })
+                form.reset()
+              }, "Vínculo salvo para validação.")
+            }}
+          >
+            <label>
+              Estoque
+              <select required name="product">
+                <Choices data={data} />
+              </select>
+            </label>
+            <label>
+              Anúncio
+              <input required name="item" placeholder="MLB123456789" />
+            </label>
+            <label>
+              ID da variação, se houver
+              <input inputMode="numeric" name="variation" />
+            </label>
+            <Button disabled={!data.sellerId || busy} variant="outline">
+              Vincular anúncio
+            </Button>
+          </form>
+        </div>
+      </Section>
+      <Section
+        title="Cobertura e recomendações"
+        icon={<Warehouse size={17} />}
+        description="Confira a média da demanda, o saldo e as compras previstas. Quantidades atrasadas ou sem data não entram na sugestão."
+      >
+        <div className="fl-stack">
+          <label>
+            Buscar produto
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => find(e.target.value)}
+              placeholder="SKU ou nome"
+            />
+          </label>
+          {!data.products.length && <p>Cadastre os produtos em Estoque para começar.</p>}
+          {data.products
+            .filter((p) =>
+              [p.sku, p.name, p.variation]
+                .join(" ")
+                .toLowerCase()
+                .includes(search.trim().toLowerCase()),
+            )
+            .map((p) => (
+              <article key={p.productId} className="fl-shipment">
+                <div className="bc-row bc-between">
+                  <strong>
+                    {p.sku} {p.variation} · {p.name}
+                  </strong>
+                  <span className="fl-badge">Meta de {p.days} dias</span>
+                </div>
+                <div className="bc-row">
+                  {[
+                    ["Livres", p.available],
+                    ["Full", p.full],
+                    ["Em trânsito", p.transit],
+                    ["A chegar", p.plan?.incoming ?? 0],
+                    ["Vendas em 30 dias", p.units ?? "—"],
+                    ["Cobertura", p.plan?.coverage != null ? p.plan.coverage + " dias" : "—"],
+                  ].map(([label, value]) => (
+                    <div className="fl-amount" key={label}>
+                      <p>{label}</p>
+                      <strong>{value}</strong>
+                    </div>
+                  ))}
+                </div>
+                <p>
+                  {p.needsReview
+                    ? "Concilie o saldo do Full antes de repor. Verifique se há unidades em trânsito."
+                    : p.buy === null
+                      ? "Sem histórico suficiente para sugerir compra. Confira os vínculos e períodos sem estoque."
+                      : p.buy
+                        ? "Sugestão de compra · " + p.buy + " un."
+                        : "O saldo e as entradas previstas cobrem a meta."}{" "}
+                  {p.transferQty ? "Separe " + p.transferQty + " un. para repor o Full." : ""}
+                </p>
+                {!!p.plan?.unconfirmed && (
+                  <p className="fl-attention">{p.plan.unconfirmed} un. sem data ou em atraso.</p>
+                )}
+                {p.plan?.gap && (
+                  <p className="fl-attention">
+                    O saldo pode acabar antes da entrega. Tente antecipar o recebimento.
+                  </p>
+                )}
+                {p.plan?.late && <p>Há remessas de fornecedor após o período da meta.</p>}
+                <details>
+                  <summary>{p.links?.length || 0} anúncios · conferir estoque Full</summary>
+                  {p.links?.map((l) => (
+                    <div className="fl-line" key={l._id}>
+                      <div className="bc-row">
+                        <strong>
+                          {l.itemId} {l.variationId}
+                        </strong>
+                        {l.issue ?? (l.verifiedAt ? "Vinculado" : "Aguardando validação")}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy || active}
+                          onClick={() => {
+                            if (confirm("Remover este vínculo?"))
+                              run(() => unlink({ organizationId: o, id: l._id }))
+                          }}
+                        >
+                          Desvincular
+                        </Button>
+                      </div>
+                      <p>
+                        {l.inventoryId ?? "Sem inventário Full"} · Disponível {l.available ?? "—"} ·
+                        Bloqueado {l.unavailable ?? "—"} · Reposição ML {l.suggested ?? "—"}{" "}
+                        {l.deadline === "THIS_WEEK"
+                          ? "Nesta semana"
+                          : l.deadline === "NEXT_WEEK"
+                            ? "Na próxima semana"
+                            : l.deadline}
+                        {l.checkedAt && " · Consulta em " + stamp(l.checkedAt)}
+                      </p>
+                    </div>
+                  ))}
+                  {p.links?.some((l) => l.available !== undefined) && (
+                    <form
+                      className="fl-fields"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const fd = new FormData(e.currentTarget)
+                        if (confirm("Atualizar apenas o saldo Full para os totais oficiais?"))
+                          run(() =>
+                            reconcile({
+                              organizationId: o,
+                              productId: p.productId,
+                              version: p.version,
+                              available: n(fd, "available"),
+                              unavailable: n(fd, "unavailable"),
+                            }),
+                          )
+                      }}
+                    >
+                      <label>
+                        Disponível no ML
+                        <input name="available" type="number" required min={0} />
+                      </label>
+                      <label>
+                        Bloqueado no ML
+                        <input name="unavailable" type="number" required min={0} />
+                      </label>
+                      <Button disabled={busy || p.transit > 0} variant="outline">
+                        Conferir totais
+                      </Button>
+                      <p>Conte cada inventário uma vez. Finalize o trânsito antes de conciliar.</p>
+                    </form>
+                  )}
+                </details>
+              </article>
+            ))}
+        </div>
+      </Section>
+      <Section
+        title="Últimos movimentos do ML"
+        icon={<ClipboardList size={17} />}
+        description="Até 50 linhas por ordem de consulta. Um novo evento do mesmo item atualiza a linha."
+      >
+        {!data.recent.length && <p>Nenhum pedido sincronizado.</p>}
+        {data.recent.map((r) => (
+          <div key={r._id} className="fl-line">
+            <div className="bc-row">
+              <strong>Pedido {r.orderId}</strong>
+              <span>
+                {r.itemId} {r.variationId} · {r.quantity} un.
+              </span>
+              <span className="fl-badge">
+                {stateNames[r.state]} {r.state === "shadow" && " · " + kindNames[r.kind]}
+              </span>
+              <p>{stamp(r.observed)}</p>
+            </div>
+            {r.reason && <p className="fl-attention">{r.reason}</p>}
+            {r.state === "sent" && ["return", "cancel"].includes(r.kind) && (
+              <form
+                className="fl-fields"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const file = new FormData(e.currentTarget).get("evidence")
+                  if (
+                    file instanceof File &&
+                    confirm("Conferiu a devolução física integral e em boas condições?")
+                  )
+                    run(async () =>
+                      returned({
+                        organizationId: o,
+                        id: r._id,
+                        proof: await uploadOpsFile(o, file, "evidence"),
+                      }),
+                    )
+                }}
+              >
+                <label>
+                  Comprovante da devolução
+                  <input required type="file" name="evidence" accept={accept} />
+                </label>
+                <Button disabled={busy}>Confirmar retorno integral</Button>
+              </form>
+            )}
+          </div>
+        ))}
+      </Section>
+    </>
+  )
+}
+export function FullWorkspace(props: {
+  organizationId: Props["organizationId"]
+  section: "full" | "automation"
+}) {
+  return <WorkspaceSession key={props.organizationId + props.section} {...props} />
+}
+function WorkspaceSession({
+  organizationId,
+  section,
+}: {
+  organizationId: Props["organizationId"]
+  section: "full" | "automation"
+}) {
+  const data = useQuery(api.full.dashboard, { organizationId })
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState("")
+  const [failed, setFailed] = useState(false)
+  if (!data) return <p role="status">Carregando envios e saldos…</p>
+  const run: Props["run"] = async (action, success) => {
+    if (busy) return
+    setBusy(true)
+    setFailed(false)
+    setMessage("")
+    try {
+      await action()
+      setMessage(success ?? "Registro atualizado.")
+    } catch (error) {
+      setFailed(true)
+      const raw = error instanceof Error ? error.message : ""
+      setMessage(
+        raw.split("Uncaught Error: ").pop()?.split("\n")[0].slice(0, 190) ||
+          "Não foi possível concluir. Confira os dados e tente de novo.",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  const props = { organizationId, data, busy, run }
+  return (
+    <div className="bc-stack bc-full">
+      {message && (
+        <div
+          role={failed ? "alert" : "status"}
+          className={"bc-alert fl-status" + (failed ? " error" : "")}
+        >
+          {message}
+        </div>
+      )}
+      {section === "full" ? <Shipments {...props} /> : <Automation {...props} />}
+    </div>
+  )
+}

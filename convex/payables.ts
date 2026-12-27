@@ -1,8 +1,19 @@
 import { ConvexError, type Infer, v } from "convex/values"
 import type { Doc, Id } from "./_generated/dataModel"
-import { mutation, query, type MutationCtx } from "./_generated/server"
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
+import { bindFile, closeTask, requireApproved } from "./ops"
+import {
+  selectedOrg,
+  guard,
+  clean,
+  money,
+  invalidate,
+  paymentRef,
+  requestReview,
+} from "./cardsCore"
 import { payableType } from "./schema"
-import { requireOrgPermission, type ActiveOrg } from "./tenant"
+import { isPendingCredit, isPaidCredit } from "../lib/finance/cash"
+import { type ActiveOrg } from "./tenant"
 
 const fields = {
   title: v.string(),
@@ -22,10 +33,21 @@ const row = v.object({
   status: v.union(v.literal("pending"), v.literal("overdue"), v.literal("paid")),
   paidOn: v.union(v.string(), v.null()),
   recordedCash: v.boolean(),
+  installmentsPaid: v.number(),
   canReopen: v.boolean(),
   repeatIndex: v.number(),
   repeatCount: v.number(),
   updatedAt: v.number(),
+  dueTotal: v.number(),
+  paidCents: v.number(),
+  approval: v.string(),
+  reason: v.optional(v.string()),
+  account: v.optional(v.string()),
+  payee: v.optional(v.string()),
+  managed: v.boolean(),
+  recognitionOnly: v.boolean(),
+  sourceFile: v.optional(v.id("opsFiles")),
+  beneficiary: v.boolean(),
 })
 const response = v.object({ rows: v.array(row), truncated: v.boolean() })
 const pageLimit = 1000
@@ -88,23 +110,39 @@ export function validatePayable(input: Pick<Infer<typeof row>, keyof typeof fiel
   return { title, amount, dueDate, type, note }
 }
 
-function display(bills: Bill[], today: string) {
-  const rows = bills.slice(0, pageLimit).map(
-    (b): Infer<typeof row> => ({
-      _id: b._id,
-      title: b.title,
-      amount: b.amount,
-      dueDate: b.dueDate,
-      status: b.status === "paid" ? "paid" : b.dueDate < today ? "overdue" : "pending",
-      type: b.type ?? "other",
-      note: b.note ?? "",
-      paidOn: b.paidOn ?? null,
-      recordedCash: !!b.cashTransactionId,
-      // Historical paid bills have no traceable payment. Never undo those implicitly.
-      canReopen: b.status === "paid" && !!b.paidOn,
-      repeatIndex: b.repeatIndex ?? 1,
-      repeatCount: b.repeatCount ?? 1,
-      updatedAt: b.updatedAt,
+async function display(ctx: QueryCtx, bills: Bill[], today: string, org: ActiveOrg) {
+  const rows = await Promise.all(
+    bills.slice(0, pageLimit).map(async (b) => {
+      const task = b.approvalId ? await ctx.db.get(b.approvalId) : null
+      guard(!task || task.organizationId === org.organizationId, "Vínculo de aprovação inválido.")
+      return {
+        _id: b._id,
+        title: b.title,
+        amount:
+          b.status === "paid" ? b.amount : (Math.round(b.amount * 100) - (b.paidCents ?? 0)) / 100,
+        dueTotal: b.amount,
+        paidCents: b.paidCents ?? 0,
+        approval: task?.status ?? "draft",
+        reason: task?.reason,
+        account: b.account,
+        payee: b.payee,
+        managed: !!(b.sourcePurchase || b.cardCycleId),
+        recognitionOnly: !!b.recognitionOnly,
+        sourceFile: b.submittedFile,
+        beneficiary: !!b.beneficiary,
+        dueDate: b.dueDate,
+        status: b.status === "paid" ? "paid" : b.dueDate < today ? "overdue" : "pending",
+        type: b.type ?? "other",
+        note: b.note ?? "",
+        paidOn: b.paidOn ?? null,
+        recordedCash: !!b.cashTransactionId,
+        installmentsPaid: b.installmentIds?.length ?? 0,
+        // Historical paid bills have no traceable payment. Never undo those implicitly.
+        canReopen: (org.role === "owner" || org.role === "admin") && !!b.paidCents,
+        repeatIndex: b.repeatIndex ?? 1,
+        repeatCount: b.repeatCount ?? 1,
+        updatedAt: b.updatedAt,
+      } satisfies Infer<typeof row>
     }),
   )
   return { rows, truncated: bills.length > pageLimit }
@@ -114,7 +152,7 @@ export const list = query({
   args: { organizationId: target.organizationId, month: v.string(), today: v.optional(v.string()) },
   returns: response,
   handler: async (ctx, { organizationId, month, today = businessDay() }) => {
-    await requireOrgPermission(ctx, "reports:view", organizationId)
+    const org = await selectedOrg(ctx, organizationId, true)
     date(today)
     const start = month + "-01"
     const first = date(start)
@@ -131,7 +169,7 @@ export const list = query({
           .lt("dueDate", end),
       )
       .take(pageLimit + 1)
-    return display(bills, today)
+    return display(ctx, bills, today, org)
   },
 })
 
@@ -139,7 +177,7 @@ export const upcoming = query({
   args: { organizationId: target.organizationId, today: v.string() },
   returns: response,
   handler: async (ctx, { organizationId, today }) => {
-    await requireOrgPermission(ctx, "reports:view", organizationId)
+    const org = await selectedOrg(ctx, organizationId, true)
     const last = date(today)
     last.setUTCDate(last.getUTCDate() + 7)
     const until = last.toISOString().slice(0, 10)
@@ -153,12 +191,18 @@ export const upcoming = query({
             .eq("status", status)
             .lte("dueDate", until),
         )
+        .filter((q) => q.neq(q.field("recognitionOnly"), true))
         .take(pageLimit + 1)
     const [pending, overdue] = await Promise.all([fetchOpen("pending"), fetchOpen("overdue")])
     const bills = pending
       .concat(overdue)
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a._creationTime - b._creationTime)
-    return display(bills, today)
+    return display(
+      ctx,
+      bills.filter((b) => !b.recognitionOnly),
+      today,
+      org,
+    )
   },
 })
 
@@ -199,7 +243,7 @@ export const create = mutation({
   returns: v.number(),
   handler: async (ctx, args) => {
     const { organizationId, repeatCount, requestId } = args
-    const org = await requireOrgPermission(ctx, "finance:manage", organizationId)
+    const org = await selectedOrg(ctx, organizationId, true)
     const input = validatePayable(args)
     if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 12)
       throw new ConvexError("Escolha de 1 a 12 meses.")
@@ -267,7 +311,7 @@ export const create = mutation({
 })
 
 async function load(ctx: MutationCtx, { organizationId, billId }: Target) {
-  const org = await requireOrgPermission(ctx, "finance:manage", organizationId)
+  const org = await selectedOrg(ctx, organizationId, true)
   const bill = await ctx.db.get(billId)
   if (!bill || bill.organizationId !== organizationId || bill.kind !== "payable")
     throw new ConvexError("Conta a pagar não encontrada.")
@@ -281,7 +325,12 @@ function checkRevision(bill: Bill, args: Target) {
 }
 
 function checkOpen(bill: Bill, args: Target) {
-  if (bill.status === "paid" || bill.cashTransactionId || bill.paidOn)
+  if (
+    bill.status === "paid" ||
+    bill.cashTransactionId ||
+    bill.paidOn ||
+    bill.installmentIds?.length
+  )
     throw new ConvexError("Esta conta já foi paga.")
   return checkRevision(bill, args)
 }
@@ -292,6 +341,8 @@ export const edit = mutation({
   handler: async (ctx, args) => {
     const { bill, org } = await load(ctx, args)
     const updatedAt = checkOpen(bill, args)
+    guard(!bill.sourcePurchase && !bill.cardCycleId, "Ajuste na origem da cobrança.")
+    await invalidate(ctx, org, bill)
     const input = validatePayable(args)
     const category = await ctx.db.get(bill.categoryId)
     const categoryId =
@@ -300,7 +351,18 @@ export const edit = mutation({
       category.kind === "expense"
         ? category._id
         : await expenseCategory(ctx, org, input.type)
-    await ctx.db.patch(bill._id, { ...input, categoryId, status: "pending", updatedAt })
+    await ctx.db.patch(bill._id, {
+      ...input,
+      categoryId,
+      status: "pending",
+      updatedAt,
+      approvalId: undefined,
+      approvedInstallments: undefined,
+      approvalSnapshot: undefined,
+      agendaOnly: undefined,
+      account: undefined,
+      payee: undefined,
+    })
     return null
   },
 })
@@ -309,83 +371,361 @@ export const remove = mutation({
   args: target,
   returns: v.null(),
   handler: async (ctx, args) => {
-    const { bill } = await load(ctx, args)
+    const { bill, org } = await load(ctx, args)
     checkOpen(bill, args)
+    guard(!bill.sourcePurchase && !bill.cardCycleId, "Ajuste na origem da cobrança.")
+    await invalidate(ctx, org, bill)
     await ctx.db.delete(bill._id)
     return null
   },
 })
 
+async function checkItems(ctx: MutationCtx, bill: Bill, ids: Id<"transactions">[]) {
+  guard(
+    ids.length <= 100 && new Set(ids).size === ids.length,
+    "Selecione até 100 parcelas diferentes.",
+  )
+  guard(!ids.length || bill.type === "card", "Selecione parcelas somente em faturas.")
+  let total = 0
+  const detail = []
+  for (const id of ids) {
+    const tx = await ctx.db.get(id)
+    guard(
+      tx &&
+        tx.organizationId === bill.organizationId &&
+        (!tx.payableId || (bill.cardCycleId && tx.payableId === bill._id)) &&
+        isPendingCredit(tx) &&
+        tx.amount > 0 &&
+        Math.round(tx.amount * 100) / 100 === tx.amount,
+      "Parcela indisponível ou já paga.",
+    )
+    total += money(Math.round(tx.amount * 100))
+    detail.push([tx._id, tx.date, tx.amount, tx.description, tx.categoryId])
+  }
+  guard(total <= Math.round(bill.amount * 100), "A soma das parcelas ultrapassa o valor da fatura.")
+  return JSON.stringify(detail)
+}
+
+export const submit = mutation({
+  args: {
+    ...target,
+    account: v.string(),
+    payee: v.string(),
+    document: v.optional(v.id("opsFiles")),
+    installmentIds: v.optional(v.array(v.id("transactions"))),
+    agendaOnly: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const { org, bill } = await load(ctx, args)
+    checkOpen(bill, args)
+    guard(args.expectedUpdatedAt != null, "Confira a versão atual da conta.")
+    guard(
+      !args.agendaOnly || (!bill.sourcePurchase && !bill.cardCycleId && !bill.paidCents),
+      "Vincule uma saída ou registre o pagamento.",
+    )
+    guard(!bill.beneficiary, "A revisão de reembolso deve ser enviada pelo titular.")
+    let ids = [...(args.installmentIds ?? [])].sort()
+    const account = clean(args.account, 70),
+      payee = clean(args.payee)
+    if (bill.cardCycleId) {
+      guard(!ids.length, "A fatura já contém as parcelas selecionadas.")
+      const lines = await ctx.db
+        .query("cardLines")
+        .withIndex("by_organization_and_cycle", (q) =>
+          q.eq("organizationId", args.organizationId).eq("cycleId", bill.cardCycleId!),
+        )
+        .take(501)
+      guard(lines.length <= 500, "Confira a quantidade de lançamentos neste ciclo.")
+      ids = lines.flatMap((l) => (l.legacyId && !l.voided ? [l.legacyId] : [])).sort()
+    }
+    if (args.document) {
+      const f = await ctx.db.get(args.document)
+      guard(f && ["boleto", "invoice", "statement"].includes(f.kind), "Tipo de documento inválido.")
+      await bindFile(ctx, org, args.document, paymentRef(bill._id))
+    }
+    const snapshot = await checkItems(ctx, bill, ids)
+    const submittedFile = args.document ?? bill.submittedFile
+    const files = [submittedFile, bill.evidenceFile].flatMap((x) => (x ? [x] : []))
+    const approvalId = await requestReview(
+      ctx,
+      org,
+      { ...bill, agendaOnly: args.agendaOnly },
+      account,
+      payee,
+      files,
+      ids,
+    )
+    await ctx.db.patch(bill._id, {
+      submittedFile,
+      approvalSnapshot: snapshot,
+      agendaOnly: args.agendaOnly,
+    })
+    return approvalId
+  },
+})
+
+export const history = query({
+  args: { organizationId: target.organizationId, billId: target.billId },
+  handler: async (ctx, args) => {
+    await selectedOrg(ctx, args.organizationId, true)
+    const bill = await ctx.db.get(args.billId)
+    guard(bill?.organizationId === args.organizationId, "Conta não encontrada.")
+    const payments = await ctx.db
+      .query("billPayments")
+      .withIndex("by_organization_and_bill", (q) =>
+        q.eq("organizationId", args.organizationId).eq("billId", args.billId),
+      )
+      .order("desc")
+      .take(100)
+    return { payments, agendaOnly: !!bill.agendaOnly }
+  },
+})
+
 export const pay = mutation({
-  args: { ...target, paidOn: v.string(), recordCash: v.boolean() },
+  args: {
+    ...target,
+    paidOn: v.string(),
+    recordCash: v.boolean(),
+    installmentIds: v.optional(v.array(v.id("transactions"))),
+    amountCents: v.optional(v.number()),
+    proof: v.optional(v.id("opsFiles")),
+    transactionId: v.optional(v.id("transactions")),
+    requestId: v.optional(v.string()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const { bill, org } = await load(ctx, args)
-    const { paidOn, recordCash } = args
+    const { paidOn, recordCash, transactionId, proof } = args
     date(paidOn)
-    if (paidOn > businessDay()) throw new ConvexError("A data do pagamento não pode ser futura.")
-    if (bill.status === "paid" && bill.paidOn === paidOn && !!bill.cashTransactionId === recordCash)
+    guard(paidOn <= businessDay(), "A data do pagamento não pode ser futura.")
+    const ids = [...(args.installmentIds ?? bill.approvedInstallments ?? [])].sort()
+    guard(!recordCash || !transactionId, "Não duplique a movimentação bancária.")
+    const requestId = args.requestId ?? bill._id + ":" + args.expectedUpdatedAt
+    guard(
+      args.requestId === undefined || /^[a-zA-Z0-9:_-]{1,180}$/.test(requestId),
+      "Identificador de baixa inválido.",
+    )
+    const previous = await ctx.db
+      .query("billPayments")
+      .withIndex("by_organization_and_request", (q) =>
+        q.eq("organizationId", org.organizationId).eq("requestId", requestId),
+      )
+      .unique()
+    if (
+      previous &&
+      !previous.reversed &&
+      previous.billId === bill._id &&
+      previous.date === paidOn &&
+      previous.proof === proof &&
+      (args.amountCents === undefined || previous.amount === args.amountCents) &&
+      (previous.linked
+        ? previous.transactionId === transactionId
+        : !!previous.transactionId === recordCash) &&
+      JSON.stringify(ids) === JSON.stringify(bill.approvedInstallments ?? [])
+    )
       return null
     const updatedAt = checkOpen(bill, args)
-    const type = bill.type ?? "other"
-    const input = validatePayable({ ...bill, type, note: bill.note ?? "" })
-    let cashTransactionId: Id<"transactions"> | undefined
+    guard(!previous, "Identificador de baixa já utilizado.")
+    const snapshot = await checkItems(ctx, bill, ids)
+    const approval = await requireApproved(ctx, org, bill.approvalId, paymentRef(bill._id))
+    guard(
+      args.expectedUpdatedAt !== undefined &&
+        bill.payee &&
+        bill.account &&
+        (!bill.beneficiary || approval.decidedBy !== bill.beneficiary) &&
+        approval.amountCents !== undefined &&
+        approval.amountCents <= Math.round(bill.amount * 100) &&
+        approval.amountCents >= Math.round(bill.amount * 100) - (bill.paidCents ?? 0) &&
+        approval.dueDate === bill.dueDate &&
+        JSON.stringify(ids) === JSON.stringify(bill.approvedInstallments ?? []) &&
+        snapshot === (bill.approvalSnapshot ?? "[]"),
+      "Dados ou parcelas alterados. Solicite nova aprovação.",
+    )
+    guard(
+      recordCash || transactionId ? !bill.agendaOnly : bill.agendaOnly,
+      "Confirme a modalidade aprovada.",
+    )
+    guard(proof || transactionId, "Anexe o comprovante ou vincule uma saída existente.")
+    const total = money(Math.round(bill.amount * 100))
+    const before = bill.paidCents ?? 0
+    const cents = money(args.amountCents ?? total - before)
+    const after = before + cents
+    guard(
+      after <= total && (!bill.agendaOnly || after === total),
+      "Pagamento fora do saldo aprovado.",
+    )
+    const paid = after === total
+    const existing = await ctx.db
+      .query("billPayments")
+      .withIndex("by_organization_and_bill", (q) =>
+        q.eq("organizationId", org.organizationId).eq("billId", bill._id),
+      )
+      .take(100)
+    guard(existing.length < 100, "Limite de baixas atingido.")
+    if (proof)
+      await bindFile(
+        ctx,
+        org,
+        proof,
+        (bill.beneficiary ? "claim:" : "") + paymentRef(bill._id),
+        bill.beneficiary,
+        "proof",
+      )
+    const portion = (n: number) => Math.max(0, Math.min(n, after) - Math.min(n, before))
+    const stockCents = portion(bill.stockCents ?? 0)
+    const feeCents = Math.min(
+      cents - stockCents,
+      Math.max(0, after - Math.max(before, total - (bill.feeCents ?? 0))),
+    )
+    const accounting = { stockCents: stockCents || undefined, feeCents: feeCents || undefined }
+    let cashTransactionId = transactionId
     if (recordCash) {
       const category = await ctx.db.get(bill.categoryId)
-      if (
-        !category ||
-        category.organizationId !== args.organizationId ||
-        category.kind !== "expense"
+      guard(
+        category?.organizationId === org.organizationId && category.kind === "expense",
+        "Categoria de despesa inválida.",
       )
-        throw new ConvexError("Categoria de despesa inválida. Edite a conta antes de pagar.")
       cashTransactionId = await ctx.db.insert("transactions", {
         ...actor(org),
-        categoryId: category._id,
         kind: "expense",
-        amount: input.amount,
         date: paidOn,
-        description: input.title,
+        amount: cents / 100,
+        description: bill.title,
         payableId: bill._id,
+        categoryId: category._id,
         origin: "Contas a pagar",
         payStatus: "paid",
         createdAt: Date.now(),
-        ...(type === "fixed" ? { expenseType: "fixed" as const } : {}),
+        ...accounting,
+        expenseType: bill.type === "fixed" ? "fixed" : undefined,
         periodicity: (bill.repeatCount ?? 1) > 1 ? "monthly" : "one_time",
       })
+    } else if (transactionId) {
+      const tx = await ctx.db.get(transactionId)
+      guard(
+        tx?.organizationId === org.organizationId &&
+          tx.kind === "expense" &&
+          !tx.payableId &&
+          !tx.installmentPlanId &&
+          tx.paymentMethod !== "credit" &&
+          tx.payStatus !== "pending" &&
+          !tx.linkedSourceTransactionId &&
+          !tx.externalSource &&
+          tx.amount === cents / 100 &&
+          tx.date === paidOn,
+        "Saída já vinculada, indisponível ou divergente.",
+      )
+      await ctx.db.patch(tx._id, { payableId: bill._id, ...accounting })
     }
-    await ctx.db.patch(bill._id, { status: "paid", type, paidOn, cashTransactionId, updatedAt })
+    await ctx.db.insert("billPayments", {
+      organizationId: org.organizationId,
+      billId: bill._id,
+      actor: org.authUserId,
+      date: paidOn,
+      amount: cents,
+      approvalId: approval._id,
+      account: bill.account,
+      payee: bill.payee,
+      proof,
+      linked: !!transactionId,
+      transactionId: cashTransactionId,
+      requestId,
+    })
+    if (paid) {
+      for (const id of ids) await ctx.db.patch(id, { payStatus: "paid", payableId: bill._id })
+      await closeTask(ctx, org, approval._id)
+    }
+    await ctx.db.patch(bill._id, {
+      paidCents: after,
+      updatedAt,
+      status: paid ? "paid" : "pending",
+      ...(paid
+        ? {
+            type: bill.type ?? "other",
+            paidOn,
+            cashTransactionId,
+            installmentIds: ids.length ? ids : undefined,
+          }
+        : {}),
+    })
     return null
   },
 })
 
 export const reopen = mutation({
-  args: target,
+  args: { ...target, reason: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const { bill } = await load(ctx, args)
-    if (bill.status !== "paid" || !bill.paidOn)
-      throw new ConvexError("Esta conta não tem um pagamento reversível.")
+    const { bill, org } = await load(ctx, args)
+    guard(org.role === "owner" || org.role === "admin", "Apenas um administrador pode reabrir.")
+    guard(bill.paidOn || bill.paidCents, "Esta conta não tem um pagamento reversível.")
     const updatedAt = checkRevision(bill, args)
-    if (bill.cashTransactionId) {
-      const tx = await ctx.db.get(bill.cashTransactionId)
-      if (
-        !tx ||
-        tx.organizationId !== args.organizationId ||
-        tx.payableId !== bill._id ||
-        tx.kind !== "expense" ||
-        tx.date !== bill.paidOn ||
-        tx.amount !== bill.amount ||
-        tx.categoryId !== bill.categoryId
+    const error = "Não foi possível validar os vínculos. O pagamento foi mantido."
+    for (const id of bill.installmentIds ?? []) {
+      const item = await ctx.db.get(id)
+      guard(
+        item?.organizationId === org.organizationId &&
+          isPaidCredit(item) &&
+          item.payableId === bill._id,
+        error,
       )
-        throw new ConvexError(
-          "Não foi possível validar o lançamento vinculado. O pagamento foi mantido.",
-        )
-      await ctx.db.delete(tx._id)
+      await ctx.db.patch(id, {
+        payStatus: "pending",
+        payableId: bill.cardCycleId ? bill._id : undefined,
+      })
     }
+    const all = await ctx.db
+      .query("billPayments")
+      .withIndex("by_organization_and_bill", (q) =>
+        q.eq("organizationId", org.organizationId).eq("billId", bill._id),
+      )
+      .take(101)
+    const history = all.filter((x) => !x.reversed)
+    guard(
+      (all.length <= 100 &&
+        history.length > 0 &&
+        history.reduce((s, x) => s + x.amount, 0) === bill.paidCents &&
+        history.at(-1)?.transactionId === bill.cashTransactionId) ||
+        (!bill.paidOn &&
+          history.length > 0 &&
+          history.reduce((s, x) => s + x.amount, 0) === bill.paidCents),
+      error,
+    )
+    const reason = clean(args.reason ?? "", 350)
+    for (const item of history) {
+      if (item.transactionId) {
+        const tx = await ctx.db.get(item.transactionId)
+        guard(
+          tx?.organizationId === org.organizationId &&
+            tx.kind === "expense" &&
+            tx.payableId === bill._id &&
+            tx.amount === item.amount / 100 &&
+            tx.date === item.date,
+          error,
+        )
+        if (item.linked)
+          await ctx.db.patch(tx._id, {
+            payableId: undefined,
+            stockCents: undefined,
+            feeCents: undefined,
+          })
+        else {
+          guard(tx.origin === "Contas a pagar" && tx.categoryId === bill.categoryId, error)
+          await ctx.db.delete(tx._id)
+        }
+      }
+      await ctx.db.patch(item._id, { reversed: Date.now(), reversedBy: org.authUserId, reason })
+    }
+    if (bill.approvalId) await closeTask(ctx, org, bill.approvalId)
     await ctx.db.patch(bill._id, {
       status: "pending",
       paidOn: undefined,
+      paidCents: undefined,
       cashTransactionId: undefined,
+      installmentIds: undefined,
+      approvalId: undefined,
+      approvedInstallments: undefined,
+      approvalSnapshot: undefined,
       updatedAt,
     })
     return null

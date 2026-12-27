@@ -1,7 +1,17 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { CircleCheck, CircleAlert, RotateCw } from "lucide-react"
+import {
+  CircleCheck,
+  CircleAlert,
+  RotateCw,
+  ShoppingBag,
+  Package,
+  ReceiptText,
+  BadgePercent,
+  Truck,
+  type LucideIcon,
+} from "lucide-react"
 import {
   type ListingTerms,
   type ListingQuote,
@@ -20,6 +30,31 @@ const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL
 const percent = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 })
 const currency = (n: number | null) => (n === null ? "—" : money.format(n))
 const statusText = { loss: "Prejuízo", low: "Abaixo da meta", ok: "Na meta", pending: "Pendente" }
+
+function CostPart({
+  icon: Icon,
+  kind,
+  label,
+  note,
+  amount,
+}: {
+  icon: LucideIcon
+  kind: "purchase" | "packaging" | "tax" | "fee" | "shipping"
+  label: string
+  note?: string
+  amount: number | null
+}) {
+  return (
+    <div data-cost={kind}>
+      <dt>
+        <Icon aria-hidden="true" size={17} strokeWidth={1.8} />
+        {label}
+        {note && <span>{note}</span>}
+      </dt>
+      <dd>{currency(amount)}</dd>
+    </div>
+  )
+}
 
 function validTarget(value: string) {
   return /^\d+(?:\.\d{0,2})?$/.test(value) && Number(value) <= 100
@@ -180,30 +215,29 @@ export function ListingMargin({
           </dd>
         </div>
       </dl>
-      <dl className="bc-unit-parts">
-        <div>
-          <dt>Compra</dt>
-          <dd>{currency(m.purchase)}</dd>
-        </div>
-        <div>
-          <dt>
-            Embalagem
-            {m.packaging !== null && (m.customPackaging ? " · SKU" : " · Padrão")}
-          </dt>
-          <dd>{currency(m.packaging)}</dd>
-        </div>
-        <div>
-          <dt>Imposto{m.rate !== null && " · " + percent.format(m.rate) + "%"}</dt>
-          <dd>{currency(m.tax)}</dd>
-        </div>
-        <div>
-          <dt>Tarifa ML</dt>
-          <dd>{currency(m.fee)}</dd>
-        </div>
-        <div>
-          <dt>{m.flex ? "Frete contratado" : "Frete ML"}</dt>
-          <dd>{currency(m.shipping)}</dd>
-        </div>
+      <dl className="bc-unit-parts" aria-label="Composição do custo por unidade">
+        <CostPart kind="purchase" icon={ShoppingBag} label="Compra" amount={m.purchase} />
+        <CostPart
+          kind="packaging"
+          icon={Package}
+          label="Embalagem"
+          note={m.packaging === null ? undefined : m.customPackaging ? "SKU" : "Padrão"}
+          amount={m.packaging}
+        />
+        <CostPart
+          kind="tax"
+          icon={ReceiptText}
+          label="Imposto"
+          note={m.rate === null ? undefined : percent.format(m.rate) + "%"}
+          amount={m.tax}
+        />
+        <CostPart kind="fee" icon={BadgePercent} label="Tarifa ML" amount={m.fee} />
+        <CostPart
+          kind="shipping"
+          icon={Truck}
+          label={m.flex ? "Frete contratado" : "Frete ML"}
+          amount={m.shipping}
+        />
       </dl>
       {missing.length > 0 && (
         <p className="bc-market-note">Falta cadastrar ou confirmar {missing.join(", ")}.</p>

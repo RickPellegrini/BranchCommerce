@@ -1,0 +1,587 @@
+import { v } from "convex/values"
+import { mutation, query } from "./_generated/server"
+import { hasOrgPermission } from "./tenant"
+import { cardInput } from "./cardsSchema"
+import {
+  selectedOrg,
+  addLine,
+  balance,
+  canFinance,
+  charge,
+  clean,
+  cycleBill,
+  ensureCycle,
+  getCycle,
+  guard,
+  invoice,
+  loadCard,
+  money,
+  repeated,
+  requestReview,
+  invalidate,
+} from "./cardsCore"
+import { bindFile, openTask } from "./ops"
+import { cardDate, cycleDay, matchKey } from "../lib/finance/cards"
+import { businessDay } from "../lib/finance/payment-calendar"
+export { registerPurchase } from "./cardsCore"
+
+const orgArg = { organizationId: v.id("organizations") }
+const cardArg = { ...orgArg, cardId: v.id("paymentCards") }
+const cycleArg = { ...orgArg, cycleId: v.id("cardCycles") }
+const file = v.id("opsFiles")
+function token(x: string) {
+  guard(/^[A-Za-z0-9_-]{1,100}$/.test(x), "Identificação inválida.")
+  return x
+}
+export const aliases = query({
+  args: orgArg,
+  handler: async (ctx, { organizationId }) => {
+    const org = await selectedOrg(ctx, organizationId)
+    guard(
+      canFinance(org) || hasOrgPermission(org.role, "purchases:manage"),
+      "Sem acesso a compras.",
+    )
+    const cards = await ctx.db
+      .query("paymentCards")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .take(200)
+    return cards.filter((c) => !c.archived).map(({ _id, alias }) => ({ _id, alias }))
+  },
+})
+export const overview = query({
+  args: orgArg,
+  handler: async (ctx, { organizationId }) => {
+    const org = await selectedOrg(ctx, organizationId)
+    const finance = canFinance(org)
+    const cards = finance
+      ? await ctx.db
+          .query("paymentCards")
+          .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+          .take(200)
+      : await ctx.db
+          .query("paymentCards")
+          .withIndex("by_organization_and_holder", (q) =>
+            q.eq("organizationId", organizationId).eq("holder", org.authUserId),
+          )
+          .take(200)
+    const members = finance
+      ? await ctx.db
+          .query("organizationMembers")
+          .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+          .take(300)
+      : []
+    return {
+      finance,
+      cards: cards
+        .filter((c) => finance || c.payer === "holder")
+        .map(({ holder, ...c }) => ({
+          ...c,
+          account: finance ? c.account : "",
+          mine: holder === org.authUserId,
+        })),
+      members: members.flatMap((m) =>
+        m.status === "active"
+          ? [
+              {
+                _id: m._id,
+                name:
+                  m.email ??
+                  (m.authUserId === org.authUserId ? "Minha conta" : "Membro " + m._id.slice(-6)),
+              },
+            ]
+          : [],
+      ),
+    }
+  },
+})
+export const save = mutation({
+  args: {
+    ...orgArg,
+    ...cardInput,
+    id: v.optional(cardArg.cardId),
+    updatedAt: v.optional(v.number()),
+  },
+  handler: async (ctx, { id, organizationId, updatedAt, ...fields }) => {
+    const org = await selectedOrg(ctx, organizationId, true)
+    const alias = clean(fields.alias, 55)
+    const account = clean(fields.account, 70)
+    guard(
+      fields.ownership === "personal"
+        ? !fields.mixed || fields.payer === "holder"
+        : !fields.mixed && fields.payer === "company",
+      "Cartão misto exige reembolso pessoal. A empresa paga o cartão empresarial.",
+    )
+    for (const day of [fields.closes, fields.due])
+      guard(Number.isInteger(day) && day > 0 && day <= 31, "Informe os dias entre 1 e 31.")
+    guard(
+      fields.lastFour === undefined || /^\d{4}$/.test(fields.lastFour),
+      "Informe somente os quatro últimos dígitos.",
+    )
+    if (fields.budgetCents != null) money(fields.budgetCents, true)
+    const member = await ctx.db.get(fields.memberId)
+    guard(
+      member && member.organizationId === organizationId && member.status === "active",
+      "Titular indisponível.",
+    )
+    const existing = await ctx.db
+      .query("paymentCards")
+      .withIndex("by_organization_and_alias", (q) =>
+        q.eq("organizationId", organizationId).eq("alias", alias),
+      )
+      .unique()
+    guard(!existing || existing._id === id, "Escolha outro apelido.")
+    const base = {
+      ...fields,
+      alias,
+      account,
+      holder: member.authUserId,
+      holderName: member.email ?? "Membro " + member._id.slice(-6),
+      organizationId,
+    }
+    if (!id)
+      return ctx.db.insert("paymentCards", { ...base, archived: false, updatedAt: Date.now() })
+    const previous = await loadCard(ctx, org, id)
+    guard(previous.updatedAt === updatedAt, "Cartão atualizado em outra aba.")
+    guard(
+      previous.holder === base.holder &&
+        previous.ownership === base.ownership &&
+        previous.mixed === base.mixed &&
+        previous.payer === base.payer,
+      "Para trocar titular ou modalidade, arquive e crie outro cartão.",
+    )
+    await ctx.db.replace(id, {
+      ...base,
+      archived: previous.archived,
+      updatedAt: Math.max(Date.now(), previous.updatedAt + 1),
+    })
+    return id
+  },
+})
+export const archive = mutation({
+  args: { ...cardArg, archived: v.boolean(), updatedAt: v.number() },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId, true)
+    const card = await loadCard(ctx, org, args.cardId)
+    guard(card.updatedAt === args.updatedAt, "Atualize a página e confira novamente.")
+    await ctx.db.patch(card._id, {
+      archived: args.archived,
+      updatedAt: Math.max(card.updatedAt + 1, Date.now()),
+    })
+  },
+})
+export const cycles = query({
+  args: { ...cardArg, from: v.string() },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const card = await loadCard(ctx, org, args.cardId)
+    cardDate(args.from + "-01")
+    const result = await ctx.db
+      .query("cardCycles")
+      .withIndex("by_organization_and_card_and_month", (q) =>
+        q.eq("organizationId", args.organizationId).eq("cardId", card._id).gte("month", args.from),
+      )
+      .take(72)
+    return Promise.all(
+      result.map(async (cycle) => {
+        const b = await cycleBill(ctx, cycle)
+        const task = b?.approvalId ? await ctx.db.get(b.approvalId) : null
+        guard(!task || task.organizationId === org.organizationId, "Autorização inválida.")
+        return {
+          ...cycle,
+          billDueDate: b?.dueDate,
+          claimedByMe: !!cycle.claimant && cycle.claimant === org.authUserId,
+          status:
+            b?.status === "paid"
+              ? ("paid" as const)
+              : b?.paidCents
+                ? ("partial" as const)
+                : (task?.status ?? ("draft" as const)),
+          reasonForReturn: task?.reason,
+          paidCents: b?.paidCents ?? 0,
+          paidOn: b?.paidOn,
+        }
+      }),
+    )
+  },
+})
+export const detail = query({
+  args: cycleArg,
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const { cycle } = await getCycle(ctx, org, args.cycleId)
+    const lines = await ctx.db
+      .query("cardLines")
+      .withIndex("by_organization_and_cycle", (q) =>
+        q.eq("organizationId", args.organizationId).eq("cycleId", args.cycleId),
+      )
+      .take(501)
+    const imports = await ctx.db
+      .query("cardImports")
+      .withIndex("by_organization_and_cycle", (q) =>
+        q.eq("organizationId", args.organizationId).eq("cycleId", args.cycleId),
+      )
+      .order("desc")
+      .take(501)
+    const payments = cycle.billId
+      ? await ctx.db
+          .query("billPayments")
+          .withIndex("by_organization_and_bill", (q) =>
+            q.eq("organizationId", args.organizationId).eq("billId", cycle.billId!),
+          )
+          .take(100)
+      : []
+    return {
+      lines: lines
+        .filter((l) => !l.voided)
+        .map((l) => ({
+          ...l,
+          actor: undefined,
+          requestId: undefined,
+          fingerprint: undefined,
+          fileId: l.purchaseId && !canFinance(org) ? undefined : l.fileId,
+        })),
+      imports: imports.map((i) => ({ ...i, actor: undefined, undoneBy: undefined })),
+      truncated: lines.length > 500 || imports.length > 500,
+      payments: payments.map((p) => ({
+        date: p.date,
+        amount: p.amount,
+        proof: p.proof,
+        reversed: p.reversed,
+      })),
+    }
+  },
+})
+export const add = mutation({
+  args: {
+    ...cardArg,
+    requestId: v.string(),
+    title: v.string(),
+    date: v.string(),
+    amountCents: v.number(),
+    installments: v.number(),
+    interest: v.number(),
+    firstDate: v.optional(v.string()),
+    alreadyPaid: v.number(),
+    stock: v.boolean(),
+    fileId: v.optional(file),
+    legacyIds: v.optional(v.array(v.id("transactions"))),
+  },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const card = await loadCard(ctx, org, args.cardId, true)
+    guard(canFinance(org) || card.holder === org.authUserId, "Cartão indisponível.")
+    await charge(ctx, org, { ...args, requestId: "manual:" + token(args.requestId) })
+  },
+})
+export const claim = mutation({
+  args: {
+    ...cycleArg,
+    updatedAt: v.number(),
+    reason: v.string(),
+    paidOn: v.string(),
+    dueDate: v.string(),
+    invoice: file,
+    proof: file,
+  },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const { cycle, card } = await getCycle(ctx, org, args.cycleId)
+    guard(
+      card.payer === "holder" && card.holder === org.authUserId,
+      "Somente o titular pode solicitar reembolso.",
+    )
+    guard(
+      cycle.total > 0 && cycle.updatedAt === args.updatedAt && args.proof !== args.invoice,
+      "Confira o saldo e os documentos do ciclo.",
+    )
+    cardDate(args.paidOn)
+    cardDate(args.dueDate)
+    guard(
+      args.paidOn <= businessDay() && args.paidOn <= args.dueDate,
+      "Confira a data de pagamento ao emissor.",
+    )
+    const reason = clean(args.reason, 260)
+    const old = await cycleBill(ctx, cycle)
+    if (old) {
+      const task = old.approvalId ? await ctx.db.get(old.approvalId) : null
+      guard(
+        !old.paidCents &&
+          old.status !== "paid" &&
+          (!task || task.status === "returned" || task.status === "rejected"),
+        "A solicitação já foi enviada.",
+      )
+    }
+    for (const [id, kind] of [
+      [args.invoice, "invoice"],
+      [args.proof, "proof"],
+    ] as const) {
+      guard((await ctx.db.get(id))?.kind === kind, "Tipo de documento inválido.")
+      await bindFile(ctx, org, id, "claim:" + cycle._id, card.holder)
+    }
+    const fields = {
+      title: "Reembolso " + cycle._id.slice(-8) + " · " + card.alias + " · " + cycle.month,
+      amount: cycle.total / 100,
+      dueDate: args.dueDate,
+      note: reason,
+      type: "other" as const,
+      beneficiary: card.holder,
+      submittedFile: args.invoice,
+      cardCycleId: cycle._id,
+      evidenceFile: args.proof,
+      stockCents: Math.max(0, cycle.stockCents),
+      feeCents: Math.max(0, cycle.feeCents),
+    }
+    const billId = old ? old._id : await invoice(ctx, org, fields)
+    if (old) await ctx.db.patch(billId, fields)
+    await ctx.db.patch(cycle._id, {
+      claimant: org.authUserId,
+      billId,
+      sourceFile: args.invoice,
+      proofFile: args.proof,
+      claimedOn: args.paidOn,
+      reason,
+      updatedAt: Math.max(Date.now(), cycle.updatedAt + 1),
+    })
+    const b = (await ctx.db.get(billId))!
+    await requestReview(ctx, org, b, card.account, card.holderName, [args.invoice, args.proof], [])
+    return billId
+  },
+})
+export const statement = mutation({
+  args: { ...cycleArg, fileId: file, updatedAt: v.number() },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId, true)
+    const { card, cycle } = await getCycle(ctx, org, args.cycleId)
+    guard(
+      !card.mixed && cycle.updatedAt === args.updatedAt,
+      "Anexo de fatura permitido apenas para cartão exclusivo atualizado.",
+    )
+    guard((await ctx.db.get(args.fileId))?.kind === "statement", "Anexe a fatura empresarial.")
+    const b = await cycleBill(ctx, cycle)
+    if (b) {
+      await invalidate(ctx, org, b)
+      await ctx.db.patch(b._id, {
+        submittedFile: args.fileId,
+        approvalId: undefined,
+        updatedAt: Math.max(Date.now(), b.updatedAt + 1),
+      })
+    }
+    await bindFile(ctx, org, args.fileId, "statement:" + cycle._id)
+    await ctx.db.patch(cycle._id, {
+      statementId: args.fileId,
+      updatedAt: Math.max(Date.now(), cycle.updatedAt + 1),
+    })
+  },
+})
+export const credit = mutation({
+  args: {
+    ...orgArg,
+    id: v.id("cardLines"),
+    amount: v.number(),
+    month: v.string(),
+    requestId: v.string(),
+    reason: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId, true)
+    const line = await ctx.db.get(args.id)
+    guard(
+      line?.organizationId === org.organizationId && !line.voided && line.amount > 0,
+      "Compra não encontrada.",
+    )
+    const requestId = "return:" + token(args.requestId)
+    const existing = await repeated(ctx, org, requestId)
+    if (existing) {
+      guard(
+        existing.creditFor === line._id &&
+          existing.amount === -args.amount &&
+          existing.actor === org.authUserId &&
+          existing.title === "Estorno · " + args.reason.trim() &&
+          (await ctx.db.get(existing.cycleId))?.month === args.month,
+        "Referência de estorno já utilizada.",
+      )
+      return
+    }
+    const { cycle: prior, card } = await getCycle(ctx, org, line.cycleId)
+    const amount = money(args.amount),
+      credited = (line.credited ?? 0) + amount
+    guard(credited <= line.amount && args.month >= prior.month, "Crédito ou competência inválida.")
+    const original = await cycleBill(ctx, prior)
+    const cycle = await ensureCycle(ctx, card, cycleDay(args.month, card.due))
+    const reason = clean(args.reason, 88)
+    await addLine(ctx, org, card, cycle, {
+      amount: -amount,
+      interest: -Math.max(0, credited - Math.max(line.amount - line.interest, line.credited ?? 0)),
+      creditFor: line._id,
+      requestId,
+      stock: line.stock,
+      date: businessDay(),
+      title: "Estorno · " + reason,
+      count: 1,
+      installment: 1,
+    })
+    await ctx.db.patch(line._id, { credited })
+    if (original?.paidCents || prior.claimant)
+      await openTask(ctx, org, {
+        area: "finance",
+        kind: "followup",
+        ref: "credit:" + line._id + ":" + requestId,
+        title: "Conferir crédito após pagamento",
+        amountCents: amount,
+        detail: reason,
+      })
+  },
+})
+
+const importRow = v.object({
+  date: v.string(),
+  description: v.string(),
+  source: v.optional(v.string()),
+  amount: v.number(),
+  lineId: v.optional(v.id("cardLines")),
+  separate: v.boolean(),
+  stock: v.boolean(),
+})
+export const reconcile = mutation({
+  args: { ...cardArg, month: v.string(), batch: v.string(), rows: v.array(importRow) },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const card = await loadCard(ctx, org, args.cardId, true)
+    guard(
+      !card.mixed || org.authUserId === card.holder,
+      "Somente o titular seleciona os gastos do cartão misto.",
+    )
+    const batch = token(args.batch)
+    guard(args.rows.length > 0 && args.rows.length <= 100, "Escolha de 1 a 100 lançamentos.")
+    let inserted = 0
+    const existingAmounts = new Set<number>()
+    let count = 0,
+      loaded = false
+    const addedKeys = new Set<string>()
+    for (const row of args.rows) {
+      cardDate(row.date)
+      guard(row.date <= businessDay(), "Não importe gastos com data futura.")
+      const description = clean(row.description, 120)
+      const source = row.source ? row.source.trim() : undefined
+      guard(
+        !source || (/^[0-9a-zA-Z_.:-]{1,96}$/.test(source) && !/^\d{13,19}$/.test(source)),
+        "Identificador inválido. Remova o número de cartão ou use outro identificador.",
+      )
+      const amount = money(row.amount)
+      const key = matchKey({ ...row, description, source })
+      const duplicates = await ctx.db
+        .query("cardImports")
+        .withIndex("by_organization_and_card_and_key", (q) =>
+          q.eq("organizationId", args.organizationId).eq("cardId", card._id).eq("key", key),
+        )
+        .take(101)
+      guard(duplicates.length <= 100, "Muitas versões desta importação.")
+      const previous = duplicates.find((d) => !d.undone)
+      if (previous) {
+        guard(
+          previous.amount === amount &&
+            previous.date === row.date &&
+            previous.description === description,
+          "O identificador do emissor tem dados divergentes.",
+        )
+        if (
+          !row.separate ||
+          source ||
+          (!addedKeys.has(key) && duplicates.some((d) => d.batch === batch))
+        )
+          continue
+      }
+      const cycle = await ensureCycle(ctx, card, cycleDay(args.month, card.due))
+      guard(!cycle.claimant, "Solicitação já enviada.")
+      guard(row.date <= cycle.dueDate, "Registro posterior ao vencimento da fatura.")
+      if (!loaded) {
+        const existing = await ctx.db
+          .query("cardLines")
+          .withIndex("by_organization_and_cycle", (q) =>
+            q.eq("organizationId", args.organizationId).eq("cycleId", cycle._id),
+          )
+          .take(501)
+        count = existing.length
+        existing.forEach((l) => {
+          if (!l.voided) existingAmounts.add(l.amount)
+        })
+        loaded = true
+      }
+      let lineId = row.lineId
+      if (lineId) {
+        const line = await ctx.db.get(lineId)
+        guard(
+          line?.organizationId === args.organizationId &&
+            line.cycleId === cycle._id &&
+            !line.voided &&
+            line.amount === amount,
+          "Valor ou fatura divergente.",
+        )
+        const matches = await ctx.db
+          .query("cardImports")
+          .withIndex("by_organization_and_line", (q) =>
+            q.eq("organizationId", org.organizationId).eq("lineId", lineId!),
+          )
+          .take(101)
+        guard(matches.length <= 100 && !matches.some((d) => !d.undone), "Linha já conciliada.")
+      } else {
+        guard(count < 500, "Revise a fatura manualmente.")
+        guard(
+          row.separate || !existingAmounts.has(amount),
+          "Há uma cobrança de mesmo valor. Vincule-a ou confirme que é outra.",
+        )
+        existingAmounts.add(amount)
+        count++
+        lineId = (
+          await addLine(ctx, org, card, cycle, {
+            amount,
+            interest: 0,
+            title: description,
+            stock: row.stock,
+            date: row.date,
+            requestId: "csv:" + batch + ":" + inserted,
+            count: 1,
+            installment: 1,
+          })
+        ).id
+      }
+      await ctx.db.insert("cardImports", {
+        organizationId: org.organizationId,
+        cardId: card._id,
+        cycleId: cycle._id,
+        actor: org.authUserId,
+        batch,
+        key,
+        lineId,
+        amount,
+        date: row.date,
+        description,
+        decision: row.lineId ? "match" : "new",
+      })
+      addedKeys.add(key)
+      inserted++
+    }
+    return { inserted, skipped: args.rows.length - inserted }
+  },
+})
+export const undoImport = mutation({
+  args: { ...orgArg, id: v.id("cardImports") },
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const record = await ctx.db.get(args.id)
+    guard(record?.organizationId === args.organizationId && !record.undone, "Vínculo indisponível.")
+    const { cycle, card } = await getCycle(ctx, org, record.cycleId)
+    guard(!card.mixed || card.holder === org.authUserId, "Ação reservada ao titular.")
+    guard(!cycle.claimant && !(await cycleBill(ctx, cycle))?.paidCents, "Conciliação encerrada.")
+    if (record.decision === "new") {
+      const line = await ctx.db.get(record.lineId)
+      guard(
+        line?.cycleId === cycle._id && !line.voided && !line.credited,
+        "Verifique a linha original e os créditos.",
+      )
+      await balance(ctx, org, card, cycle, -line.amount, line.stock ? -line.amount : 0, 0)
+      await ctx.db.patch(line._id, { voided: true })
+    }
+    await ctx.db.patch(record._id, { undone: Date.now(), undoneBy: org.authUserId })
+  },
+})

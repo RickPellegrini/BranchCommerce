@@ -1,0 +1,179 @@
+.bc-cards {
+  min-width: 0;
+  color: var(--bc-text);
+  font-size: 14px;
+}
+.bc-cards h2 {
+  font-weight: 700;
+  font-size: 22px;
+}
+.bc-cards h3 {
+  font-weight: 650;
+  font-size: 17px;
+}
+.bc-cards .cc-panel {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  background: var(--bc-panel, white);
+  padding: clamp(12px, 2vw, 22px);
+  border: 1px solid var(--bc-line);
+  border-radius: 14px;
+}
+.bc-cards .cc-strip {
+  display: flex;
+  overflow: auto;
+  gap: 10px;
+  padding-bottom: 6px;
+}
+.bc-cards .cc-strip button {
+  display: grid;
+  gap: 3px 10px;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  text-align: left;
+  border: 1px solid var(--bc-line);
+  padding: 12px 16px;
+  border-radius: 10px;
+  min-width: max-content;
+  cursor: pointer;
+}
+.bc-cards .cc-strip svg {
+  grid-row: span 2;
+}
+.bc-cards .cc-strip button[aria-pressed="true"] {
+  background: #e9f6ed;
+  color: #185735;
+  border-color: #76a783;
+}
+.bc-cards small,
+.bc-cards p {
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.bc-cards fieldset,
+.bc-cards .cc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  align-items: end;
+  gap: 12px;
+  min-width: 0;
+}
+.bc-cards label {
+  display: grid;
+  gap: 6px;
+  font-weight: 550;
+  font-size: 13px;
+  min-width: 0;
+}
+.bc-cards label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  padding: 8px 0;
+}
+.bc-cards input:not([type="checkbox"]),
+.bc-cards select {
+  background: var(--bc-bg);
+  color: inherit;
+  padding: 9px 10px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--bc-line);
+  font: inherit;
+  font-weight: 400;
+}
+.bc-cards input[type="file"] {
+  width: 100%;
+}
+.bc-cards input[type="checkbox"] {
+  accent-color: #296044;
+}
+.bc-cards details {
+  border-top: 1px solid var(--bc-line);
+  padding: 12px 0;
+}
+.bc-cards summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.bc-cards details[open] > * + *,
+.bc-cards form p,
+.bc-cards .cc-print > * + * {
+  margin-top: 12px;
+}
+.bc-cards .cc-wide {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+.bc-cards .cc-scroll {
+  max-height: 390px;
+  overflow: auto;
+}
+.bc-cards .cc-print,
+.bc-cards form {
+  min-width: 0;
+}
+.bc-cards table {
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+}
+.bc-cards th,
+.bc-cards td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--bc-line);
+}
+.bc-cards th {
+  background: var(--bc-bg);
+  font-weight: 600;
+}
+.bc-cards td:last-child,
+.bc-cards th:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+.bc-cards .cc-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+.bc-cards .cc-totals span {
+  background: var(--bc-bg);
+  padding: 14px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.bc-cards .cc-totals strong {
+  display: block;
+  font-size: 19px;
+  font-weight: 650;
+}
+.bc-cards a {
+  color: var(--bc-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.bc-cards p[role="alert"] {
+  color: var(--bc-danger, #ae3030);
+}
+@media print {
+  body:has(.cc-print) *:not(:has(.cc-print), .cc-print, .cc-print *) {
+    display: none !important;
+  }
+  body:has(.cc-print) *:has(.cc-print),
+  .bc-cards .cc-print .cc-scroll {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    width: auto !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+  }
+  .bc-cards .cc-print tr {
+    break-inside: avoid;
+  }
+}

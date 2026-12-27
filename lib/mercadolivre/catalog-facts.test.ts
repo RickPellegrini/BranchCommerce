@@ -6,7 +6,12 @@ const provider = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "usr" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+  getConvexHttpClient: async () => ({
+    query: async () => ({
+      organization: { _id: "org" },
+      membership: { authUserId: "usr", role: "owner" },
+    }),
+  }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => provider)
 import { GET } from "@/app/api/ml/workspace-listings/route"

@@ -1,0 +1,474 @@
+/// <reference types="vite/client" />
+// Generated test fixtures only. All records belong to a disposable synthetic database.
+import { convexTest } from "convex-test"
+import { expect, it, vi } from "vitest"
+import { api, internal } from "./_generated/api"
+import schema from "./schema"
+import { movement, lines, operationPayload } from "../lib/mercadolivre/full-api"
+import { replenish, transfer } from "../lib/mercadolivre/full-planning"
+import { extractSheet } from "../lib/mercadolivre/full-sheet"
+
+const modules = import.meta.glob("./**/*.ts")
+const itemId = "MLB12345",
+  sellerId = "42",
+  variationId = ""
+async function setup() {
+  const t = convexTest(schema, modules)
+  const author = "https://full.test|owner"
+  const owner = t.withIdentity({
+    subject: "owner",
+    issuer: "https://full.test",
+    tokenIdentifier: author,
+  })
+  const organizationId = await owner.mutation(api.organizations.createOwned, {
+    name: "Sandbox",
+  })
+  const seed = await t.run(async (ctx) => {
+    const now = Date.now()
+    await ctx.db.insert("mercadoLivreAccounts", {
+      organizationId,
+      appUserId: author,
+      mlUserId: sellerId,
+      accessToken: "APP_USR-fake",
+      refreshToken: "test",
+      expiresIn: 900,
+      expiresAt: now + 900000,
+      createdAt: now,
+      updatedAt: now,
+    })
+    const productId = await ctx.db.insert("supplyInventory", {
+      organizationId,
+      sku: "TESTSKU",
+      name: "Objeto de teste",
+      variation: "127",
+      quantity: 100,
+      blocked: 0,
+      reserved: 0,
+      transit: 0,
+      full: 0,
+      fullBlocked: 0,
+      coverageDays: 60,
+      unitCost: 80,
+      version: 1,
+      updatedAt: now,
+    })
+    const file = async (kind: "label" | "invoice" | "evidence") =>
+      ctx.db.insert("opsFiles", {
+        organizationId,
+        kind,
+        author,
+        storageId: await ctx.storage.store(new Blob(["fixture"])),
+        name: kind + ".pdf",
+        size: 7,
+      })
+    return {
+      productId,
+      label: await file("label"),
+      invoice: await file("invoice"),
+      proof: await file("evidence"),
+    }
+  })
+  const draft = {
+    organizationId,
+    requestId: "test-order-id",
+    name: "Objeto de teste",
+    origin: "Sandbox",
+    owner: "A",
+    destination: "CD1",
+    date: "2027-01-02",
+    inboundId: "311",
+    notes: "",
+    boxes: 4,
+    pallets: 1,
+    label: seed.label,
+    invoice: seed.invoice,
+    items: [{ productId: seed.productId, quantity: 60 }],
+  }
+  const stock = () => t.run((ctx) => ctx.db.get(seed.productId))
+  return { t, owner, organizationId, ...seed, draft, stock }
+}
+async function submitted() {
+  const s = await setup()
+  const { owner, t, organizationId, draft } = s
+  const id = await owner.mutation(api.full.draft, draft)
+  const ref = { organizationId, id }
+  await owner.mutation(api.full.step, { ...ref, version: 1, action: "submit" })
+  const task = await t.run(async (ctx) => ctx.db.get((await ctx.db.get(id))!.taskId!))
+  const approve = () =>
+    owner.mutation(api.ops.decide, {
+      organizationId,
+      id: task!._id,
+      version: task!.version,
+      action: "approve",
+    })
+  return { ...s, ref, approve }
+}
+it("moves only confirmed units, retains blocked stock, and opens a shortage", async () => {
+  const { owner, ref, stock, approve, productId, t, draft } = await submitted()
+  await expect(
+    owner.mutation(api.full.draft, { ...draft, requestId: "test-second" }),
+  ).rejects.toThrow(/já está/)
+  const reserve = () => owner.mutation(api.full.step, { ...ref, version: 2, action: "reserve" })
+  await expect(reserve()).rejects.toThrow()
+  await approve()
+  await reserve()
+  expect(await stock()).toMatchObject({ quantity: 100, reserved: 60, transit: 0 })
+  await expect(reserve()).rejects.toThrow(/mudou/)
+  await owner.mutation(api.full.step, { ...ref, version: 3, action: "pack" })
+  await owner.mutation(api.full.step, { ...ref, version: 4, action: "dispatch" })
+  expect(await stock()).toMatchObject({ quantity: 40, reserved: 0, transit: 60, full: 0 })
+  await expect(
+    owner.mutation(api.full.step, { ...ref, version: 5, action: "cancel" }),
+  ).rejects.toThrow()
+  const check = (received: number) => [{ productId, received, blocked: 1, returned: 0 }]
+  await owner.mutation(api.full.step, { ...ref, version: 5, action: "receive", checks: check(20) })
+  expect(await stock()).toMatchObject({ quantity: 40, transit: 39, full: 20, fullBlocked: 1 })
+  await expect(
+    owner.mutation(api.full.step, { ...ref, version: 6, action: "receive", checks: check(15) }),
+  ).rejects.toThrow()
+  await owner.mutation(api.full.step, { ...ref, version: 6, action: "finish", checks: check(57) })
+  expect(await stock()).toMatchObject({ quantity: 40, transit: 0, full: 57, fullBlocked: 1 })
+  const shortage = await t.run(async (ctx) => ctx.db.get((await ctx.db.get(ref.id))!.issueId!))
+  expect(shortage).toMatchObject({ status: "open", kind: "discrepancy" })
+  expect(shortage?.detail).toContain("× 2")
+})
+it("releases allocated units on cancellation and never double-reserves", async () => {
+  const { owner, ref, stock, approve, productId, t } = await submitted()
+  await approve()
+  const reserve = () => owner.mutation(api.full.step, { ...ref, version: 2, action: "reserve" })
+  await t.run((ctx) => ctx.db.patch(productId, { reserved: 41 }))
+  await expect(reserve()).rejects.toThrow(/insuficiente/)
+  await t.run((ctx) => ctx.db.patch(productId, { reserved: 30 }))
+  await reserve()
+  await owner.mutation(api.full.step, { ...ref, version: 3, action: "cancel" })
+  expect(await stock()).toMatchObject({ quantity: 100, reserved: 30, transit: 0 })
+})
+it("restricts stock operations and hides invoice, costs and settings from warehouse", async () => {
+  const { owner, ref, t, organizationId } = await submitted()
+  const other = t.withIdentity({ subject: "other", issuer: "https://full.test" })
+  const outsider = await other.mutation(api.organizations.createOwned, { name: "Other" })
+  await expect(other.query(api.full.dashboard, { organizationId })).rejects.toThrow()
+  await expect(
+    other.query(api.full.history, { ...ref, organizationId: outsider }),
+  ).rejects.toThrow()
+  const member = await t.run((ctx) => ctx.db.query("organizationMembers").first())
+  await t.run((ctx) => ctx.db.patch(member!._id, { role: "stock" }))
+  const view = await owner.query(api.full.dashboard, { organizationId })
+  expect(view.cfg).toBeNull()
+  expect(view.shipments[0].invoice).toBeUndefined()
+  expect(view.products[0]).not.toHaveProperty("unitCost")
+  await expect(
+    owner.mutation(api.full.configure, { organizationId, mode: "shadow" }),
+  ).rejects.toThrow()
+  await t.run((ctx) => ctx.db.patch(member!._id, { role: "finance" }))
+  await expect(owner.query(api.full.dashboard, { organizationId })).rejects.toThrow()
+})
+async function automation(live: boolean) {
+  const s = await setup()
+  const { organizationId, t, productId } = s
+  const lease = Date.now() + 300000
+  const id = await t.run(async (ctx) => {
+    await ctx.db.insert("fullLinks", {
+      organizationId,
+      productId,
+      itemId,
+      variationId,
+      sellerId,
+      createdBy: "owner",
+      verifiedAt: Date.now(),
+    })
+    return await ctx.db.insert("fullConfig", {
+      organizationId,
+      sellerId,
+      enabled: true,
+      actor: "owner",
+      liveAt: live ? Date.now() - 5000 : undefined,
+      busyUntil: lease,
+      updatedAt: Date.now(),
+    })
+  })
+  const created = Date.now() + 100
+  const record = (
+    kind: "reserve" | "sent" | "full" | "cancel" | "return",
+    seq: number,
+    orderId = "100",
+    quantity = 6,
+    at = created,
+  ) =>
+    t.mutation(internal.fullChanges.order, {
+      id,
+      lease,
+      orderId,
+      created: at,
+      changed: created + seq,
+      kind,
+      lines: [{ itemId, variationId, quantity }],
+    })
+  return { ...s, id, lease, created, record }
+}
+it("never writes simulated and historical events, Full orders, or expired workers to local stock", async () => {
+  const { owner, t, id, record, stock, created, organizationId } = await automation(false)
+  await record("sent", 1)
+  await t.run((ctx) => ctx.db.patch(id, { liveAt: created - 1 }))
+  await record("sent", 2)
+  await record("sent", 1, "200", 6, created - 1000)
+  await record("full", 1, "300")
+  await owner.mutation(api.full.configure, { organizationId, mode: "pause" })
+  await record("sent", 1, "400")
+  expect(await stock()).toMatchObject({ quantity: 100, reserved: 0, version: 1 })
+})
+it("processes shipped exactly once and requires evidence after cancellation", async () => {
+  const { record, stock, t, owner, proof, organizationId } = await automation(true)
+  await record("reserve", 1)
+  await record("reserve", 1)
+  expect(await stock()).toMatchObject({ reserved: 6, quantity: 100, version: 2 })
+  await record("sent", 2)
+  await record("sent", 2)
+  await record("reserve", 1)
+  await record("cancel", 3)
+  expect(await stock()).toMatchObject({ reserved: 0, quantity: 94, version: 3 })
+  const row = await t.run((ctx) => ctx.db.query("fullOrderLines").unique())
+  const confirm = () =>
+    owner.mutation(api.fullChanges.physicalReturn, { organizationId, proof, id: row!._id })
+  await confirm()
+  await expect(confirm()).rejects.toThrow()
+  await record("sent", 4)
+  expect(await stock()).toMatchObject({ reserved: 0, quantity: 100, version: 4 })
+})
+it("handles cancellation before shipment and prevents negative balances", async () => {
+  const { record, stock } = await automation(true)
+  await record("reserve", 1)
+  await record("cancel", 2)
+  await record("sent", 1)
+  await record("sent", 2, "200", 101)
+  expect(await stock()).toMatchObject({ reserved: 0, quantity: 100 })
+  await record("sent", 3, "300", 20)
+  expect(await stock()).toMatchObject({ reserved: 0, quantity: 80 })
+})
+const line = { item: { id: itemId }, quantity: 2 }
+const order = {
+  id: 100,
+  seller: { id: 42 },
+  shipping: { id: 800 },
+  status: "paid",
+  order_items: [line, line],
+}
+const pack = { id: 800, sender_id: 42, status: "shipped", logistic_type: "self_service" }
+it("verifies seller, carrier, duplicate items and ambiguous references", () => {
+  expect(lines(order)).toEqual([{ itemId, variationId, quantity: 4 }])
+  expect(movement(sellerId, order, pack)).toBe("sent")
+  expect(movement(sellerId, order, { ...pack, status: "ready_to_ship" })).toBe("reserve")
+  expect(movement(sellerId, order, { ...pack, logistic_type: "fulfillment" })).toBe("full")
+  expect(movement(sellerId, order, { ...pack, logistic_type: null })).toBe("review")
+  expect(() => movement(sellerId, order, { ...pack, sender_id: 13 })).toThrow()
+  expect(
+    operationPayload(
+      {
+        id: 1,
+        inventory_id: "AA",
+        quantity: 3,
+        type: "INBOUND",
+        external_references: [{ inbound_id: 42 }, { inbound_id: 43 }],
+      },
+      sellerId,
+    ),
+  ).toBeNull()
+})
+it("polls certified account and validates the item, shipment and history with simulated HTTP", async () => {
+  const { id, created, t, stock } = await automation(true)
+  await t.run((ctx) => ctx.db.patch(id, { busyUntil: undefined }))
+  const response = { ...order, date_created: new Date(created).toISOString() }
+  const get = vi.fn(async (path: string) => {
+    const url = new URL(path)
+    const data: Record<string, unknown> = {
+      "/users/me": { id: 42 },
+      "/items/MLB12345": { id: itemId, seller_id: 42 },
+      "/orders/search": { paging: { total: 1 }, results: [response] },
+      "/orders/100": response,
+      "/shipments/800": pack,
+    }
+    return Response.json(data[url.pathname])
+  })
+  vi.stubGlobal("fetch", get)
+  try {
+    await t.action(internal.fullSync.sync, { id })
+    const cfg = await t.run((ctx) => ctx.db.get(id))
+    expect(cfg?.lastError).toBeUndefined()
+    expect(await stock()).toMatchObject({ quantity: 96, reserved: 0 })
+    expect((await t.run((ctx) => ctx.db.query("fullDemand").first()))?.units).toBe(4)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+it("uses complete days only and separates late, missing and expected inbound orders", () => {
+  const input = {
+    today: "2027-01-01",
+    available: 10,
+    full: 2,
+    transit: 0,
+    units: 30,
+    orders: [
+      { pending: 23, dueDate: "2027-01-20" },
+      { pending: 6 },
+      { pending: 8, dueDate: "2027-06-01" },
+    ],
+  }
+  expect(replenish(input)).toMatchObject({
+    coverage: 12,
+    gap: true,
+    buy: 25,
+    unconfirmed: 6,
+    incoming: 23,
+    late: true,
+  })
+  expect(replenish({ ...input, units: null }).buy).toBeNull()
+  expect(() =>
+    transfer(
+      [{ quantity: 10, received: 0, blocked: 0, returned: 0 }],
+      [{ received: 9, blocked: 2, returned: 0 }],
+      true,
+    ),
+  ).toThrow()
+})
+it("matches exact SKU and variation, leaving ambiguous rows for review", () => {
+  const sheet = extractSheet("Envio Full #311\nTESTSKU;127;4\nTESTSKU;3", [
+    { sku: "TESTSKU", variation: "127", productId: "one" },
+    { sku: "TESTSKU", variation: "220", productId: "two" },
+  ])
+  expect(sheet.inboundId).toBe("311")
+  expect(sheet.items).toEqual([{ productId: "one", quantity: 4 }])
+  expect(sheet.uncertain).toContain("TESTSKU;3")
+})
+it("retains a single draft without an official inbound number on retry", async () => {
+  const { owner, draft, organizationId } = await setup()
+  const create = () => owner.mutation(api.full.draft, { ...draft, inboundId: "" })
+  const first = await create()
+  expect(await create()).toEqual(first)
+  const dashboard = await owner.query(api.full.dashboard, { organizationId })
+  expect(dashboard.shipments).toHaveLength(1)
+  await expect(
+    owner.mutation(api.full.step, { organizationId, id: first, version: 1, action: "submit" }),
+  ).rejects.toThrow()
+})
+it.each([0, 2])("tracks 100 irons, 60 dispatched, 58 released and %i blocked", async (blocked) => {
+  const { owner, ref, approve, stock, t, productId } = await submitted()
+  await approve()
+  await owner.mutation(api.full.step, { ...ref, action: "reserve", version: 2 })
+  await owner.mutation(api.full.step, { ...ref, action: "pack", version: 3 })
+  await owner.mutation(api.full.step, { ...ref, action: "dispatch", version: 4 })
+  const check = { productId, received: 58, blocked: 0, returned: 0 }
+  await owner.mutation(api.full.step, { ...ref, action: "receive", version: 5, checks: [check] })
+  expect(await stock()).toMatchObject({
+    quantity: 40,
+    reserved: 0,
+    transit: 2,
+    full: 58,
+    fullBlocked: 0,
+  })
+  await owner.mutation(api.full.step, {
+    ...ref,
+    action: "finish",
+    version: 6,
+    checks: [{ ...check, blocked }],
+  })
+  expect(await stock()).toMatchObject({
+    quantity: 40,
+    reserved: 0,
+    transit: 0,
+    full: 58,
+    fullBlocked: blocked,
+    unitCost: 80,
+  })
+  const row = await t.run((ctx) => ctx.db.get(ref.id))
+  expect(!!row!.issueId).toBe(!blocked)
+})
+it("requires an explicit decision after a recent successful shadow sync", async () => {
+  const { owner, id, t, organizationId, stock } = await automation(false)
+  await t.run((ctx) => ctx.db.patch(id, { busyUntil: undefined }))
+  const enable = (confirmed: boolean) =>
+    owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed })
+  await expect(enable(true)).rejects.toThrow(/simulação/)
+  await t.run((ctx) => ctx.db.patch(id, { lastSync: Date.now(), lastError: "Sem autorização." }))
+  await expect(enable(true)).rejects.toThrow(/simulação/)
+  await t.run((ctx) => ctx.db.patch(id, { lastSync: Date.now(), lastError: undefined }))
+  await expect(enable(false)).rejects.toThrow(/simulação/)
+  expect((await t.run((ctx) => ctx.db.get(id)))?.liveAt).toBeUndefined()
+  expect(await stock()).toMatchObject({ quantity: 100, version: 1 })
+})
+it("requires the server and persists exhausted notifications for review", async () => {
+  const { owner, id, t, organizationId, lease } = await automation(false)
+  await expect(
+    owner.mutation(api.fullChanges.notice, { sellerId, resource: "/orders/11", serverKey: "" }),
+  ).rejects.toThrow()
+  const row = await t.run((ctx) =>
+    ctx.db.insert("fullInbox", {
+      organizationId,
+      sellerId,
+      resource: "/orders/11",
+      version: 5,
+      attempts: 4,
+    }),
+  )
+  await t.mutation(internal.fullChanges.finish, {
+    id,
+    lease,
+    completed: [{ id: row, version: 5, success: false }],
+  })
+  const [issue] = (await owner.query(api.full.dashboard, { organizationId })).failed
+  expect(issue.taskId).toBeDefined()
+  expect(issue.attempts).toBe(5)
+  await expect(
+    owner.mutation(api.full.configure, { organizationId, mode: "live", confirmed: true }),
+  ).rejects.toThrow(/notificações/)
+})
+it("uses each physical inventory once when premium and classic share the same product", async () => {
+  const { owner, t, organizationId, productId, stock, id, lease } = await automation(false)
+  const checkedAt = Date.now() + 100
+  const update = { inventoryId: "ABC", available: 13, unavailable: 2, checkedAt }
+  await t.run(async (ctx) => {
+    const l = await ctx.db.query("fullLinks").unique()
+    await ctx.db.patch(l!._id, update)
+    await ctx.db.insert("fullLinks", {
+      organizationId,
+      productId,
+      sellerId,
+      itemId: "MLB45678",
+      variationId: "",
+      verifiedAt: Date.now(),
+      createdBy: "owner",
+      ...update,
+    })
+  })
+  const cfg = {
+    id,
+    lease,
+    periodEnd: new Date(Date.now() - 10800000).toISOString().slice(0, 10),
+    complete: true,
+    lines: [
+      { itemId, variationId, quantity: 30 },
+      { itemId: "MLB45678", variationId, quantity: 30 },
+    ],
+  }
+  await t.mutation(internal.fullChanges.demand, cfg)
+  const query = () => owner.query(api.full.dashboard, { organizationId })
+  expect((await query()).products[0].buy).toBeNull()
+  const reconcile = (m: number) =>
+    owner.mutation(api.full.reconcileFull, {
+      organizationId,
+      productId,
+      version: 1,
+      available: 13 * m,
+      unavailable: 2 * m,
+    })
+  await expect(reconcile(2)).rejects.toThrow()
+  await reconcile(1)
+  await expect(reconcile(1)).rejects.toThrow()
+  expect(await stock()).toMatchObject({ quantity: 100, full: 13, fullBlocked: 2 })
+  expect((await query()).products[0].buy).toBe(7)
+  expect(await owner.query(api.full.alerts, { organizationId })).toContainEqual({
+    kind: "purchase",
+    quantity: 7,
+    productId,
+    sku: "TESTSKU 127",
+  })
+})

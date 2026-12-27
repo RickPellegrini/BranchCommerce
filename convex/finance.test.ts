@@ -3,6 +3,7 @@ import { convexTest } from "convex-test"
 import { describe, expect, it } from "vitest"
 
 import { api } from "./_generated/api"
+import { approved } from "../tests/cards-helper"
 import schema from "./schema"
 
 const modules = import.meta.glob("./**/*.ts")
@@ -13,7 +14,7 @@ async function setup() {
   const user2 = t.withIdentity({ subject: "user2", issuer: "https://test.example" })
   await user1.mutation(api.organizations.createOwned, { name: "First business" })
   await user2.mutation(api.organizations.createOwned, { name: "Second business" })
-  return { user1, user2 }
+  return { user1, user2, db: t }
 }
 
 describe("finance", () => {
@@ -226,6 +227,472 @@ describe("finance", () => {
       expect(data.transactions.reduce((total, transaction) => total + transaction.amount, 0)).toBe(
         100,
       )
+    })
+  })
+
+  describe("Crédito e caixa", () => {
+    async function creditFixture() {
+      const { user1, user2, db } = await setup()
+      const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+      const categoryId = await user1.mutation(api.finance.addCategory, {
+        organizationId,
+        kind: "expense",
+        name: "Compras",
+      })
+      const plan = await user1.mutation(api.finance.addExpenseWithPayment, {
+        organizationId,
+        categoryId,
+        paymentMethod: "credit",
+        amount: 6000,
+        installmentCount: 10,
+        date: "2024-01-01",
+        description: "Mercadorias",
+      })
+      const period = { organizationId, startDate: "2024-01-01", endDate: "2024-12-31" }
+      const summary = () => user1.query(api.finance.getWorkspaceSummary, period)
+      const list = (pendingCreditOnly = false) =>
+        user1.query(api.finance.listWorkspaceTransactions, {
+          ...period,
+          pendingCreditOnly,
+          paginationOpts: { numItems: 25, cursor: null },
+        })
+      const createInvoice = async () => {
+        await user1.mutation(api.payables.create, {
+          organizationId,
+          title: "Fatura janeiro",
+          type: "card",
+          note: "",
+          amount: 600,
+          dueDate: "2024-01-20",
+          repeatCount: 1,
+          requestId: "invoice-01",
+        })
+        const { rows } = await user1.query(api.payables.list, { organizationId, month: "2024-01" })
+        return {
+          organizationId,
+          billId: rows[0]._id,
+          expectedUpdatedAt: rows[0].updatedAt,
+          paidOn: "2024-01-21",
+        }
+      }
+      return {
+        user1,
+        user2,
+        organizationId,
+        categoryId,
+        period,
+        plan,
+        summary,
+        list,
+        createInvoice,
+        db,
+      }
+    }
+
+    it("separa R$ 6.000 em dez parcelas do caixa e das categorias da DRE sem alterar o histórico", async () => {
+      const { user1, user2, organizationId, period, summary, list } = await creditFixture()
+      const firstMonth = await user1.query(api.finance.getWorkspaceSummary, {
+        ...period,
+        endDate: "2024-01-31",
+      })
+      expect(firstMonth.pendingCredit).toEqual({ count: 1, amount: 600 })
+      expect(await summary()).toMatchObject({
+        pendingCredit: { count: 10, amount: 6000 },
+        hasPaidCredit: false,
+        expense: 0,
+        result: 0,
+        transactions: [],
+        categoryTotals: [],
+        complete: true,
+      })
+      expect((await list()).page).toEqual([])
+      const installments = (await list(true)).page
+      expect(installments).toHaveLength(10)
+      expect(installments.every((t) => t.amount === 600 && t.payStatus === "pending")).toBe(true)
+      const raw = await user1.query(api.finance.getDashboardData, { organizationId })
+      expect(raw.transactions).toHaveLength(10)
+      await expect(
+        user2.query(api.finance.listWorkspaceTransactions, {
+          ...period,
+          pendingCreditOnly: true,
+          paginationOpts: { numItems: 25, cursor: null },
+        }),
+      ).rejects.toThrow()
+    })
+
+    it("liquida pela fatura uma única vez, bloqueia baixa avulsa e libera só a parcela escolhida ao reabrir", async () => {
+      const { user1, organizationId, categoryId, plan, summary, list, createInvoice } =
+        await creditFixture()
+      const invoice = await createInvoice()
+      const transactionId = plan.transactionIds[0]
+      const target = { organizationId, transactionId }
+      const confirm = await approved(user1, {
+        ...invoice,
+        recordCash: true,
+        installmentIds: [transactionId],
+      })
+      await expect(user1.mutation(api.finance.markInstallmentPaid, target)).rejects.toThrow(
+        /fatura/,
+      )
+      await expect(
+        user1.mutation(api.finance.updateTransaction, {
+          ...target,
+          kind: "expense",
+          date: "2024-01-01",
+          categoryId,
+          amount: 600,
+          description: "Tentativa",
+          payStatus: "paid",
+        }),
+      ).rejects.toThrow(/fatura/)
+      await Promise.all([
+        user1.mutation(api.payables.pay, confirm),
+        user1.mutation(api.payables.pay, confirm),
+      ])
+      await expect(user1.mutation(api.finance.markInstallmentPaid, target)).rejects.toThrow(
+        /Contas a pagar/,
+      )
+      await expect(user1.mutation(api.finance.deleteTransaction, target)).rejects.toThrow(
+        /Contas a pagar/,
+      )
+      await expect(
+        user1.mutation(api.payables.pay, { ...confirm, installmentIds: [plan.transactionIds[1]] }),
+      ).rejects.toThrow(/paga/)
+      expect(await summary()).toMatchObject({
+        expense: 600,
+        result: -600,
+        hasPaidCredit: false,
+        pendingCredit: { count: 9, amount: 5400 },
+        categoryTotals: [{ name: "Faturas de cartão", amount: 600 }],
+        transactions: [{ payableId: invoice.billId, date: invoice.paidOn }],
+      })
+      expect((await list()).page).toHaveLength(1)
+      expect((await list(true)).page).toHaveLength(9)
+      const { rows } = await user1.query(api.payables.list, { organizationId, month: "2024-01" })
+      expect(rows[0].installmentsPaid).toBe(1)
+      await user1.mutation(api.payables.reopen, {
+        reason: "Correção documentada",
+        organizationId,
+        billId: invoice.billId,
+        expectedUpdatedAt: rows[0].updatedAt,
+      })
+      expect(await summary()).toMatchObject({
+        expense: 0,
+        pendingCredit: { count: 10, amount: 6000 },
+      })
+      await expect(user1.mutation(api.payables.pay, confirm)).rejects.toThrow(/alterada/)
+    })
+
+    it("baixa só na agenda com saída já registrada, sem apagar o registro manual ao reabrir", async () => {
+      const { user1, organizationId, categoryId, plan, summary, list, createInvoice } =
+        await creditFixture()
+      const invoice = await createInvoice()
+      const manual = await user1.mutation(api.finance.addTransaction, {
+        organizationId,
+        categoryId,
+        amount: 600,
+        description: "Pagamento",
+        date: invoice.paidOn,
+        kind: "expense",
+        requestId: "payment-01",
+      })
+      await user1.mutation(
+        api.payables.pay,
+        await approved(user1, {
+          ...invoice,
+          recordCash: false,
+          installmentIds: [plan.transactionIds[0]],
+        }),
+      )
+      expect(await summary()).toMatchObject({
+        expense: 600,
+        pendingCredit: { count: 9, amount: 5400 },
+      })
+      await user1.mutation(api.payables.reopen, {
+        reason: "Correção documentada",
+        organizationId,
+        billId: invoice.billId,
+      })
+      expect((await list()).page.map((tx) => tx._id)).toEqual([manual])
+      expect((await list(true)).page).toHaveLength(10)
+    })
+
+    it("valida a empresa, a soma e a exclusividade das parcelas antes da baixa", async () => {
+      const { user1, user2, plan, summary, createInvoice } = await creditFixture()
+      const invoice = await createInvoice()
+      const categoryId = await user2.mutation(api.finance.addCategory, {
+        name: "Compras",
+        kind: "expense",
+      })
+      const foreign = await user2.mutation(api.finance.addExpenseWithPayment, {
+        categoryId,
+        amount: 15,
+        paymentMethod: "credit",
+        description: "Outra compra",
+        date: "2024-01-01",
+      })
+      const id = plan.transactionIds[0]
+      for (const installmentIds of [
+        [id, id],
+        [id, plan.transactionIds[1]],
+        [foreign.transactionIds[0]],
+        [id, foreign.transactionIds[0]],
+      ])
+        await expect(
+          user1.mutation(api.payables.pay, { ...invoice, recordCash: true, installmentIds }),
+        ).rejects.toThrow()
+      expect(await summary()).toMatchObject({
+        expense: 0,
+        pendingCredit: { count: 10, amount: 6000 },
+      })
+      expect((await user2.query(api.finance.getDashboardData, {})).transactions[0].payStatus).toBe(
+        "pending",
+      )
+    })
+
+    it("duas faturas recorrentes não conseguem liquidar a mesma parcela simultaneamente", async () => {
+      const { user1, organizationId, plan, summary } = await creditFixture()
+      const input = {
+        organizationId,
+        title: "Cartão",
+        amount: 600,
+        type: "card" as const,
+        note: "",
+        repeatCount: 2,
+        dueDate: "2024-01-31",
+        requestId: "card-repeated",
+      }
+      await Promise.all([
+        user1.mutation(api.payables.create, input),
+        user1.mutation(api.payables.create, input),
+      ])
+      const invoices = await Promise.all(
+        ["2024-01", "2024-02"].map(async (month) => {
+          const { rows } = await user1.query(api.payables.list, { organizationId, month })
+          expect(rows).toHaveLength(1)
+          return approved(user1, {
+            organizationId,
+            billId: rows[0]._id,
+            expectedUpdatedAt: rows[0].updatedAt,
+            paidOn: "2024-02-28",
+            recordCash: true,
+            installmentIds: [plan.transactionIds[0]],
+          })
+        }),
+      )
+      const results = await Promise.allSettled(
+        invoices.map((invoice) => user1.mutation(api.payables.pay, invoice)),
+      )
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1)
+      expect(await summary()).toMatchObject({
+        expense: 600,
+        pendingCredit: { count: 9, amount: 5400 },
+      })
+      const second = invoices[results.findIndex((r) => r.status === "rejected")]
+      await user1.mutation(
+        api.payables.pay,
+        await approved(user1, { ...second, installmentIds: [plan.transactionIds[1]] }),
+      )
+      expect(await summary()).toMatchObject({
+        expense: 1200,
+        pendingCredit: { count: 8, amount: 4800 },
+      })
+    })
+
+    it("deduplica um reenvio manual, mantém pagamentos iguais distintos e não recria um lançamento excluído", async () => {
+      const { user1, organizationId, categoryId, summary } = await creditFixture()
+      const manual = {
+        organizationId,
+        categoryId,
+        kind: "expense" as const,
+        amount: 600,
+        description: "Aluguel",
+        date: "2024-02-29",
+        origin: "Manual",
+        requestId: "op-1",
+      }
+      const [first, replay] = await Promise.all([
+        user1.mutation(api.finance.addTransaction, manual),
+        user1.mutation(api.finance.addTransaction, manual),
+      ])
+      expect(first).toBe(replay)
+      await expect(
+        user1.mutation(api.finance.addTransaction, { ...manual, amount: 700 }),
+      ).rejects.toThrow(/processada/)
+      await expect(
+        user1.mutation(api.finance.addTransaction, {
+          ...manual,
+          paymentMethod: "credit",
+          payStatus: "paid",
+        }),
+      ).rejects.toThrow(/fatura/)
+      await expect(
+        user1.mutation(api.finance.addTransaction, { ...manual, date: "2024-02-30" }),
+      ).rejects.toThrow(/Data/)
+      const second = await user1.mutation(api.finance.addTransaction, {
+        ...manual,
+        requestId: "op-2",
+      })
+      expect(second).not.toBe(first)
+      expect((await summary()).expense).toBe(1200)
+      await user1.mutation(api.finance.deleteTransaction, { organizationId, transactionId: first })
+      await expect(user1.mutation(api.finance.addTransaction, manual)).rejects.toThrow(/processada/)
+      expect((await summary()).expense).toBe(600)
+    })
+
+    it("distingue compras parceladas iguais, protege reenvios mesmo após exclusão e mantém despesas avulsas", async () => {
+      const { user1, organizationId, categoryId, summary } = await creditFixture()
+      const input = {
+        organizationId,
+        categoryId,
+        paymentMethod: "credit" as const,
+        description: "Mercadorias",
+        amount: 6000,
+        date: "2024-01-01",
+        installmentCount: 10,
+        requestId: "compra-01",
+      }
+      const [first, replay] = await Promise.all([
+        user1.mutation(api.finance.addExpenseWithPayment, input),
+        user1.mutation(api.finance.addExpenseWithPayment, input),
+      ])
+      expect(first).toEqual(replay)
+      const second = await user1.mutation(api.finance.addExpenseWithPayment, {
+        ...input,
+        requestId: "compra-02",
+      })
+      expect(first.transactionIds[0]).not.toBe(second.transactionIds[0])
+      expect((await summary()).pendingCredit?.count).toBe(30)
+      await user1.mutation(api.finance.deleteTransaction, {
+        organizationId,
+        transactionId: first.transactionIds[1],
+      })
+      await expect(user1.mutation(api.finance.addExpenseWithPayment, input)).rejects.toThrow(
+        /processada/,
+      )
+      for (const paymentMethod of ["debit", "pix", "boleto"] as const) {
+        const debit = {
+          ...input,
+          paymentMethod,
+          requestId: paymentMethod,
+          amount: 10,
+          installmentCount: undefined,
+        }
+        const entry = await user1.mutation(api.finance.addExpenseWithPayment, debit)
+        expect(await user1.mutation(api.finance.addExpenseWithPayment, debit)).toEqual(entry)
+      }
+      expect(await summary()).toMatchObject({
+        expense: 30,
+        pendingCredit: { count: 29, amount: 17400 },
+      })
+    })
+
+    it("preserva a baixa histórica e não permite vinculá-la como pendente", async () => {
+      const { db, user1, organizationId, plan, summary, createInvoice } = await creditFixture()
+      const id = plan.transactionIds[0]
+      await db.run((ctx) => ctx.db.patch(id, { payStatus: "paid" }))
+      const invoice = await createInvoice()
+      await expect(
+        user1.mutation(api.payables.pay, { ...invoice, recordCash: true, installmentIds: [id] }),
+      ).rejects.toThrow(/já paga/)
+      await user1.mutation(api.finance.markInstallmentPaid, { organizationId, transactionId: id })
+      await user1.mutation(
+        api.payables.pay,
+        await approved(user1, { ...invoice, recordCash: false }),
+      )
+      expect(await summary()).toMatchObject({
+        expense: 600,
+        hasPaidCredit: true,
+        transactions: [{ _id: id }],
+      })
+    })
+
+    it("quita várias parcelas com uma saída e protege os vínculos ao reabrir uma fatura inconsistente", async () => {
+      const { db, user1, organizationId, plan, summary } = await creditFixture()
+      await user1.mutation(api.payables.create, {
+        organizationId,
+        amount: 1234.56,
+        title: "Cartão conjunto",
+        type: "card",
+        dueDate: "2024-02-25",
+        repeatCount: 1,
+        note: "",
+        requestId: "card-two",
+      })
+      const { rows } = await user1.query(api.payables.list, { organizationId, month: "2024-02" })
+      const [one, two] = plan.transactionIds
+      const payment = await approved(user1, {
+        organizationId,
+        billId: rows[0]._id,
+        expectedUpdatedAt: rows[0].updatedAt,
+        recordCash: true,
+        paidOn: "2024-02-25",
+        installmentIds: [one, two],
+      })
+      await user1.mutation(api.payables.pay, payment)
+      await user1.mutation(api.payables.pay, { ...payment, installmentIds: [two, one] })
+      expect(await summary()).toMatchObject({
+        expense: 1234.56,
+        pendingCredit: { count: 8, amount: 4800 },
+      })
+      await db.run((ctx) => ctx.db.patch(two, { payableId: undefined }))
+      await expect(
+        user1.mutation(api.payables.reopen, {
+          reason: "Correção documentada",
+          organizationId,
+          billId: rows[0]._id,
+        }),
+      ).rejects.toThrow(/mantido/)
+      expect((await db.run((ctx) => ctx.db.get(one)))?.payableId).toBe(rows[0]._id)
+      expect((await db.run((ctx) => ctx.db.get(rows[0]._id)))?.status).toBe("paid")
+    })
+
+    it("quitando pela fatura, registra a data efetiva e não altera parcelas sem vínculo", async () => {
+      const { user1, summary, list, createInvoice } = await creditFixture()
+      const invoice = await createInvoice()
+      const target = await approved(user1, { ...invoice, recordCash: true })
+      await user1.mutation(api.payables.pay, target)
+      await user1.mutation(api.payables.pay, target)
+      expect(await summary()).toMatchObject({
+        expense: 600,
+        result: -600,
+        hasPaidCredit: false,
+        pendingCredit: { count: 10, amount: 6000 },
+        categoryTotals: [{ name: "Faturas de cartão", amount: 600 }],
+      })
+      expect((await list()).page).toMatchObject([
+        { payableId: invoice.billId, date: invoice.paidOn, amount: 600 },
+      ])
+      await user1.mutation(api.payables.reopen, {
+        reason: "Correção documentada",
+        organizationId: invoice.organizationId,
+        billId: invoice.billId,
+      })
+      expect((await summary()).expense).toBe(0)
+      expect((await list(true)).page).toHaveLength(10)
+    })
+
+    it("preserva o cursor mesmo quando a primeira página só contém parcelas pendentes", async () => {
+      const { user1, organizationId, categoryId, period, summary } = await creditFixture()
+      const id = await user1.mutation(api.finance.addTransaction, {
+        organizationId,
+        categoryId,
+        kind: "expense",
+        amount: 600,
+        date: "2024-01-12",
+        description: "Compra avulsa",
+      })
+      const page = (cursor: string | null) =>
+        user1.query(api.finance.listWorkspaceTransactions, {
+          ...period,
+          paginationOpts: { numItems: 9, cursor },
+        })
+      const first = await page(null)
+      expect(first.page).toEqual([])
+      expect(first.isDone).toBe(false)
+      const last = await page(first.continueCursor)
+      expect(last.page.map((t) => t._id)).toEqual([id])
+      expect((await summary()).expense).toBe(600)
     })
   })
 
@@ -494,13 +961,11 @@ describe("finance", () => {
         kind: "payable",
         categoryId: catId,
       })
-      await user1.mutation(api.finance.updateBillStatus, {
-        userId: "user1",
-        billId,
-        status: "paid",
-      })
+      await expect(
+        user1.mutation(api.finance.updateBillStatus, { userId: "user1", billId, status: "paid" }),
+      ).rejects.toThrow(/Contas a pagar/)
       const data = await user1.query(api.finance.getDashboardData, { userId: "user1" })
-      expect(data.bills[0].status).toBe("paid")
+      expect(data.bills[0].status).toBe("pending")
     })
 
     it("throws for wrong user", async () => {

@@ -258,7 +258,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
       },
       { label: "Margem das vendas (%)", value: margin, source: "Resultado / receita" },
     ]
-    const selected = cash?.categoryTotals?.filter((c) => dreCategories.includes(c.id)) ?? []
+    const selected = cash?.dreTotals?.filter((c) => dreCategories.includes(c.id)) ?? []
     const operating =
       profit != null && cash?.complete && !cash.categoriesTruncated
         ? profit + selected.reduce((n, c) => n + (c.kind === "income" ? c.amount : -c.amount), 0)
@@ -282,7 +282,10 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
         ...exportLines.map((x) =>
           [
             month,
-            x.label,
+            '"' +
+              (/^[=+@\-]/.test(x.label.trim()) ? "'" : "") +
+              x.label.replaceAll('"', '""') +
+              '"',
             x.value == null ? "Pendente" : x.value.toFixed(2).replace(".", ","),
             x.source,
           ].join(";"),
@@ -371,8 +374,14 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
                 Selecione apenas categorias de receitas e despesas que não foram contabilizadas
                 acima. Não inclua aportes, retiradas, repasses ou mercadorias já registradas.
               </p>
+              {cash?.hasPaidCredit && (
+                <p role="status" className="bc-alert">
+                  Há parcelas de cartão pagas no caixa. Para evitar duplicidade, escolha apenas uma
+                  das categorias se a fatura incluir as mesmas compras.
+                </p>
+              )}
               {cash?.complete ? (
-                cash.categoryTotals.map((c) => (
+                cash.dreTotals.map((c) => (
                   <label className="bc-row bc-between" key={c.id}>
                     <span>
                       <input

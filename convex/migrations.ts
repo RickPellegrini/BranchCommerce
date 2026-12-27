@@ -15,6 +15,7 @@ const roleValidator = v.union(
   v.literal("admin"),
   v.literal("finance"),
   v.literal("stock"),
+  v.literal("purchasing"),
   v.literal("operator"),
   v.literal("viewer"),
 )
@@ -56,7 +57,7 @@ async function ensureBranchMember(
     authUserId: string
     clerkUserId?: string
     email?: string
-    role: "owner" | "admin" | "finance" | "stock" | "operator" | "viewer"
+    role: "owner" | "admin" | "finance" | "stock" | "purchasing" | "operator" | "viewer"
   },
 ) {
   const existing = await ctx.db

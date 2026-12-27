@@ -154,19 +154,19 @@ it("fecha os limites de 1, 2 e 3 na página seguinte e para ao confirmar a lista
   ])
   expect(report.status).toContain("Limites de compra conferidos")
 })
-it("encerra em 100 como mínimo e só fecha a oferta que deixou de aparecer", async () => {
+it("encerra sem promover o limite técnico de 100 a estoque e só fecha a oferta que deixou de aparecer", async () => {
   const report = await simulate([99, 147])
   expect(report.requests.at(-1)).toBe(100)
   expect(report.observed).toEqual([
     [99, true],
-    [100, false],
+    [1, false],
   ])
   expect(report.status).toContain("100")
 })
 it("não aplica uma resposta recebida após três minutos nem perde as anteriores", async () => {
   const report = await simulate([100], { delay: 3000 })
   expect(report.requests.at(-1)).toBe(61)
-  expect(report.observed).toEqual([[60, false]])
+  expect(report.observed).toEqual([[1, false]])
   expect(report.status).toContain("Tempo esgotado")
 })
 it("respeita uma pausa solicitada por outra consulta no intervalo entre duas páginas", async () => {

@@ -5,6 +5,9 @@ export type CostVersion = {
   sku?: string
   validFrom: string
   unitCost: number
+  updatedAt?: number
+  effectiveAt?: number
+  detached?: boolean
   packaging?: number | null
   taxRate?: number | null
   flexCost?: number | null
@@ -43,7 +46,10 @@ export function summarizeProductCosts(
   const byItem = new Map<string, CostVersion[]>()
   for (const v of versions ?? []) byItem.set(v.itemId, [...(byItem.get(v.itemId) ?? []), v])
   for (const records of byItem.values())
-    records.sort((a, b) => b.validFrom.localeCompare(a.validFrom))
+    records.sort(
+      (a, b) =>
+        b.validFrom.localeCompare(a.validFrom) || (b.effectiveAt ?? 0) - (a.effectiveAt ?? 0),
+    )
   const rules = [...(defaults ?? [])].sort((a, b) => b.validFrom.localeCompare(a.validFrom))
   const details: Record<
     string,
@@ -72,7 +78,22 @@ export function summarizeProductCosts(
       flexCosts: (number | null)[] = []
     for (const line of row.items) {
       const item = line.item
-      const found = byItem.get(item.id ?? "")?.find((v) => v.validFrom <= date)
+      const history = byItem.get(item.id ?? "") ?? []
+      const manual = history.find((v) => v.effectiveAt === undefined && v.validFrom <= date)
+      const weighted = history.find(
+        (v) => v.effectiveAt !== undefined && v.effectiveAt <= new Date(row.date).getTime(),
+      )
+      const overrides =
+        manual?.sku && weighted?.sku && manual.sku.trim().toUpperCase() !== weighted.sku
+          ? undefined
+          : manual
+      const found =
+        weighted &&
+        !weighted.detached &&
+        (weighted.effectiveAt ?? 0) >= (manual?.updatedAt ?? 0) &&
+        (!weighted.sku || !item.seller_sku || weighted.sku === item.seller_sku.trim().toUpperCase())
+          ? { ...overrides, unitCost: weighted.unitCost, sku: item.seller_sku ?? weighted.sku }
+          : manual
       const price =
         item.variation_id != null ||
         (found?.sku && item.seller_sku && found.sku !== item.seller_sku)

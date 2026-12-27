@@ -1,4 +1,4 @@
-export type PrivateFileSource = "administrative" | "payment_proof"
+export type PrivateFileSource = "administrative" | "payment_proof" | "operations"
 
 export function privateFileUrl(source: PrivateFileSource, organizationId: string, id: string) {
   return `/api/files?source=${source}&organizationId=${encodeURIComponent(organizationId)}&id=${encodeURIComponent(id)}`
@@ -10,7 +10,7 @@ export function readPrivateFileRequest(request: Request) {
   const organizationId = query.get("organizationId")
   const id = query.get("id")
   if (
-    (source !== "administrative" && source !== "payment_proof") ||
+    (source !== "administrative" && source !== "payment_proof" && source !== "operations") ||
     !organizationId ||
     !id ||
     organizationId.length > 128 ||
