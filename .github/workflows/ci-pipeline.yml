@@ -19,6 +19,8 @@ permissions:
 
 env:
   NODE_VERSION: "20"
+  # npm 10 resolves the glob override differently from the locked dependency tree.
+  CI_NPM_VERSION: "11.21.3"
   VERCEL_CLI_VERSION: "69.10.0"
 
 jobs:
@@ -38,7 +40,7 @@ jobs:
           cache: "npm"
 
       - name: Instalar dependências
-        run: npm ci
+        run: npx --yes npm@${{ env.CI_NPM_VERSION }} ci
 
       - name: ESLint
         run: npx eslint . --max-warnings 0
@@ -66,7 +68,7 @@ jobs:
           cache: "npm"
 
       - name: Instalar dependências
-        run: npm ci
+        run: npx --yes npm@${{ env.CI_NPM_VERSION }} ci
 
       - name: Testes de negócio, integrações simuladas e permissões
         run: npx vitest run
@@ -103,7 +105,7 @@ jobs:
           cache: "npm"
 
       - name: Instalar dependências
-        run: npm ci
+        run: npx --yes npm@${{ env.CI_NPM_VERSION }} ci
 
       - name: Build Next.js
         run: npm run build
