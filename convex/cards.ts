@@ -1,6 +1,8 @@
 import { v } from "convex/values"
-import { mutation, query } from "./_generated/server"
-import { hasOrgPermission } from "./tenant"
+import { internalMutation, mutation, query, type QueryCtx } from "./_generated/server"
+import { internal } from "./_generated/api"
+import type { Doc } from "./_generated/dataModel"
+import { findActiveMembership, hasOrgPermission } from "./tenant"
 import { cardInput } from "./cardsSchema"
 import {
   selectedOrg,
@@ -11,6 +13,7 @@ import {
   clean,
   cycleBill,
   ensureCycle,
+  findCycle,
   getCycle,
   guard,
   invoice,
@@ -163,6 +166,11 @@ export const archive = mutation({
     const org = await selectedOrg(ctx, args.organizationId, true)
     const card = await loadCard(ctx, org, args.cardId)
     guard(card.updatedAt === args.updatedAt, "Atualize a página e confira novamente.")
+    if (args.archived)
+      guard(
+        !(await activeSubscriptions(ctx, card).first()),
+        "Encerre as assinaturas ativas antes de arquivar o cartão.",
+      )
     await ctx.db.patch(card._id, {
       archived: args.archived,
       updatedAt: Math.max(card.updatedAt + 1, Date.now()),
@@ -583,5 +591,233 @@ export const undoImport = mutation({
       await ctx.db.patch(line._id, { voided: true })
     }
     await ctx.db.patch(record._id, { undone: Date.now(), undoneBy: org.authUserId })
+  },
+})
+
+function activeSubscriptions(ctx: QueryCtx, card: Doc<"paymentCards">) {
+  return ctx.db
+    .query("cardSubscriptions")
+    .withIndex("by_card_active_title", (q) =>
+      q.eq("organizationId", card.organizationId).eq("cardId", card._id).eq("active", true),
+    )
+}
+function subscriptionName(title: string) {
+  return title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
+}
+function following(date: string, firstDate: string, anchor: string, dueDay: number) {
+  const nextDate = cycleDay(date.slice(0, 7), cardDate(anchor).getUTCDate(), 1)
+  const nextDue = cycleDay(firstDate.slice(0, 7), dueDay, 1)
+  return { nextDate, nextDue, runOn: nextDate }
+}
+async function subscriptionConflict(
+  ctx: QueryCtx,
+  card: Doc<"paymentCards">,
+  due: string,
+  date: string,
+  titleKey: string,
+  amount: number,
+) {
+  const cycle = await findCycle(ctx, card, due.slice(0, 7))
+  if (!cycle) return
+  const bill = await cycleBill(ctx, cycle)
+  if (cycle.claimant || bill?.paidCents || bill?.status === "paid" || bill?.approvalId)
+    return "Fatura já paga ou enviada para aprovação. Confira a cobrança antes de lançar."
+  const lines = await ctx.db
+    .query("cardLines")
+    .withIndex("by_organization_and_cycle", (q) =>
+      q.eq("organizationId", card.organizationId).eq("cycleId", cycle._id),
+    )
+    .take(501)
+  if (lines.length > 500) return "Confira o limite de lançamentos da fatura."
+  if (
+    lines.some(
+      (l) =>
+        !l.voided &&
+        !l.creditFor &&
+        l.amount === amount &&
+        (subscriptionName(l.title) === titleKey ||
+          (l.date === date && /^(csv|import):/.test(l.requestId))),
+    )
+  )
+    return "Existe uma cobrança semelhante nesta fatura. Confira o extrato para evitar duplicidade."
+}
+export const subscriptions = query({
+  args: cardArg,
+  handler: async (ctx, args) => {
+    const org = await selectedOrg(ctx, args.organizationId)
+    const card = await loadCard(ctx, org, args.cardId)
+    return (await activeSubscriptions(ctx, card).take(100)).map(
+      ({ _id, title, amountCents, nextDate, nextDue, issue }) => ({
+        _id,
+        title,
+        amountCents,
+        nextDate,
+        nextDue,
+        issue,
+      }),
+    )
+  },
+})
+export const subscribe = mutation({
+  args: {
+    ...cardArg,
+    requestId: v.string(),
+    title: v.string(),
+    date: v.string(),
+    firstDate: v.string(),
+    amountCents: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const { organizationId, cardId, date, firstDate } = args
+    const org = await selectedOrg(ctx, organizationId)
+    const card = await loadCard(ctx, org, cardId, true)
+    const title = clean(args.title, 120),
+      titleKey = subscriptionName(title)
+    const amountCents = money(args.amountCents),
+      requestId = token(args.requestId)
+    const existing = await ctx.db
+      .query("cardSubscriptions")
+      .withIndex("by_request", (q) =>
+        q
+          .eq("organizationId", organizationId)
+          .eq("actor", org.authUserId)
+          .eq("requestId", requestId),
+      )
+      .unique()
+    if (existing) {
+      guard(
+        existing.cardId === cardId &&
+          existing.title === title &&
+          existing.amountCents === amountCents &&
+          existing.date === date &&
+          existing.firstDate === firstDate,
+        "Esta referência já foi usada para outro lançamento.",
+      )
+      return existing._id
+    }
+    const day = cardDate(firstDate).getUTCDate()
+    const dueDay = cycleDay(firstDate.slice(0, 7), card.due) === firstDate ? card.due : day
+    const future = following(date, firstDate, date, dueDay)
+    const today = businessDay()
+    guard(
+      date <= today && future.nextDate > today,
+      "Informe a cobrança mensal mais recente, até hoje.",
+    )
+    guard(firstDate >= date && future.nextDue >= future.nextDate, "Confira o vencimento da fatura.")
+    const active = await activeSubscriptions(ctx, card).take(100)
+    guard(
+      !active.some((s) => s.titleKey === titleKey),
+      "Essa assinatura já está ativa neste cartão.",
+    )
+    guard(active.length < 100, "Limite de assinaturas ativas neste cartão.")
+    const issue = await subscriptionConflict(ctx, card, firstDate, date, titleKey, amountCents)
+    guard(!issue, issue ?? "Confira a fatura.")
+    const id = await ctx.db.insert("cardSubscriptions", {
+      organizationId,
+      cardId,
+      title,
+      titleKey,
+      amountCents,
+      date,
+      firstDate,
+      dueDay,
+      actor: org.authUserId,
+      clerkUserId: org.clerkUserId,
+      requestId,
+      active: true,
+      ...future,
+    })
+    await charge(ctx, org, {
+      cardId,
+      requestId: "subscription:" + id + ":" + date,
+      title,
+      date,
+      firstDate,
+      amountCents,
+      installments: 1,
+    })
+    return id
+  },
+})
+export const cancelSubscription = mutation({
+  args: { ...cardArg, id: v.id("cardSubscriptions") },
+  handler: async (ctx, { organizationId, cardId, id }) => {
+    const org = await selectedOrg(ctx, organizationId)
+    await loadCard(ctx, org, cardId)
+    const sub = await ctx.db.get(id)
+    guard(
+      sub && sub.organizationId === organizationId && sub.cardId === cardId,
+      "Assinatura não encontrada.",
+    )
+    if (sub.active)
+      await ctx.db.patch(id, {
+        active: false,
+        runOn: undefined,
+        endedAt: Date.now(),
+        endedBy: org.authUserId,
+      })
+    return null
+  },
+})
+
+// Give each subscription its own transaction. A closed bill must never stop other cards.
+export const renewSubscription = internalMutation({
+  args: { id: v.id("cardSubscriptions"), today: v.string() },
+  handler: async (ctx, { id, today }) => {
+    const sub = await ctx.db.get(id)
+    if (!sub?.active || !sub.runOn || sub.nextDate > today || sub.nextDate > businessDay())
+      return null
+    const {
+      organizationId,
+      cardId,
+      actor,
+      clerkUserId,
+      nextDate: date,
+      nextDue: firstDate,
+      title,
+      titleKey,
+      amountCents,
+    } = sub
+    const block = (issue: string) => ctx.db.patch(id, { runOn: undefined, issue })
+    const user = await findActiveMembership(ctx, actor, organizationId)
+    const card = await ctx.db.get(cardId)
+    if (!user || !card || card.archived || card.organizationId !== organizationId) {
+      await block("Confira o cadastro do cartão e o acesso de quem registrou a assinatura.")
+      return null
+    }
+    const org = { organizationId, authUserId: actor, clerkUserId, role: user.membership.role }
+    if (!canFinance(org) && !(card.holder === actor && card.payer === "holder")) {
+      await block("A pessoa que registrou a assinatura perdeu o acesso ao cartão.")
+      return null
+    }
+    const issue = await subscriptionConflict(ctx, card, firstDate, date, titleKey, amountCents)
+    if (issue || firstDate < date) {
+      await block(issue ?? "Confira as datas de cobrança e vencimento.")
+      return null
+    }
+    await charge(ctx, org, {
+      cardId,
+      requestId: "subscription:" + id + ":" + date,
+      title,
+      date,
+      firstDate,
+      amountCents,
+      installments: 1,
+    })
+    await ctx.db.patch(id, following(date, firstDate, sub.date, sub.dueDay))
+    return null
+  },
+})
+export const scheduleSubscriptions = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<null> => {
+    const today = businessDay()
+    const due = await ctx.db
+      .query("cardSubscriptions")
+      .withIndex("by_run", (q) => q.gt("runOn", undefined).lte("runOn", today))
+      .take(100)
+    for (const { _id: id } of due)
+      await ctx.scheduler.runAfter(0, internal.cards.renewSubscription, { id, today })
+    return null
   },
 })

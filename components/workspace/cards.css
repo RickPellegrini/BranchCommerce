@@ -106,6 +106,41 @@
   grid-column: 1/-1;
   overflow-wrap: anywhere;
 }
+.bc-cards .cc-entry-mode {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  border: 1px solid var(--bc-line);
+  border-radius: 11px;
+  background: var(--bc-bg);
+}
+.bc-cards .cc-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px;
+  color: var(--bc-accent);
+  background: var(--bc-soft);
+  border-radius: 10px;
+}
+.bc-cards .cc-preview > div {
+  flex: 1 1 180px;
+}
+.bc-cards .cc-preview span {
+  display: block;
+  font-size: 13px;
+  color: var(--bc-text);
+}
+.bc-cards .cc-subscription {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--bc-line);
+  padding-top: 12px;
+}
+.bc-cards .cc-subscription > .bc-row > div {
+  min-width: 0;
+}
 .bc-cards .cc-scroll {
   max-height: 390px;
   overflow: auto;

@@ -13,4 +13,10 @@ crons.interval(
 
 crons.interval("Reconciliar pedidos e Full", { minutes: 15 }, internal.fullSync.tick, {})
 crons.interval("Remove unbound uploads", { hours: 6 }, internal.ops.cleanup, {})
+crons.interval(
+  "Lançar assinaturas nas faturas",
+  { hours: 1 },
+  internal.cards.scheduleSubscriptions,
+  {},
+)
 export default crons

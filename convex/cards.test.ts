@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 // Generated test fixtures only. All records belong to a disposable synthetic database.
 import { convexTest } from "convex-test"
-import { describe, it, expect } from "vitest"
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest"
 import schema from "./schema"
-import { api } from "./_generated/api"
+import { api, internal } from "./_generated/api"
 import { sampleFile, approved } from "../tests/cards-helper"
 import {
   divideCents,
@@ -22,6 +22,7 @@ async function setup(personal = false) {
     db.withIdentity({ subject, issuer: "https://example.test", email: subject + "@example.test" })
   const owner = as("owner"),
     admin = as("admin"),
+    finance = as("finance"),
     stock = as("stock"),
     foreign = as("other")
   const organizationId = await owner.mutation(api.organizations.createOwned, {
@@ -29,6 +30,7 @@ async function setup(personal = false) {
   })
   for (const [member, role] of [
     [admin, "admin"],
+    [finance, "finance"],
     [stock, "stock"],
   ] as const) {
     await member.run(async (ctx) =>
@@ -77,7 +79,7 @@ async function setup(personal = false) {
     })
   const bills = async () =>
     (await owner.query(api.payables.list, { ...org, month: "2024-02" })).rows
-  return { db, org, owner, admin, stock, foreign, card, fields, add, list, cash, bills }
+  return { db, org, owner, admin, finance, stock, foreign, card, fields, add, list, cash, bills }
 }
 describe("Cartões e reembolsos", () => {
   it("arredonda em centavos, prevê o fechamento e lê apenas CSV coerente", () => {
@@ -401,5 +403,331 @@ it("permite solicitação do titular fora do financeiro sem abrir dados da conta
     id: bill!.approvalId!,
     action: "approve",
     version: 1,
+  })
+})
+
+describe("Assinaturas mensais no cartão", () => {
+  const subscription = {
+    requestId: "mensal",
+    title: "Hospedagem",
+    date: "2024-01-05",
+    firstDate: "2024-02-10",
+    amountCents: 3999,
+  }
+  function clock(day: string) {
+    vi.setSystemTime(new Date(day + "T15:00:00.000Z"))
+  }
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    clock(subscription.date)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("registra a primeira mensalidade uma vez e soma à fatura sem duplicar o contas a pagar", async () => {
+    const { owner, card, add, bills, list, cash, org } = await setup()
+    await owner.mutation(api.cards.add, add)
+    const [bill] = await bills()
+    const input = { ...card, ...subscription }
+    const subscribe = () => owner.mutation(api.cards.subscribe, input)
+    const [id, retry] = await Promise.all([subscribe(), subscribe()])
+    expect(retry).toBe(id)
+    await expect(
+      owner.mutation(api.cards.subscribe, { ...input, amountCents: 100 }),
+    ).rejects.toThrow()
+    await expect(
+      owner.mutation(api.cards.subscribe, { ...input, requestId: "outra" }),
+    ).rejects.toThrow()
+    expect(await owner.query(api.cards.subscriptions, card)).toMatchObject([
+      {
+        _id: id,
+        title: subscription.title,
+        amountCents: 3999,
+        nextDate: "2024-02-05",
+        nextDue: "2024-03-10",
+      },
+    ])
+    expect(await bills()).toMatchObject([
+      {
+        _id: bill._id,
+        type: "card",
+        dueDate: subscription.firstDate,
+        amount: 639.99,
+        managed: true,
+      },
+    ])
+    const cycles = await list()
+    expect(cycles).toMatchObject([
+      { billId: bill._id, total: 63999, stockCents: 60000, feeCents: 0 },
+    ])
+    const { lines } = await owner.query(api.cards.detail, { ...org, cycleId: cycles[0]._id })
+    expect(lines).toHaveLength(2)
+    expect(lines.find((l) => l.title === subscription.title)).toMatchObject({
+      date: subscription.date,
+      amount: 3999,
+      installment: 1,
+      count: 1,
+      stock: false,
+    })
+    expect((await cash()).expense).toBe(0)
+  })
+
+  it.each([
+    ["2024", "29"],
+    ["2025", "28"],
+  ])(
+    "ajusta 31 de janeiro em fevereiro de %s e retoma dia 31 sem adiantar ou duplicar cobranças",
+    async (year, lastDay) => {
+      const { db, owner, card, list, org } = await setup()
+      const date = year + "-01-31"
+      const february = year + "-02-" + lastDay
+      clock(date)
+      const id = await owner.mutation(api.cards.subscribe, {
+        ...card,
+        ...subscription,
+        date,
+        firstDate: year + "-03-10",
+      })
+      const active = () => owner.query(api.cards.subscriptions, card)
+      const renew = (today: string) => {
+        clock(today)
+        return db.mutation(internal.cards.renewSubscription, { id, today })
+      }
+      expect(await active()).toMatchObject([{ nextDate: february, nextDue: year + "-04-10" }])
+      await renew(year + "-02-27")
+      expect(await list()).toHaveLength(1)
+      await renew(february)
+      await renew(february)
+      expect(await active()).toMatchObject([
+        { nextDate: year + "-03-31", nextDue: year + "-05-10" },
+      ])
+      await renew(year + "-03-30")
+      expect(await list()).toHaveLength(2)
+      await renew(year + "-03-31")
+      const cycles = await list()
+      expect(cycles).toHaveLength(3)
+      const dates = [date, february, year + "-03-31"]
+      for (const [index, cycle] of cycles.entries()) {
+        const month = year + "-0" + (3 + index)
+        expect(cycle).toMatchObject({ month, total: 3999 })
+        const { lines } = await owner.query(api.cards.detail, { ...org, cycleId: cycle._id })
+        expect(lines).toMatchObject([{ date: dates[index], amount: 3999 }])
+        expect((await owner.query(api.payables.list, { ...org, month })).rows).toMatchObject([
+          { _id: cycle.billId, amount: 39.99, dueDate: month + "-10" },
+        ])
+      }
+    },
+  )
+
+  it("cancelar impede novas cobranças e preserva o pagamento e as faturas anteriores", async () => {
+    const { db, owner, card, bills, list, cash, org } = await setup()
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    const [bill] = await bills()
+    clock("2024-02-05")
+    await db.mutation(internal.cards.renewSubscription, { id, today: "2024-02-05" })
+    clock("2024-02-10")
+    await owner.mutation(
+      api.payables.pay,
+      await approved(owner, { ...org, billId: bill._id, paidOn: "2024-02-10", recordCash: true }),
+    )
+    const previous = await list()
+    expect(previous).toMatchObject([{ paidCents: 3999, status: "paid" }, { total: 3999 }])
+    await owner.mutation(api.cards.cancelSubscription, { ...card, id })
+    expect(await owner.query(api.cards.subscriptions, card)).toEqual([])
+    clock("2024-03-05")
+    await db.mutation(internal.cards.renewSubscription, { id, today: "2024-03-05" })
+    expect(await list()).toEqual(previous)
+    expect(await cash()).toMatchObject({ expense: 39.99, dreTotals: [{ amount: 39.99 }] })
+    expect(await bills()).toMatchObject([{ _id: bill._id, status: "paid", paidCents: 3999 }])
+  })
+
+  it("exige o cancelamento das assinaturas antes de arquivar e bloqueia novas no cartão arquivado", async () => {
+    const { owner, org, card, bills } = await setup()
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    const archive = async () => {
+      const [current] = (await owner.query(api.cards.overview, org)).cards
+      return owner.mutation(api.cards.archive, {
+        ...card,
+        archived: true,
+        updatedAt: current.updatedAt,
+      })
+    }
+    await expect(archive()).rejects.toThrow()
+    expect(await owner.query(api.cards.subscriptions, card)).toMatchObject([{ _id: id }])
+    await owner.mutation(api.cards.cancelSubscription, { ...card, id })
+    await archive()
+    await expect(
+      owner.mutation(api.cards.subscribe, {
+        ...card,
+        ...subscription,
+        requestId: "nova",
+        title: "Suporte",
+      }),
+    ).rejects.toThrow()
+    expect(await bills()).toMatchObject([{ amount: 39.99 }])
+  })
+
+  it("sinaliza a renovação que atingiria fatura já paga sem reabrir, somar ou duplicar", async () => {
+    const { db, owner, org, card, add, list, cash } = await setup()
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    await owner.mutation(api.cards.add, { ...add, firstDate: "2024-03-10" })
+    const march = async () =>
+      (await owner.query(api.payables.list, { ...org, month: "2024-03" })).rows
+    const [bill] = await march()
+    clock("2024-02-04")
+    await owner.mutation(
+      api.payables.pay,
+      await approved(owner, { ...org, billId: bill._id, paidOn: "2024-02-04", recordCash: true }),
+    )
+    const previous = await list()
+    expect(previous).toMatchObject([{ total: 3999 }, { status: "paid", paidCents: 60000 }])
+    clock("2024-02-05")
+    const renew = () => db.mutation(internal.cards.renewSubscription, { id, today: "2024-02-05" })
+    await renew()
+    await renew()
+    const [active] = await owner.query(api.cards.subscriptions, card)
+    expect(active.issue).toBeTruthy()
+    expect(await list()).toEqual(previous)
+    expect(await march()).toMatchObject([
+      { _id: bill._id, amount: 600, status: "paid", paidCents: 60000 },
+    ])
+    expect((await cash()).expense).toBe(600)
+  })
+
+  it("evita repetir na renovação uma cobrança já importada com outro nome no extrato", async () => {
+    const { db, owner, card, list } = await setup()
+    const id = await owner.mutation(api.cards.subscribe, { ...card, ...subscription })
+    const today = "2024-02-05"
+    clock(today)
+    await owner.mutation(api.cards.reconcile, {
+      ...card,
+      month: "2024-03",
+      batch: "marco",
+      rows: [
+        { date: today, description: "CLOUD*SERVICES", amount: 3999, stock: false, separate: false },
+      ],
+    })
+    await db.mutation(internal.cards.renewSubscription, { id, today })
+    expect(await list()).toMatchObject([
+      { month: "2024-02", total: 3999 },
+      { month: "2024-03", total: 3999 },
+    ])
+    const [active] = await owner.query(api.cards.subscriptions, card)
+    expect(active.issue).toBeTruthy()
+  })
+
+  it("não expõe assinaturas a outro titular ou empresa e valida o cartão antes de cancelar", async () => {
+    const { admin, owner, finance, stock, foreign, card, fields } = await setup()
+    const input = { ...card, ...subscription }
+    const id = await admin.mutation(api.cards.subscribe, input)
+    const organizationId = await foreign.mutation(api.organizations.createOwned, {
+      name: "Segunda empresa",
+    })
+    for (const [client, scope] of [
+      [stock, card],
+      [foreign, card],
+      [foreign, { ...card, organizationId }],
+    ] as const) {
+      await expect(client.query(api.cards.subscriptions, scope)).rejects.toThrow()
+      await expect(
+        client.mutation(api.cards.subscribe, {
+          ...scope,
+          ...subscription,
+          title: "Outro",
+          requestId: "outro",
+        }),
+      ).rejects.toThrow()
+      await expect(
+        client.mutation(api.cards.cancelSubscription, { ...scope, id }),
+      ).rejects.toThrow()
+    }
+    const cardId = await owner.mutation(api.cards.save, { ...fields, alias: "Viagens" })
+    await expect(
+      owner.mutation(api.cards.cancelSubscription, { ...card, cardId, id }),
+    ).rejects.toThrow()
+    const other = await finance.mutation(api.cards.subscribe, {
+      ...input,
+      cardId,
+      requestId: "outra",
+    })
+    expect(await owner.query(api.cards.subscriptions, { ...card, cardId })).toMatchObject([
+      { _id: other },
+    ])
+    expect(await finance.query(api.cards.subscriptions, card)).toMatchObject([{ _id: id }])
+    await finance.mutation(api.cards.cancelSubscription, { ...card, id })
+    expect(await owner.query(api.cards.subscriptions, card)).toEqual([])
+    expect(await owner.query(api.cards.subscriptions, { ...card, cardId })).toMatchObject([
+      { _id: other },
+    ])
+  })
+
+  it("revalida a autorização da pessoa que criou a assinatura antes de renovar", async () => {
+    const { db, owner, finance, card, org, list } = await setup()
+    const id = await finance.mutation(api.cards.subscribe, { ...card, ...subscription })
+    await finance.run(async (ctx) => {
+      const user = await ctx.auth.getUserIdentity()
+      const member = await ctx.db
+        .query("organizationMembers")
+        .withIndex("by_organization_and_auth_user", (q) =>
+          q.eq("organizationId", org.organizationId).eq("authUserId", user!.tokenIdentifier),
+        )
+        .unique()
+      await ctx.db.patch(member!._id, { role: "stock" })
+    })
+    clock("2024-02-05")
+    await db.mutation(internal.cards.renewSubscription, { id, today: "2024-02-05" })
+    expect(await list()).toMatchObject([{ total: 3999, month: "2024-02" }])
+    await expect(finance.query(api.cards.subscriptions, card)).rejects.toThrow()
+    const [subscriptionIssue] = await owner.query(api.cards.subscriptions, card)
+    expect(subscriptionIssue.issue).toBeTruthy()
+  })
+
+  it("permite ao titular fora do Financeiro controlar sua assinatura sem lançar a fatura pessoal no caixa", async () => {
+    const { stock, owner, fields, org, bills } = await setup()
+    const member = await stock.run(async (ctx) =>
+      ctx.db
+        .query("organizationMembers")
+        .withIndex("by_organization_and_auth_user", (q) =>
+          q.eq("organizationId", org.organizationId).eq("authUserId", "https://example.test|stock"),
+        )
+        .unique(),
+    )
+    const cardId = await owner.mutation(api.cards.save, {
+      ...fields,
+      memberId: member!._id,
+      ownership: "personal",
+      mixed: true,
+      payer: "holder",
+      alias: "Pessoal",
+    })
+    const card = { ...org, cardId }
+    const id = await stock.mutation(api.cards.subscribe, { ...card, ...subscription })
+    expect(await stock.query(api.cards.subscriptions, card)).toMatchObject([{ _id: id }])
+    expect(await stock.query(api.cards.cycles, { ...card, from: "2024-01" })).toMatchObject([
+      { total: 3999 },
+    ])
+    expect(await bills()).toEqual([])
+    await stock.mutation(api.cards.cancelSubscription, { ...card, id })
+    expect(await stock.query(api.cards.subscriptions, card)).toEqual([])
+  })
+
+  it("rejeita valores inválidos, vencimento anterior e início que relançaria meses já vencidos", async () => {
+    const { owner, card, bills, list } = await setup()
+    for (const changes of [
+      { amountCents: 0 },
+      { amountCents: 0.5 },
+      { date: "2024-01-06" },
+      { date: "2023-12-05" },
+      { firstDate: "2024-01-04" },
+      { firstDate: "2024-02-30" },
+    ]) {
+      await expect(
+        owner.mutation(api.cards.subscribe, { ...card, ...subscription, ...changes }),
+      ).rejects.toThrow()
+    }
+    expect(await list()).toEqual([])
+    expect(await bills()).toEqual([])
+    expect(await owner.query(api.cards.subscriptions, card)).toEqual([])
   })
 })

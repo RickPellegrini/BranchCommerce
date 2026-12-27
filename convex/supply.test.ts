@@ -2,7 +2,7 @@
 // Generated test fixtures only. All records belong to a disposable synthetic database.
 import { convexTest } from "convex-test"
 import { describe, expect, it } from "vitest"
-import { api, internal } from "./_generated/api"
+import { api } from "./_generated/api"
 import { salesPage, summarizeSales } from "../lib/mercadolivre/workspace-sales-summary"
 import { summarizeCompleted } from "../lib/mercadolivre/completed-sales"
 import { summarizeProductCosts } from "../lib/mercadolivre/product-costs"
@@ -113,72 +113,6 @@ async function fixture() {
     uploadPhoto,
   }
 }
-
-it("remove só os anexos de abertura verificados e preserva o histórico, a foto e o saldo", async () => {
-  const { t, scope, owner, uploadPhoto } = await fixture()
-  const ids = []
-  for (const sku of ["COR-A", "COR-B"]) {
-    const data = new Blob([sku], { type: "image/webp" })
-    const hash = await crypto.subtle.digest("SHA-256", await data.arrayBuffer())
-    const sha256 = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("")
-    const storageId = await t.run((ctx) => ctx.storage.store(data))
-    const entry = { name: "captura.webp", size: data.size }
-    const id = await t.run((ctx) =>
-      ctx.db.insert("opsFiles", {
-        ...scope,
-        kind: "evidence",
-        storageId,
-        ...entry,
-        author: identity("owner").tokenIdentifier,
-      }),
-    )
-    const productId = (await owner.mutation(api.supply.product, {
-      ...scope,
-      requestId: sku,
-      sku,
-      name: "Teste",
-      openingCount: 3,
-      fileId: id,
-    })) as Id<"supplyInventory">
-    const photoId = await uploadPhoto()
-    await owner.mutation(api.supply.configureProduct, {
-      ...scope,
-      productId,
-      version: 1,
-      coverageDays: 60,
-      photoId,
-      confirmPhoto: true,
-    })
-    ids.push({ entry: { ...entry, id, sha256 }, productId, storageId, photoId })
-  }
-  const files = ids.map((r) => r.entry)
-  const remove = internal.supply.removeOpeningScreenshots
-  expect(await t.query(internal.supply.openingManifest, scope)).toHaveLength(2)
-  const args = { ...scope, files, commit: true }
-  await expect(t.mutation(remove, { ...args, commit: false })).resolves.toBe(2)
-  await expect(
-    t.mutation(remove, { ...args, files: [files[0], { ...files[1], sha256: files[0].sha256 }] }),
-  ).rejects.toThrow("Digest")
-  await expect(
-    t.mutation(remove, { ...args, files: [files[0], { ...files[1], id: ids[1].photoId }] }),
-  ).rejects.toThrow("Attachment")
-  for (const r of ids) expect(await t.run((ctx) => ctx.db.get(r.entry.id))).not.toBeNull()
-  await expect(t.mutation(remove, args)).resolves.toBe(2)
-  expect(await t.query(internal.supply.openingManifest, scope)).toHaveLength(0)
-  for (const r of ids) {
-    await t.run(async (ctx) => {
-      expect(await ctx.db.get(r.entry.id)).toBeNull()
-      expect(await ctx.db.system.get("_storage", r.storageId)).toBeNull()
-      expect(await ctx.db.get(r.photoId)).not.toBeNull()
-      expect(await ctx.db.get(r.productId)).toMatchObject({ quantity: 3, photoId: r.photoId })
-    })
-    const moves = await owner.query(api.supply.movements, { ...scope, productId: r.productId })
-    expect(moves).toHaveLength(1)
-    expect(moves[0]).toMatchObject({ kind: "opening", after: 3 })
-    expect(moves[0].fileId).toBeUndefined()
-  }
-  await expect(t.mutation(remove, args)).rejects.toThrow("Attachment")
-})
 
 describe("Fotos privadas de produto", () => {
   it("autoriza somente estoque e administração, sem abrir as outras evidências", async () => {

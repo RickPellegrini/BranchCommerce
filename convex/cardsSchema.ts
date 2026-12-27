@@ -38,6 +38,28 @@ export const cardInput = {
   budgetCents: v.optional(v.number()),
 }
 export const cardsTables = {
+  cardSubscriptions: defineTable({
+    ...card,
+    title: v.string(),
+    titleKey: v.string(),
+    amountCents: v.number(),
+    date: v.string(),
+    firstDate: v.string(),
+    dueDay: v.number(),
+    nextDate: v.string(),
+    nextDue: v.string(),
+    runOn: v.optional(v.string()),
+    actor: v.string(),
+    clerkUserId: v.string(),
+    requestId: v.string(),
+    active: v.boolean(),
+    issue: v.optional(v.string()),
+    endedAt: v.optional(v.number()),
+    endedBy: v.optional(v.string()),
+  })
+    .index("by_card_active_title", ["organizationId", "cardId", "active", "titleKey"])
+    .index("by_request", ["organizationId", "actor", "requestId"])
+    .index("by_run", ["runOn"]),
   paymentCards: defineTable({
     ...org,
     ...cardInput,
