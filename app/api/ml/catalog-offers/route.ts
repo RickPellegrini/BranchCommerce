@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { checkProductServices } from "@/lib/mercadolivre/catalog-shippability"
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { shippingSchema, resolveShipping, ownUnits } from "@/lib/mercadolivre/catalog-facts"
@@ -289,8 +290,14 @@ export async function GET(request: Request) {
     if (!current) return jsonError("Empresa não selecionada.", 403)
     if (current.organization._id !== organizationId)
       return jsonError("Empresa alterada. Recarregue o anúncio.", 403)
+    if (!canUseHunter(current))
+      return jsonError("O plano ou o perfil atual não permite usar o Branch Hunter.", 403)
     stage = "connection"
-    const { accessToken, mlUserId } = await getValidMlConnection(me, current.organization._id)
+    const { accessToken, mlUserId } = await getValidMlConnection(
+      me,
+      current.organization._id,
+      "hunter",
+    )
     const allowChecks =
       !offset && product_id && !variation_id
         ? canCheckPurchaseLimits(me, current.membership)

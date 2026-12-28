@@ -32,7 +32,11 @@ const url = (extra: Record<string, string> = {}) =>
 describe("calculator official quote", () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getCurrent.mockResolvedValue({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "company" },
+    })
     mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
   })
   it("uses the connected seller shipping quote and returned billable weight", async () => {
@@ -72,7 +76,11 @@ describe("calculator official quote", () => {
 describe("cotações da calculadora no anúncio", () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getCurrent.mockResolvedValue({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "company" },
+    })
     mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
   })
   function byId(overrides: Record<string, string> = {}) {
@@ -163,7 +171,11 @@ describe("cotações da calculadora no anúncio", () => {
 describe("referência de frete grátis ao comprador", () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getCurrent.mockResolvedValue({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "company" },
+    })
     mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
   })
   it.each([
@@ -197,7 +209,11 @@ describe("referência de frete grátis ao comprador", () => {
 describe("Frete automático de referência", () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+    mocked.getCurrent.mockResolvedValue({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "company" },
+    })
     mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
   })
   it("usa a tabela verde com peso retornado quando a cotação não traz custo", async () => {
@@ -232,7 +248,11 @@ describe("Frete automático de referência", () => {
 
 it("usa a referência quando há dimensões mas a cotação não retorna peso nem custo", async () => {
   vi.resetAllMocks()
-  mocked.getCurrent.mockResolvedValue({ organization: { _id: "company" } })
+  mocked.getCurrent.mockResolvedValue({
+    access: { hunter: true, gestao: false, enforced: true },
+    membership: { role: "owner" },
+    organization: { _id: "company" },
+  })
   mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
   mocked.fetchMlApi.mockImplementation(async (path: string) => {
     if (path.includes("/shipping_options/free")) throw new Error("No quote")

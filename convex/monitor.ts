@@ -1,6 +1,7 @@
 import { v } from "convex/values"
 
 import { internal } from "./_generated/api"
+import { billingAccess } from "./billingAccess"
 import { internalMutation } from "./_generated/server"
 import { upsertProductState } from "./branchNotifyDb"
 import { isAboveMaxPrice, isRestockMoment, precoPixFromLine } from "./monitorLogic"
@@ -49,7 +50,7 @@ export const applyProductTick = internalMutation({
     const agora = toVtex(raw)
     const now = Date.now()
     const product = await ctx.db.get(productId)
-    if (!product || !product.ativo) {
+    if (!product || !product.ativo || !(await billingAccess(ctx, product.organizationId)).gestao) {
       return { ok: false as const, reason: "inactive" }
     }
 

@@ -3,6 +3,8 @@ import { UserButton } from "@clerk/nextjs"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import {
   Download,
+  Calculator,
+  BadgeDollarSign,
   Home,
   ChartNoAxesCombined,
   CalendarClock,
@@ -56,12 +58,21 @@ import { WorkspaceFinance } from "./workspace-finance"
 import { WorkspaceMarketplace } from "./workspace-marketplace"
 import { CompanyAvatar } from "./company-logo"
 import { Button } from "./primitives"
+import { IntegrationCard } from "./integration-card"
+import { billingNavigation } from "@/components/billing/navigation"
+import { Subscription } from "@/components/billing/subscription"
 import { useTheme } from "next-themes"
 import { SunMoon } from "lucide-react"
 
 const extensionDownload = `/api/branch-hunter/download?v=${extensionManifest.version}`
 
-type Props = { module: ModuleKey; administrativeCategory?: AdminDocumentCategory }
+const billingEnabled = process.env.NEXT_PUBLIC_BRANCH_BILLING_ENABLED === "true"
+
+type Props = {
+  subscriptionPage?: boolean
+  module: ModuleKey
+  administrativeCategory?: AdminDocumentCategory
+}
 function financeLink(tab: FinanceTab, icon: LucideIcon) {
   return {
     key: "finance",
@@ -90,14 +101,24 @@ const nav = [
   financeLink("dre", FileSpreadsheet),
   { key: "administrative", name: "Administrativo", icon: Briefcase, group: "Documentos" },
 ] as const
-export function Workspace({ module: requested, administrativeCategory }: Props) {
+export function Workspace({
+  module: requested,
+  administrativeCategory,
+  subscriptionPage = false,
+}: Props) {
   const params = useSearchParams()
   const { isAuthenticated } = useConvexAuth()
   const current = useQuery(api.organizations.getCurrent, isAuthenticated ? {} : "skip")
   const organizations = useQuery(api.organizations.listMine, isAuthenticated ? {} : "skip")
+  const view =
+    current &&
+    billingNavigation(current.membership.role, current.access, billingEnabled, subscriptionPage)
   const holder = useQuery(
     api.ops.myReimbursements,
-    current && !allowedPage(current.membership.role, "reimbursements")
+    current &&
+      view?.dashboard &&
+      !view.billing &&
+      !allowedPage(current.membership.role, "reimbursements")
       ? { organizationId: current.organization._id }
       : "skip",
   )
@@ -106,22 +127,30 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
   const [error, setError] = useState("")
   const [switching, setSwitching] = useState(false)
   if (current === undefined || organizations === undefined) return <ConnectionStatus />
-  if (!current) return <Onboarding />
+  if (!current || !view) return <Onboarding />
   const role = current.membership.role
   const activePage =
-    requested === "home" ? landing(role) : requested === "files" ? "administrative" : requested
-  const showQueue = allowedPage(role, "queue")
+    !view.dashboard && view.hunter
+      ? "branchhunter"
+      : requested === "home"
+        ? landing(role)
+        : requested === "files"
+          ? "administrative"
+          : requested
+  const showQueue = view.dashboard && allowedPage(role, "queue")
   const organizationId = current.organization._id
   const canFinance = ["owner", "admin", "finance"].includes(role)
   const managers = ["owner", "admin"].includes(role)
   const enabled = (key: ModuleKey) =>
     allowedPage(role, key) || (key === "reimbursements" && holder === true)
-  const allowed = nav.filter((item) => enabled(item.key))
+  const allowed = nav.filter((item) => view.dashboard && enabled(item.key))
   const financeTab = resolveFinanceTab(params.get("tab"))
   const activeKey = activePage === "automation" ? "stock" : activePage
-  const activeItem = allowed.find(
-    (item) => item.key === activeKey && (item.key !== "finance" || item.tab === financeTab),
-  )
+  const activeItem =
+    !subscriptionPage &&
+    allowed.find(
+      (item) => item.key === activeKey && (item.key !== "finance" || item.tab === financeTab),
+    )
   function itemName(item: (typeof nav)[number]) {
     if (item.key === "reimbursements" && !canFinance) return "Meus reembolsos"
     if (item.key === "purchases" && role === "finance") return "Conferir compras"
@@ -142,7 +171,14 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
     }
   }
   let content: ReactNode
-  if (!enabled(activePage))
+  if (view.billing)
+    content = <Subscription organizationId={organizationId} name={current.organization.name} />
+  else if (
+    view.restricted ||
+    (!view.dashboard && !view.hunter) ||
+    !enabled(activePage) ||
+    (activePage === "branchhunter" && !view.hunter)
+  )
     content = (
       <div className="rounded-2xl border bg-card p-8">
         <Lock className="mb-4" />
@@ -248,6 +284,9 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
             <Download /> Baixar extensão
           </a>
         </Button>
+        {!view.dashboard && managers && (
+          <IntegrationCard organizationId={organizationId} managers />
+        )}
       </div>
     )
 
@@ -306,10 +345,28 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
                 })}
             </div>
           ))}
+          {view.hunter && !view.dashboard && (
+            <Link
+              href={routes.branchhunter}
+              onClick={() => setMenu(false)}
+              aria-current={!subscriptionPage ? "page" : undefined}
+            >
+              <Calculator size={17} /> Branch Hunter
+            </Link>
+          )}
         </nav>
-        {(managers || allowedPage(role, "branchhunter")) && (
+        {((managers && view.dashboard) || view.hunter || view.owner) && (
           <div className="bc-side-bottom">
-            {managers && (
+            {view.owner && (
+              <Link
+                href="/assinatura"
+                onClick={() => setMenu(false)}
+                aria-current={view.billing ? "page" : undefined}
+              >
+                <BadgeDollarSign size={18} /> Minha assinatura
+              </Link>
+            )}
+            {managers && view.dashboard && (
               <Link
                 href="/organizacoes"
                 aria-current={activePage === "settings" ? "page" : undefined}
@@ -318,7 +375,7 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
                 Configurações
               </Link>
             )}
-            {allowedPage(role, "branchhunter") && (
+            {view.hunter && view.dashboard && (
               <a href={extensionDownload}>
                 <Download size={18} />
                 Baixar extensão
@@ -333,13 +390,19 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
             <strong>{current.organization.name}</strong>
             <span className="bc-subtle ml-3">
               /{" "}
-              {activePage === "settings"
-                ? "Configurações"
-                : activePage === "automation"
-                  ? "Sincronização de estoque"
-                  : activeItem
-                    ? itemName(activeItem)
-                    : "Ferramentas"}
+              {view.billing
+                ? "Minha assinatura"
+                : view.restricted || (!view.dashboard && !view.hunter)
+                  ? "Acesso restrito"
+                  : activePage === "branchhunter"
+                    ? "Branch Hunter"
+                    : activePage === "settings"
+                      ? "Configurações"
+                      : activePage === "automation"
+                        ? "Sincronização de estoque"
+                        : activeItem
+                          ? itemName(activeItem)
+                          : "Ferramentas"}
             </span>
           </div>
           <div className="bc-row">
@@ -349,24 +412,32 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
           </div>
         </header>
         <main className="bc-content">
-          {canFinance && activePage !== "home" && !switching && (
-            <PayableNotice
-              key={`due:${organizationId}`}
-              organizationId={organizationId}
-              finance={activePage === "finance"}
-            />
-          )}
-          {!switching && requested === "home" && (role === "stock" || role === "purchasing") && (
-            <div className="mb-6" key={scope + "agenda"}>
-              <HomeAgenda
-                name={current.organization.name}
-                logo={current.organization.logoDataUrl}
+          {view.dashboard &&
+            !subscriptionPage &&
+            canFinance &&
+            activePage !== "home" &&
+            !switching && (
+              <PayableNotice
+                key={`due:${organizationId}`}
                 organizationId={organizationId}
-                finance={false}
-                operations
+                finance={activePage === "finance"}
               />
-            </div>
-          )}
+            )}
+          {view.dashboard &&
+            !subscriptionPage &&
+            !switching &&
+            requested === "home" &&
+            (role === "stock" || role === "purchasing") && (
+              <div className="mb-6" key={scope + "agenda"}>
+                <HomeAgenda
+                  name={current.organization.name}
+                  logo={current.organization.logoDataUrl}
+                  organizationId={organizationId}
+                  finance={false}
+                  operations
+                />
+              </div>
+            )}
           {switching ? "Trocando empresa…" : <div key={scope}>{content}</div>}
         </main>
       </div>

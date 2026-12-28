@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
@@ -26,10 +27,12 @@ export async function GET(request: Request) {
     if (!current) return jsonError("Empresa não selecionada.", 403)
     if (current.organization._id !== organizationId)
       return jsonError("Empresa alterada. Recarregue o anúncio.", 403)
+    if (!canUseHunter(current))
+      return jsonError("O plano ou o perfil atual não permite usar o Branch Hunter.", 403)
     if (!(await withinSignal(end, () => canCheckPurchaseLimits(me, current.membership))))
       return jsonError("Consulta de Flex indisponível para esta conta.", 403)
     const { accessToken } = await withinSignal(end, () =>
-      getValidMlConnection(me, current.organization._id),
+      getValidMlConnection(me, current.organization._id, "hunter"),
     )
     const result = await checkCatalogFlex(candidates, productId, accessToken, end)
     return jsonOk({ organizationId, productId, ...result })

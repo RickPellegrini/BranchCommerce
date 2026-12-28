@@ -12,6 +12,7 @@ import { internalMutation, mutation, query, type QueryCtx } from "./_generated/s
 import { internal } from "./_generated/api"
 import type { Doc } from "./_generated/dataModel"
 import { findActiveMembership, hasOrgPermission } from "./tenant"
+import { billingAccess } from "./billingAccess"
 import { cardInput } from "./cardsSchema"
 import {
   selectedOrg,
@@ -913,6 +914,13 @@ export const renewSubscription = internalMutation({
       titleKey,
       amountCents,
     } = sub
+    // Defer only the scheduler cursor. Never fabricate a charge or advance the
+    // invoice date, and don't let a suspended company occupy the first 100 slots.
+    if (!(await billingAccess(ctx, organizationId)).gestao) {
+      const tomorrow = businessDay(new Date(Date.now() + 86_400_000))
+      await ctx.db.patch(id, { runOn: tomorrow })
+      return null
+    }
     const block = (issue: string) => ctx.db.patch(id, { runOn: undefined, issue })
     const user = await findActiveMembership(ctx, actor, organizationId)
     const card = await ctx.db.get(cardId)

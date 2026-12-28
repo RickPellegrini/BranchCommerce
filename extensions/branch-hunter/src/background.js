@@ -38,6 +38,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     sender.frameId !== 0 ||
     !message?.params ||
     ![
+      "BRANCH_ACCESS",
       "BRANCH_V2_QUOTE",
       "BRANCH_ITEM",
       "BRANCH_CATALOG",

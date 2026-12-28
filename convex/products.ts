@@ -12,6 +12,7 @@ import {
 import type { Id } from "./_generated/dataModel"
 import { upsertProductState } from "./branchNotifyDb"
 import { requireOrgPermission } from "./tenant"
+import { billingAccess } from "./billingAccess"
 
 type NotifyScope = {
   userId: string
@@ -135,7 +136,13 @@ export const listarTodosAtivos = internalQuery({
   args: {},
   handler: async (ctx) => {
     const all = await ctx.db.query("products").collect()
-    return all.filter((p) => p.ativo)
+    const active = all.filter((p) => p.ativo)
+    const organizations = new Set(active.map((p) => p.organizationId))
+    const allowed = new Set<Id<"organizations">>()
+    for (const org of organizations) {
+      if ((await billingAccess(ctx, org)).gestao) allowed.add(org)
+    }
+    return active.filter((p) => allowed.has(p.organizationId))
   },
 })
 

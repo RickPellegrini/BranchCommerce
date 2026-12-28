@@ -6,6 +6,7 @@ import { validatePayable } from "./payables"
 import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
 import { selectProductCost } from "../lib/mercadolivre/product-costs"
 import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
+import { businessDay } from "../lib/finance/payment-calendar"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
@@ -1673,6 +1674,24 @@ export const getProductCostHistory = query({
         }),
       ),
     ]
+  },
+})
+
+// The calculator needs only today's Flex rate. Do not grant Hunter the
+// historical tax, packaging and cost tables of the management dashboard.
+export const getHunterFlexCost = query({
+  args: { organizationId: v.id("organizations") },
+  returns: v.union(v.number(), v.null()),
+  handler: async (ctx, { organizationId }) => {
+    await requireOrgPermission(ctx, "reports:view", organizationId, "hunter")
+    const rate = await ctx.db
+      .query("marketplaceCostDefaults")
+      .withIndex("by_org_date", (q) =>
+        q.eq("organizationId", organizationId).lte("validFrom", businessDay()),
+      )
+      .order("desc")
+      .first()
+    return rate?.flexCost ?? null
   },
 })
 

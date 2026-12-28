@@ -4,11 +4,12 @@ export async function queryBranch(origin, type, fields) {
   if (location.origin !== origin) {
     return { ok: false, error: "Abra a BranchCommerce na empresa correta e tente novamente." }
   }
+  const access = type === "BRANCH_ACCESS"
   const item = type === "BRANCH_ITEM"
   const flex = type === "BRANCH_CATALOG_FLEX"
   const catalog = type === "BRANCH_CATALOG" || flex
   if (flex && !fields?.organizationId) return { ok: false, error: "Empresa não informada." }
-  if (!item && !catalog && type !== "BRANCH_V2_QUOTE")
+  if (!access && !item && !catalog && type !== "BRANCH_V2_QUOTE")
     return { ok: false, error: "Consulta inválida." }
   const login = "Entre na BranchCommerce, selecione a empresa e tente novamente."
   const changed = "Empresa alterada. Recarregue o anúncio."
@@ -34,7 +35,14 @@ export async function queryBranch(origin, type, fields) {
     const organizationId = knownCatalogOrg ? fields.organizationId : context?.data?.organizationId
     if ((context && !context.ok) || typeof organizationId !== "string" || !organizationId)
       return { ok: false, error: context?.error || login }
-    if (!item && !catalog && fields.organizationId !== organizationId)
+    if (access)
+      return context?.data?.access?.hunter === true
+        ? { ok: true, organizationId }
+        : { ok: false, error: "Confira o acesso ao Hunter na Branch." }
+    if (
+      ((!item && !catalog) || (item && fields.organizationId)) &&
+      fields.organizationId !== organizationId
+    )
       return { ok: false, error: changed }
     const allowed = flex
       ? ["product_id", "candidate_ids"]

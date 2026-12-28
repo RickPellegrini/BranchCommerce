@@ -9,7 +9,8 @@ export async function marketplaceAccess(requested?: string | null) {
   const client = await getConvexHttpClient({ requireAuth: true })
   const current = await client.query(api.organizations.getCurrent, {})
   if (
-    !current?.membership?.role ||
+    !current?.access?.gestao ||
+    !current.membership?.role ||
     (requested !== undefined && requested !== current.organization._id) ||
     !hasOrgPermission(current.membership.role, "marketplace:view")
   )
@@ -24,7 +25,8 @@ export async function marketplaceAccess(requested?: string | null) {
       // Provider calls may span several pages and outlive a role or organization change.
       const latest = await client.query(api.organizations.getCurrent, {})
       return (
-        latest?.organization._id === organizationId &&
+        latest?.access?.gestao === true &&
+        latest.organization._id === organizationId &&
         latest.membership.authUserId === current.membership.authUserId &&
         latest.membership.role === current.membership.role
       )

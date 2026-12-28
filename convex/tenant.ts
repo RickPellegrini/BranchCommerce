@@ -1,5 +1,7 @@
 import type { Doc, Id } from "./_generated/dataModel"
 import type { MutationCtx, QueryCtx } from "./_generated/server"
+import { billingAccess } from "./billingAccess"
+import { allowedPage } from "../lib/tenant/navigation"
 
 export const organizationRoles = [
   "owner",
@@ -148,6 +150,7 @@ export async function findActiveMembership(
 export async function requireActiveOrg(
   ctx: TenantCtx,
   organizationId?: Id<"organizations">,
+  feature: "gestao" | "hunter" = "gestao",
 ): Promise<ActiveOrg> {
   const user = await requireAuthenticatedUser(ctx)
   // A client-supplied ID is a guard against stale tabs, never a company selector.
@@ -155,6 +158,17 @@ export async function requireActiveOrg(
   const current = await findActiveMembership(ctx, user.authUserId)
   if (!current || (organizationId !== undefined && current.organization._id !== organizationId))
     throw new Error("Usuario sem acesso a organizacao.")
+  // The server chooses the feature. A valid role alone never grants a paid module.
+  const access = await billingAccess(ctx, current.organization._id)
+  if (!access[feature]) throw new Error("O plano da empresa não inclui este recurso.")
+  // Dashboard roles can share quotes while Gestão is active. On Hunter alone
+  // even a direct query for the current Flex rate requires an extension role.
+  if (
+    feature === "hunter" &&
+    !access.gestao &&
+    !allowedPage(current.membership.role, "branchhunter")
+  )
+    throw new Error("Usuario sem permissao para esta operacao.")
   return {
     organizationId: current.organization._id,
     authUserId: user.authUserId,
@@ -171,8 +185,9 @@ export async function requireOrgPermission(
   ctx: TenantCtx,
   permission: OrganizationPermission,
   organizationId?: Id<"organizations">,
+  feature: "gestao" | "hunter" = "gestao",
 ) {
-  const activeOrg = await requireActiveOrg(ctx, organizationId)
+  const activeOrg = await requireActiveOrg(ctx, organizationId, feature)
   if (!hasOrgPermission(activeOrg.role, permission)) {
     throw new Error("Usuario sem permissao para esta operacao.")
   }

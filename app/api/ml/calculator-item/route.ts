@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
@@ -119,8 +120,10 @@ export async function GET(request: Request) {
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== params.get("organizationId"))
       return jsonError("Empresa não selecionada.", 403)
+    if (!canUseHunter(current))
+      return jsonError("O plano ou o perfil atual não permite usar o Branch Hunter.", 403)
     const organizationId = current.organization._id
-    const { accessToken } = await getValidMlConnection(userId, organizationId)
+    const { accessToken } = await getValidMlConnection(userId, organizationId, "hunter")
     const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(10800)])
     const get = (path: string) =>
       fetchMlApi<unknown>(

@@ -22,10 +22,11 @@ async function resolveIntegrationScope(
   ctx: IntegrationCtx,
   permission?: OrganizationPermission,
   organizationId?: Id<"organizations">,
+  feature: "gestao" | "hunter" = "gestao",
 ): Promise<IntegrationScope> {
   const activeOrg = permission
-    ? await requireOrgPermission(ctx, permission, organizationId)
-    : await requireActiveOrg(ctx, organizationId)
+    ? await requireOrgPermission(ctx, permission, organizationId, feature)
+    : await requireActiveOrg(ctx, organizationId, feature)
   return { appUserId: activeOrg.authUserId, organizationId: activeOrg.organizationId }
 }
 
@@ -49,11 +50,17 @@ export const getConnectionByAppUser = query({
   args: {
     appUserId: v.optional(v.string()),
     organizationId: v.optional(v.id("organizations")),
+    feature: v.optional(v.literal("hunter")),
     serverKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
-    const scope = await resolveIntegrationScope(ctx, "marketplace:view", args.organizationId)
+    const scope = await resolveIntegrationScope(
+      ctx,
+      "marketplace:view",
+      args.organizationId,
+      args.feature,
+    )
     return workspaceMlAccount(ctx, scope.organizationId)
   },
 })
@@ -93,7 +100,12 @@ export const upsertConnection = mutation({
   },
   handler: async (ctx, args) => {
     requireIntegrationServerKey(args.serverKey)
-    const scope = await resolveIntegrationScope(ctx, "integrations:manage", args.organizationId)
+    const scope = await resolveIntegrationScope(
+      ctx,
+      "integrations:manage",
+      args.organizationId,
+      "hunter",
+    )
     const linkedAccounts = await ctx.db
       .query("mercadoLivreAccounts")
       .withIndex("by_ml_user", (q) => q.eq("mlUserId", args.mlUserId))
@@ -150,7 +162,7 @@ async function refreshAccount(
   a: { serverKey: string; organizationId: Id<"organizations"> },
 ) {
   requireIntegrationServerKey(a.serverKey)
-  const scope = await resolveIntegrationScope(ctx, "marketplace:view", a.organizationId)
+  const scope = await resolveIntegrationScope(ctx, "marketplace:view", a.organizationId, "hunter")
   return workspaceMlAccount(ctx, scope.organizationId)
 }
 export const beginTokenRefresh = mutation({
@@ -196,7 +208,12 @@ export const updateTokens = mutation({
 export const disconnectConnection = mutation({
   args: { appUserId: v.optional(v.string()), organizationId: v.optional(v.id("organizations")) },
   handler: async (ctx, args) => {
-    const scope = await resolveIntegrationScope(ctx, "integrations:manage", args.organizationId)
+    const scope = await resolveIntegrationScope(
+      ctx,
+      "integrations:manage",
+      args.organizationId,
+      "hunter",
+    )
     const existing = await workspaceMlAccount(ctx, scope.organizationId)
 
     if (!existing) {

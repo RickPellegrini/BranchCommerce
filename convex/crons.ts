@@ -19,4 +19,10 @@ crons.interval(
   internal.cards.scheduleSubscriptions,
   {},
 )
+crons.interval(
+  "Reconciliar pagamentos dos planos Branch",
+  { hours: 6 },
+  internal.billingGateway.reconcile,
+  { cursor: null },
+)
 export default crons

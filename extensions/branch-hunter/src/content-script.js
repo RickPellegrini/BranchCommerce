@@ -54,6 +54,46 @@
     const host = document.createElement("section")
     host.id = hostId
     const shadow = host.attachShadow({ mode: "closed" })
+    let company = null
+    let stopWatching = () => {}
+    const lock = (text) => {
+      shadow.innerHTML =
+        '<aside style="margin:14px 0;border:1px solid #dae5dd;border-radius:12px;padding:14px;color:#1f392b;font:14px/1.5 system-ui"><strong>Branch Hunter</strong><div id="accessHint"></div></aside>'
+      shadow.getElementById("accessHint").textContent = text
+      anchor.insertAdjacentElement("afterend", host)
+    }
+    const start = () =>
+      showCalculator({
+        type,
+        anchor,
+        url,
+        release,
+        host,
+        shadow,
+        company,
+        stopWatching: () => stopWatching(),
+      })
+    if (demo) return start()
+    lock("Verificando acesso…")
+    dispose = () => stopWatching()
+    stopWatching = globalThis.watchBranchAccess((org) => {
+      if (activeUrl !== url || location.href !== url) return
+      if (company) {
+        // Dispose the previous organization's form, pending responses and catalog before remounting.
+        unmount()
+        mount()
+        return
+      }
+      if (!org) {
+        shadow.getElementById("accessHint").textContent =
+          "Abra uma única aba da BranchCommerce, entre na sua empresa e confira o acesso ao Hunter."
+        return
+      }
+      company = org
+      start()
+    })
+  }
+  function showCalculator({ type, anchor, url, release, host, shadow, company, stopWatching }) {
     const icon = (name) => {
       const paths = {
         calculator:
@@ -290,7 +330,7 @@
         if (!hint.contains(event.target)) hint.open = false
       })
     })
-    anchor.insertAdjacentElement("afterend", host)
+    if (demo) anchor.insertAdjacentElement("afterend", host)
     const $ = (key) => shadow.getElementById(key)
     if (demo) {
       $("cost").value = demo.cost
@@ -322,6 +362,7 @@
       void loadItem()
     }
     dispose = () => {
+      stopWatching()
       catalog.reset()
       globalThis.removeEventListener?.("focus", resume)
       clearTimeout(timer)
@@ -640,7 +681,7 @@
       try {
         if (!offer.item_id && !offer.product_id && !offer.title && !offer.category_id)
           throw new Error("Aguarde o anúncio carregar e tente novamente.")
-        const data = await request("BRANCH_ITEM", offer)
+        const data = await request("BRANCH_ITEM", { ...offer, organizationId: company })
         if (!alive() || seq !== revision) return
         if (!data?.ok || !data.organizationId)
           throw new Error(data?.error || "Dados do anúncio indisponíveis.")

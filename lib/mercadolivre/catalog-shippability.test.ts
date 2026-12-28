@@ -9,7 +9,11 @@ const pilot = vi.hoisted(() => vi.fn(async () => true))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "test" }))
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
-    query: async () => ({ organization: { _id: "org" }, membership: { authUserId: "test" } }),
+    query: async () => ({
+      access: { hunter: true, gestao: false, enforced: true },
+      organization: { _id: "org" },
+      membership: { role: "owner", authUserId: "test" },
+    }),
   }),
 }))
 vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: pilot }))

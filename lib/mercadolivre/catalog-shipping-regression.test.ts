@@ -7,7 +7,13 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+  getConvexHttpClient: async () => ({
+    query: async () => ({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "org" },
+    }),
+  }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => ({
   getValidMlConnection: async () => ({ mlUserId: "123", accessToken: "token" }),

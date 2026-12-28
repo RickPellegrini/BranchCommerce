@@ -8,6 +8,7 @@ vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () =>
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
     query: async () => ({
+      access: { hunter: true, gestao: true, enforced: true },
       organization: { _id: "org" },
       membership: { authUserId: "usr", role: "owner" },
     }),

@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const ml = vi.hoisted(() => ({ fetchMlApi: vi.fn(), getValidMlConnection: vi.fn() }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: async () => ({ organization: { _id: "org" } }) }),
+  getConvexHttpClient: async () => ({
+    query: async () => ({
+      access: { hunter: true, gestao: false, enforced: true },
+      membership: { role: "owner" },
+      organization: { _id: "org" },
+    }),
+  }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => ml)
 

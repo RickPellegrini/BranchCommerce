@@ -1,84 +1,93 @@
-import { NextRequest } from "next/server"
+const topics = new Set(["payment", "subscription_preapproval", "subscription_authorized_payment"])
+const maximumBytes = 32768
 
-type MpNotification = {
-  id?: number | string
-  type?: string
-  topic?: string
-  action?: string
-  user_id?: number | string
-  api_version?: string
-  data?: { id?: string | number }
-  resource?: string
+function reply(status = 200) {
+  return Response.json(status === 200 ? { ok: true, data: { received: true } } : { ok: false }, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  })
 }
 
-function ok(data: unknown = { received: true }) {
-  return Response.json(
-    { ok: true, data },
-    {
-      status: 200,
-      headers: {
-        "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-        Pragma: "no-cache",
-        Expires: "0",
-      },
-    },
-  )
-}
-
-async function processNotification(notification: MpNotification) {
-  const topic = notification.topic ?? notification.type ?? "unknown"
-  const resource =
-    notification.resource ?? (notification.data?.id ? String(notification.data.id) : "")
-
-  console.log(
-    `[mp-webhook] Processing topic=${topic} action=${notification.action ?? ""} resource=${resource} user=${notification.user_id ?? ""}`,
-  )
-
-  switch (topic) {
-    case "payment":
-    case "payments":
-      console.log(`[mp-webhook] Payment event: ${resource}`)
-      break
-    case "merchant_order":
-      console.log(`[mp-webhook] Merchant order event: ${resource}`)
-      break
-    case "chargebacks":
-    case "chargeback":
-      console.log(`[mp-webhook] Chargeback event: ${resource}`)
-      break
-    default:
-      console.log(`[mp-webhook] Unhandled topic=${topic}: ${resource}`)
-  }
-}
-
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
+  if (Number(request.headers.get("content-length")) > maximumBytes) return reply(413)
+  const reader = request.body?.getReader()
+  if (!reader) return reply(400)
+  let payload: { type?: unknown; topic?: unknown; data?: { id?: unknown } }
   try {
-    const text = await request.text().catch(() => "")
-    const payload = text ? (JSON.parse(text) as MpNotification) : null
-
-    if (!payload) {
-      console.warn("[mp-webhook] Empty or invalid payload")
-      return ok()
+    const bytes = new Uint8Array(maximumBytes)
+    let offset = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.length > maximumBytes) {
+        void reader.cancel().catch(() => {})
+        return reply(413)
+      }
+      bytes.set(value, offset)
+      offset += value.length
     }
-
-    console.log(
-      `[mp-webhook] Received: topic=${payload.topic ?? payload.type} resource=${payload.resource ?? payload.data?.id ?? ""} user=${payload.user_id ?? ""}`,
-    )
-
-    await processNotification(payload)
-  } catch (err) {
-    console.error("[mp-webhook] Error processing notification:", err)
+    payload = JSON.parse(new TextDecoder().decode(bytes.subarray(0, offset)))
+  } catch {
+    return reply(400)
   }
+  const query = new URL(request.url).searchParams
+  const type = payload?.type ?? payload?.topic
+  if (
+    !type ||
+    typeof type !== "string" ||
+    query.getAll("type").length > 1 ||
+    (query.has("type") && query.get("type") !== type)
+  )
+    return reply(400)
+  // The existing account also receives dispute, fraud and order notifications.
+  if (!topics.has(type)) return reply()
+  const signature = request.headers.get("x-signature")
+  const requestId = request.headers.get("x-request-id")
+  if (!signature || !requestId) return reply(401)
+  const id = query.get("data.id")
+  const bodyId = payload.data?.id
+  if (
+    !id ||
+    query.getAll("data.id").length !== 1 ||
+    !/^[a-zA-Z0-9_-]{1,160}$/.test(id) ||
+    !(typeof bodyId === "string" || Number.isSafeInteger(bodyId)) ||
+    String(bodyId).toLowerCase() !== id.toLowerCase()
+  )
+    return reply(400)
 
-  return ok()
+  const host = /^https:\/\/([a-z0-9-]+)\.convex\.cloud\/?$/.exec(
+    process.env.NEXT_PUBLIC_CONVEX_URL ?? "",
+  )
+  if (!host) return reply(503)
+  // Only Convex holds the signing secret. Forward the original signed fields,
+  // never cookies, redirect targets, pricing, or the untrusted payment status.
+  const target = new URL("https://" + host[1] + ".convex.site/billing/mercadopago")
+  target.searchParams.set("data.id", id)
+  target.searchParams.set("type", type)
+  try {
+    const upstream = await fetch(target, {
+      method: "POST",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        "content-type": "application/json",
+        "x-request-id": requestId,
+        "x-signature": signature,
+      },
+      body: JSON.stringify({ type, data: { id: bodyId } }),
+    })
+    if (upstream.status === 200 || upstream.status === 201) return reply()
+    if ([400, 401, 413].includes(upstream.status)) return reply(upstream.status)
+  } catch {
+    // The provider should retry if the event couldn't be durably scheduled.
+  }
+  return reply(503)
 }
 
-export async function GET(request: NextRequest) {
-  const params = Object.fromEntries(new URL(request.url).searchParams.entries())
-  console.log("[mp-webhook] Validation ping:", params)
-  return ok({ received: true, params })
+export async function GET() {
+  return reply()
 }
-
 export async function OPTIONS() {
-  return ok()
+  return reply()
 }

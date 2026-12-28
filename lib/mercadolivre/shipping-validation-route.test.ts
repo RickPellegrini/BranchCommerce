@@ -17,6 +17,7 @@ describe("validação de fretes", () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mock.current.mockResolvedValue({
+      access: { hunter: true, gestao: true, enforced: true },
       organization: { _id: "org" },
       membership: { role: "owner", hideFinancials: false },
     })
@@ -24,6 +25,7 @@ describe("validação de fretes", () => {
   })
   it("bloqueia outra empresa antes de consultar o Mercado Livre", async () => {
     mock.current.mockResolvedValue({
+      access: { hunter: true, gestao: true, enforced: true },
       organization: { _id: "other" },
       membership: { role: "owner" },
     })
@@ -169,8 +171,16 @@ describe("validação de fretes", () => {
   })
   it("revalida o acesso ao terminar a comparação", async () => {
     mock.current
-      .mockResolvedValueOnce({ organization: { _id: "org" }, membership: { role: "finance" } })
-      .mockResolvedValueOnce({ organization: { _id: "org" }, membership: { role: "viewer" } })
+      .mockResolvedValueOnce({
+        access: { hunter: true, gestao: true, enforced: true },
+        organization: { _id: "org" },
+        membership: { role: "finance" },
+      })
+      .mockResolvedValueOnce({
+        access: { hunter: true, gestao: true, enforced: true },
+        organization: { _id: "org" },
+        membership: { role: "viewer" },
+      })
     mock.provider.mockResolvedValue({ paging: { total: 0, offset: 0, limit: 50 }, results: [] })
     expect((await GET(request())).status).toBe(403)
   })

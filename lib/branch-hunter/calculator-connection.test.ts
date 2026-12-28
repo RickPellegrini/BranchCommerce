@@ -51,6 +51,23 @@ describe("Conexão da calculadora com a aba da empresa", () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it.each([true, false, undefined])(
+    "autoriza a extensão com o acesso retornado pela empresa (%s)",
+    async (hunter) => {
+      fetchApp.mockResolvedValueOnce(ok({ ...company, access: { hunter } }))
+      const result = await request({ type: "BRANCH_ACCESS", params: {} })
+      expect(result).toMatchObject({ ok: hunter === true })
+      expect(fetchApp).toHaveBeenCalledTimes(1)
+      expect(fetchApp.mock.calls[0][0]).toBe("/api/workspace/context")
+    },
+  )
+  it("interrompe a identificação de produto quando há troca de empresa", async () => {
+    fetchApp.mockResolvedValueOnce(ok({ organizationId: "other" }))
+    expect(await request({ ...item, params: { ...item.params, ...company } })).toMatchObject({
+      ok: false,
+    })
+    expect(fetchApp).toHaveBeenCalledTimes(1)
+  })
   it.each([0, 20])(
     "abre a página %i do catálogo em uma chamada quando a empresa é conhecida",
     async (offset) => {
@@ -316,4 +333,32 @@ describe("Leitura da oferta aberta na calculadora", () => {
       product_id: "MLB68773047",
     })
   })
+})
+
+it("bloqueia o Hunter ao perder sessão e encerra o monitor ao trocar de página", async () => {
+  const notify = vi.fn()
+  const sendMessage = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, organizationId: "A" })
+    .mockResolvedValueOnce({ ok: true, organizationId: "B" })
+    .mockRejectedValueOnce(new Error("offline"))
+  const world = {
+    chrome: { runtime: { sendMessage } },
+    document: new EventTarget(),
+    ...{ addEventListener: vi.fn(), removeEventListener: vi.fn() },
+  }
+  const watch = runInNewContext(
+    readFileSync("extensions/branch-hunter/src/access.js", "utf8") + "\nwatchBranchAccess",
+    world,
+  )
+  const stop = watch(notify)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  for (let i = 0; i < 2; i++) {
+    world.document.dispatchEvent(new Event("visibilitychange"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  stop()
+  world.document.dispatchEvent(new Event("visibilitychange"))
+  expect(notify.mock.calls).toEqual([["A"], ["B"], [null]])
+  expect(sendMessage).toHaveBeenCalledTimes(3)
 })

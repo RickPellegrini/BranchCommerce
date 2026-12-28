@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { jsonError, jsonOk } from "@/lib/mercadolivre/http"
@@ -11,6 +12,7 @@ export async function GET() {
       organizationId: current.organization._id,
       name: current.organization.name,
       role: current.membership.role,
+      access: { ...current.access, hunter: canUseHunter(current) },
     })
   } catch {
     return jsonError("Entre na sua conta BranchCommerce.", 401)

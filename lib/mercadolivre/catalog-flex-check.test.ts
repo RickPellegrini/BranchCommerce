@@ -20,7 +20,7 @@ vi.mock("@/lib/mercadolivre/storage", () => ({
 const base =
   "https://example.test/api/ml/catalog-flex?organizationId=org&product_id=MLB7&candidate_ids="
 const six = "MLB1,MLB2,MLB3,MLB4,MLB5,MLB6"
-const membership = { authUserId: "member" }
+const membership = { role: "owner", authUserId: "member" }
 const pending = () => new Promise<never>(() => {})
 const request = (ids = "MLB1", signal?: AbortSignal) => GET(new Request(base + ids, { signal }))
 
@@ -28,7 +28,11 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.user.mockResolvedValue("user")
   mocks.client.mockResolvedValue({ query: mocks.query })
-  mocks.query.mockResolvedValue({ organization: { _id: "org" }, membership })
+  mocks.query.mockResolvedValue({
+    access: { hunter: true, gestao: false, enforced: true },
+    organization: { _id: "org" },
+    membership,
+  })
   mocks.pilot.mockResolvedValue(true)
   mocks.connection.mockResolvedValue({ accessToken: "private" })
 })
@@ -43,7 +47,7 @@ it("confere a sessão, a empresa e o piloto antes de consultar cada anúncio no 
   const res = await request("MLB3%2CMLB2")
   expect(mocks.client).toHaveBeenCalledWith({ requireAuth: true })
   expect(mocks.pilot).toHaveBeenCalledWith("user", membership)
-  expect(mocks.connection).toHaveBeenCalledWith("user", "org")
+  expect(mocks.connection).toHaveBeenCalledWith("user", "org", "hunter")
   expect(mocks.get.mock.calls).toEqual([
     ["/flex/sites/MLB/items/MLB3/v2", "private", expect.any(AbortSignal)],
     ["/flex/sites/MLB/items/MLB2/v2", "private", expect.any(AbortSignal)],
@@ -88,9 +92,11 @@ it("rejeita parâmetros ambíguos, lotes acima de seis, duplicatas e IDs inváli
 it("bloqueia acessos fora da sessão, da empresa atual ou do piloto sem obter token", async () => {
   mocks.user.mockRejectedValueOnce(new Error("private"))
   expect((await request()).status).toBe(401)
-  mocks.query
-    .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce({ organization: { _id: "other" }, membership })
+  mocks.query.mockResolvedValueOnce(null).mockResolvedValueOnce({
+    access: { hunter: true, gestao: false, enforced: true },
+    organization: { _id: "other" },
+    membership,
+  })
   expect((await request()).status).toBe(403)
   expect((await request()).status).toBe(403)
   mocks.pilot.mockResolvedValueOnce(false)
