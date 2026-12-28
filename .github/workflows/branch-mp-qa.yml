@@ -30,6 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = 'f713bd3f0b5175d4cf4560517e81758f0949c3d2'
           npx --yes npm@11.21.3 ci --ignore-scripts
           test -x node_modules/.bin/convex
+          npm run typecheck
       - name: Preparar somente o servidor de desenvolvimento isolado
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.BRANCH_MP_QA_DEV_KEY }}
@@ -46,13 +47,22 @@ jobs:
           [[ "$("$cvx" env get BRANCH_BILLING_MODE)" = off ]]
           [[ "$("$cvx" env get APP_URL)" = 'https://robust-peccary-85.convex.site' ]]
           # CLI identities only. No live identity provider or production project.
-          printf '%s\n' 'CLERK_JWT_ISSUER_DOMAIN=https://branch-qa.invalid' > "$RUNNER_TEMP/test-issuer.env"
-          "$cvx" env set --from-file "$RUNNER_TEMP/test-issuer.env"
+          [[ "$("$cvx" env get CLERK_JWT_ISSUER_DOMAIN)" = 'https://branch-qa.invalid' ]]
           identity='{"issuer":"https://branch-qa.invalid","subject":"qa-probe","email":"qa-probe@example.invalid","emailVerified":true}'
-          "$cvx" run --push --codegen disable --typecheck enable --identity "$identity" organizations:listMine '{}' >/dev/null
+          # The root tsconfig covers the entire app including convex/, checked above.
+          orgs="$("$cvx" run --push --codegen disable --typecheck try --identity "$identity" organizations:listMine '{}')"
+          [[ "$orgs" = '[]' ]]
+          echo 'Consulta de empresas vazia para a identidade de teste.'
+          if "$cvx" run --identity "$identity" billing:access '{}' >"$RUNNER_TEMP/qa-access" 2>&1; then
+            exit 1
+          fi
+          grep -qF 'Acesso negado à assinatura desta empresa.' "$RUNNER_TEMP/qa-access"
+          echo 'Assinatura bloqueada para a identidade sem vínculo.'
           unset CONVEX_DEPLOY_KEY
           site=https://robust-peccary-85.convex.site
           webhook="$(curl -sS --max-time 20 --output /dev/null -w '%{http_code}' -X POST "$site/billing/mercadopago")"
           return_page="$(curl -sS --max-time 20 --output /dev/null -w '%{http_code}' "$site/assinatura?status=approved")"
-          [[ "$webhook:$return_page" = '503:404' || "$webhook:$return_page" = '401:200' ]]
-          echo 'Backend de teste conferido. O webhook recusou a notificação sem assinatura e a cobrança segue desligada.'
+          files="$(curl -sS --max-time 20 --output /dev/null -w '%{http_code}' "$site/api/files")"
+          echo "HTTP webhook=$webhook retorno=$return_page arquivos=$files"
+          [[ "$webhook:$return_page:$files" = '503:404:401' ]]
+          echo 'Backend de teste conferido. A cobrança segue desligada e as rotas de pagamento estão fechadas sem as credenciais do vendedor.'
