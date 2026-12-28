@@ -20,6 +20,7 @@ import {
 } from "./integrationAccess"
 import { localDay } from "../lib/mercadolivre/full-planning"
 import { fullAccount } from "./fullAccount"
+import { billingAccess } from "./billingAccess"
 
 const id = v.id("fullConfig")
 const leaseArgs = { id, lease: v.number() }
@@ -31,7 +32,8 @@ async function active(ctx: MutationCtx, configId: Config["_id"], lease?: number)
   if (
     !c?.enabled ||
     (lease !== undefined && (c.busyUntil !== lease || lease <= Date.now())) ||
-    (await ctx.db.get(c.organizationId))?.status !== "active"
+    (await ctx.db.get(c.organizationId))?.status !== "active" ||
+    !(await billingAccess(ctx, c.organizationId)).gestao
   )
     return null
   const { account } = await fullAccount(ctx, { sellerId: c.sellerId })
@@ -64,6 +66,7 @@ export const notice = mutation({
       .withIndex("by_organizationId", (q) => q.eq("organizationId", account.organizationId))
       .unique()
     if (!cfg?.enabled || cfg.sellerId !== a.sellerId) return
+    if (!(await billingAccess(ctx, cfg.organizationId)).gestao) return
     const old = await ctx.db
       .query("fullInbox")
       .withIndex("by_organizationId_and_sellerId_and_resource", (q) =>
@@ -161,7 +164,13 @@ export const queuedOrders = internalQuery({
   args: { ...leaseArgs, orderIds: v.array(v.string()) },
   handler: async (ctx, a) => {
     const c = await ctx.db.get(a.id)
-    if (!c?.enabled || c.busyUntil !== a.lease || a.lease <= Date.now() || a.orderIds.length > 100)
+    if (
+      !c?.enabled ||
+      c.busyUntil !== a.lease ||
+      a.lease <= Date.now() ||
+      a.orderIds.length > 100 ||
+      !(await billingAccess(ctx, c.organizationId)).gestao
+    )
       throw Error("Sincronização expirada.")
     const existing = await Promise.all(a.orderIds.map((id) => queuedOrder(ctx, c, id)))
     return a.orderIds.filter((_, i) => !!existing[i])

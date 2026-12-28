@@ -2,6 +2,7 @@
 ;(() => {
   const demo = globalThis.BranchHunterDemo
   if (!demo && !/^(?:(?:lista|www|m)\.)?mercadolivre\.com\.br$/.test(location.hostname)) return
+  let allowed = !!demo
   const page = globalThis.BranchHunterPageUtils
   const gridSelector = ".ui-search-layout"
   const itemSelector = ".ui-search-layout__item"
@@ -162,7 +163,7 @@
     if (key !== lastURL) active = "all"
     lastURL = key
     const onSearch = !page.productType(url) && !/\/(?:p|up)\/MLBU?\d+(?:\/|$)/i.test(url.pathname)
-    const grid = onSearch && document.querySelector(gridSelector)
+    const grid = allowed && onSearch && document.querySelector(gridSelector)
     const visible = new Set()
     if (grid) {
       for (const row of grid.children) {
@@ -202,7 +203,13 @@
   function observe() {
     if (location.hostname !== "lista.mercadolivre.com.br" && !document.querySelector(gridSelector))
       return
-    sync()
+    if (demo) sync()
+    else
+      globalThis.watchBranchAccess((org) => {
+        allowed = !!org
+        active = "all"
+        sync()
+      })
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         if (

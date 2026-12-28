@@ -30,6 +30,7 @@ vi.mock("@/lib/auth/convex-http", () => ({
 vi.mock("@/lib/mercadolivre/storage", () => mocks)
 
 const identity = (role: OrganizationRole, org = "A") => ({
+  access: { hunter: true, gestao: true, enforced: true },
   organization: { _id: org },
   membership: { role, authUserId: "person" },
 })

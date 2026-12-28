@@ -1,3 +1,4 @@
+import { billingTables } from "./billingSchema"
 import { fiscalTables } from "./fiscalSchema"
 import { opsTables } from "./opsSchema"
 import { cardsTables, cardBillFields, cardTxFields } from "./cardsSchema"
@@ -73,6 +74,7 @@ const storeShippingRuleStatusValidator = v.union(v.literal("active"), v.literal(
 const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 
 export default defineSchema({
+  ...billingTables,
   ...opsTables,
   ...cardsTables,
   ...supplyTables,

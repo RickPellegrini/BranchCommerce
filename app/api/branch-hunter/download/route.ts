@@ -1,4 +1,4 @@
-import { allowedPage } from "@/lib/tenant/navigation"
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { canCheckPurchaseLimits } from "@/lib/branch-hunter/stock-access"
 import { promises as fs } from "fs"
 import path from "path"
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
     if (!current)
       return NextResponse.json({ ok: false, error: "Empresa nao selecionada." }, { status: 403 })
 
-    if (!allowedPage(current.membership.role, "branchhunter"))
+    if (!canUseHunter(current))
       return NextResponse.json({ ok: false, error: "Acesso restrito." }, { status: 403 })
     const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
     const zipFiles: Record<string, Uint8Array> = {}

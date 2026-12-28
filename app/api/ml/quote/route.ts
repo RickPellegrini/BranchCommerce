@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { calculateShipping } from "@/lib/mercadolivre/calculator-shipping"
 import {
   estimateGreenShipping,
@@ -165,20 +166,18 @@ export async function GET(request: Request) {
     const current = await client.query(api.organizations.getCurrent, {})
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
-    const connection = await getValidMlConnection(userId, current.organization._id)
+    if (!canUseHunter(current, true))
+      return jsonError("O plano ou o perfil atual não permite usar o Branch Hunter.", 403)
+    const connection = await getValidMlConnection(userId, current.organization._id, "hunter")
     const condition =
       auto && (!input.condition || input.condition === "not_specified") ? "new" : input.condition
     const fast = input.reference_fast === "true" && price < 79 && free_shipping === "true"
     const flex = ["self_service", "turbo"].includes(logistic_type ?? "")
     let flexCost: number | null = null
     if (auto && flex) {
-      const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
-        new Date(),
-      )
-      const rules = await client
-        .query(api.finance.getMarketplaceCostDefaults, { organizationId: current.organization._id })
+      flexCost = await client
+        .query(api.finance.getHunterFlexCost, { organizationId: current.organization._id })
         .catch(() => null)
-      if (Array.isArray(rules)) flexCost = rules.find((x) => x.validFrom <= today)?.flexCost ?? null
     }
     // Bound the provider budget independently from login. A slow or failed
     // listing price lookup must not discard a successful shipping quote.

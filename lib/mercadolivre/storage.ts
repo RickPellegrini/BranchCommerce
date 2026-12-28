@@ -24,11 +24,13 @@ type MlConnection = Awaited<ReturnType<typeof getMlConnectionByAppUser>>
 export async function getMlConnectionByAppUser(
   appUserId: string,
   organizationId?: Id<"organizations">,
+  feature?: "hunter",
 ) {
   const client = await getConvexHttpClient({ requireAuth: true })
   return client.query(api.mercadolivre.getConnectionByAppUser, {
     appUserId,
     organizationId,
+    feature,
     serverKey: getStoreServerKey(),
   })
 }
@@ -132,8 +134,9 @@ const REFRESH_THRESHOLD_MS = 600_000
 export async function getValidMlConnection(
   appUserId: string,
   organizationId?: Id<"organizations">,
+  feature?: "hunter",
 ) {
-  const raw = await getMlConnectionByAppUser(appUserId, organizationId)
+  const raw = await getMlConnectionByAppUser(appUserId, organizationId, feature)
   if (!raw) {
     throw new Error("Conta do Mercado Livre nao conectada.")
   }

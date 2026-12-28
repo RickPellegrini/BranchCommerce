@@ -91,7 +91,7 @@ export async function GET(request: Request) {
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
     if (
-      !current ||
+      !current?.access?.gestao ||
       current.organization._id !== params.get("organizationId") ||
       !["owner", "admin", "finance"].includes(current.membership.role)
     )
@@ -363,7 +363,8 @@ export async function GET(request: Request) {
     }
     const latest = await client.query(api.organizations.getCurrent, {})
     if (
-      latest?.organization._id !== current.organization._id ||
+      !latest?.access?.gestao ||
+      latest.organization._id !== current.organization._id ||
       !["owner", "admin", "finance"].includes(latest.membership.role)
     )
       return jsonError("Acesso alterado. Atualize a página.", 403)

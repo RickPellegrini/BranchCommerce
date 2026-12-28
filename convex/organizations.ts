@@ -10,6 +10,7 @@ import {
   type QueryCtx,
 } from "./_generated/server"
 import { findActiveMembership, requireAuthenticatedUser, requireOrgPermission } from "./tenant"
+import { billingAccess } from "./billingAccess"
 
 const roleValidator = v.union(
   v.literal("owner"),
@@ -132,13 +133,19 @@ export const getCurrent = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireAuthenticatedUser(ctx)
-    return await getCurrentMembership(ctx, user)
+    const current = await getCurrentMembership(ctx, user)
+    if (!current) return null
+    return { ...current, access: await billingAccess(ctx, current.organization._id) }
   },
 })
 
 export const getActiveOrganizationForAuthUser = internalQuery({
   args: { authUserId: v.string() },
-  handler: async (ctx, args) => await getCurrentMembership(ctx, { authUserId: args.authUserId }),
+  handler: async (ctx, args) => {
+    const current = await getCurrentMembership(ctx, args)
+    if (!current || !(await billingAccess(ctx, current.organization._id)).gestao) return null
+    return current
+  },
 })
 
 export const acceptPendingInvitations = mutation({

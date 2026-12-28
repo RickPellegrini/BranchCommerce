@@ -5,6 +5,7 @@ import { isAcceptedAnexoFile, MAX_ANEXO_BYTES } from "../lib/finance/anexo-helpe
 import type { Id } from "./_generated/dataModel"
 import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server"
 import { findActiveMembership, hasOrgPermission } from "./tenant"
+import { billingAccess } from "./billingAccess"
 
 export { privateFileUrl } from "../lib/administrativo/private-files"
 
@@ -97,6 +98,7 @@ export const resolveDownload = internalQuery({
     // Look up the *current selection*, never let a URL select the company.
     const current = await findActiveMembership(ctx, user.tokenIdentifier)
     if (!current || current.organization._id !== args.organizationId) return null
+    if (!(await billingAccess(ctx, current.organization._id)).gestao) return null
     if (args.source === "operations") {
       const id = ctx.db.normalizeId("opsFiles", args.id)
       const f = id && (await ctx.db.get(id))

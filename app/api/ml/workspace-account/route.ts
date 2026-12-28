@@ -1,3 +1,4 @@
+import { canUseHunter } from "@/lib/branch-hunter/access"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
@@ -22,16 +23,18 @@ export async function GET(request: Request) {
     const organizationId = new URL(request.url).searchParams.get("organizationId")
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
+    if (!canUseHunter(current, true))
+      return jsonError("O plano ou o perfil atual não permite usar o Branch Hunter.", 403)
     const redirectUri = process.env.MERCADO_LIVRE_REDIRECT_URI
     const configured = Boolean(
       process.env.MERCADO_LIVRE_CLIENT_ID && process.env.MERCADO_LIVRE_CLIENT_SECRET && redirectUri,
     )
     stage = "connection"
-    const raw = await getMlConnectionByAppUser(appUserId, current.organization._id)
+    const raw = await getMlConnectionByAppUser(appUserId, current.organization._id, "hunter")
     if (!raw) return jsonOk({ organizationId, configured, connected: false })
     if (!configured) return jsonOk({ organizationId, configured, connected: true, verified: false })
     try {
-      const connection = await getValidMlConnection(appUserId, current.organization._id)
+      const connection = await getValidMlConnection(appUserId, current.organization._id, "hunter")
       const account = await fetchMlApi<{ id: number; nickname?: string }>(
         "/users/me",
         connection.accessToken,

@@ -7,8 +7,9 @@ vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: authenticat
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
     query: async () => ({
+      access: { hunter: true, gestao: false, enforced: true },
       organization: { _id: "org", name: "Loja" },
-      membership: { authUserId: "session" },
+      membership: { role: "owner", authUserId: "session" },
     }),
   }),
 }))
@@ -1009,7 +1010,7 @@ it.each([true, false])(
     expect(result.status).toBe(200)
     const { data } = await result.json()
     expect(data.canCheckPurchaseLimits).toBe(allowed)
-    expect(checkAccess).toHaveBeenCalledWith("user", { authUserId: "session" })
+    expect(checkAccess).toHaveBeenCalledWith("user", { role: "owner", authUserId: "session" })
     expect(JSON.stringify(data)).not.toContain("@branchcommercehub.com")
   },
 )

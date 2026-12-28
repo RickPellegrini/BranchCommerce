@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     const ids = rawIds.map((id) => normalizeItemId(id)!)
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
-    if (!current || current.organization._id !== query.get("organizationId"))
+    if (!current?.access?.gestao || current.organization._id !== query.get("organizationId"))
       return jsonError("Empresa não selecionada.", 403)
     const connection = await getValidMlConnection(userId, current.organization._id)
     const images = await resolveItemImages(ids, connection.mlUserId, (path) =>

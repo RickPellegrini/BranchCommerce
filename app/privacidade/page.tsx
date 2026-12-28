@@ -16,7 +16,7 @@ export default function PrivacyPage() {
           <h1 className="text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
             Política de privacidade
           </h1>
-          <p>Atualizada em 27 de dezembro de 2026.</p>
+          <p>Atualizada em 28 de dezembro de 2026.</p>
           <a href="#branch-hunter" className="inline-flex font-semibold text-primary underline">
             Ver como a extensão Branch Hunter usa seus dados
           </a>
@@ -86,6 +86,21 @@ export default function PrivacyPage() {
           </p>
         </section>
 
+        <section id="assinaturas">
+          <h2 className="mb-2 text-lg font-semibold text-foreground">
+            Pagamentos de planos e mentoria
+          </h2>
+          <p>
+            A Branch Commerce vende os planos e a mentoria. Ao iniciar a contratação, compartilhamos
+            com o Mercado Pago o e-mail da conta, uma referência da compra, a descrição e o valor. O
+            pagamento ocorre no ambiente do Mercado Pago. A Branch recebe identificadores, datas,
+            valores e situação das cobranças para conciliação, suporte e controle de acesso. Não
+            recebemos o número completo do cartão nem seu código de segurança. O proprietário pode
+            cancelar a renovação em Minha assinatura. A mentoria é uma compra única e não inicia uma
+            mensalidade ao terminar.
+          </p>
+        </section>
+
         <section
           id="branch-hunter"
           aria-labelledby="titulo-branch-hunter"
@@ -98,6 +113,12 @@ export default function PrivacyPage() {
             A Branch Hunter ajuda você a analisar anúncios do Mercado Livre. Na busca, lê os links
             dos resultados para distinguir anúncios de catálogo e tradicionais. Ao abrir um produto,
             a extensão lê o endereço e o conteúdo da página e inicia a simulação de custos e lucro.
+          </p>
+          <p>
+            Para usar as ferramentas em anúncios reais, entre na Branch Commerce e selecione uma
+            empresa com acesso ao Hunter. A extensão confirma o plano e o perfil na abertura, ao
+            voltar para a aba e periodicamente durante o uso. Na verificação de acesso, nenhum dado
+            do produto é enviado.
           </p>
           <p>
             A demonstração acessível pelo ícone da extensão usa produtos, preços e vendedores

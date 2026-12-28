@@ -9,6 +9,10 @@
  */
 
 import type * as administrativeDocuments from "../administrativeDocuments.js";
+import type * as billing from "../billing.js";
+import type * as billingAccess from "../billingAccess.js";
+import type * as billingGateway from "../billingGateway.js";
+import type * as billingSchema from "../billingSchema.js";
 import type * as branchNotifyDb from "../branchNotifyDb.js";
 import type * as branchOrganization from "../branchOrganization.js";
 import type * as ops from "../ops.js";
@@ -67,6 +71,10 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   administrativeDocuments: typeof administrativeDocuments;
+  billing: typeof billing;
+  billingAccess: typeof billingAccess;
+  billingGateway: typeof billingGateway;
+  billingSchema: typeof billingSchema;
   branchNotifyDb: typeof branchNotifyDb;
   branchOrganization: typeof branchOrganization;
   ops: typeof ops;

@@ -61,9 +61,16 @@ export function PlatformOrganizationsPage() {
           title="Super Admin · Plataforma"
           description="Gerencie as organizações cadastradas."
           action={
-            <Link className="bc-button bc-button-outline" href="/dashboard">
-              Voltar ao painel
-            </Link>
+            <div className="bc-row">
+              {process.env.NEXT_PUBLIC_BRANCH_BILLING_ENABLED === "true" && data.authorized && (
+                <Link className="bc-button bc-button-default" href="/admin/assinaturas">
+                  Assinaturas
+                </Link>
+              )}
+              <Link className="bc-button bc-button-outline" href="/dashboard">
+                Voltar ao painel
+              </Link>
+            </div>
           }
         />
         {!data.authorized ? (

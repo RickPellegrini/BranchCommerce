@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     const userId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
     const current = await client.query(api.organizations.getCurrent, {})
-    if (!current || !["owner", "admin"].includes(current.membership.role)) {
+    if (!current?.access?.gestao || !["owner", "admin"].includes(current.membership.role)) {
       return new Response("Sem permissao para conectar integracao.", { status: 403 })
     }
 

@@ -1,0 +1,83 @@
+.bc-billing {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.bc-billing .bc-panel,
+.bc-billing .bc-stack,
+.bc-billing .bc-field,
+.bc-billing .bc-input {
+  min-width: 0;
+}
+.bc-billing .bc-button {
+  white-space: normal;
+  text-align: center;
+}
+.bc-billing-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+}
+.bc-billing-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.bc-billing-plan h2,
+.bc-billing-summary h2 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.bc-billing-plan li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  line-height: 1.45;
+}
+.bc-billing-plan li svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--bc-accent);
+}
+.bc-billing-price {
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+}
+.bc-billing-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--bc-soft);
+  color: var(--bc-accent);
+}
+.bc-billing-summary {
+  border-top: 3px solid var(--bc-accent);
+}
+.bc-billing .bc-field {
+  align-content: start;
+}
+.bc-billing summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.bc-billing .bc-row > * {
+  max-width: 100%;
+}
+.bc-billing h1,
+.bc-billing h2,
+.bc-billing p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .bc-billing .bc-button {
+    width: 100%;
+  }
+  .bc-billing .bc-field {
+    width: 100%;
+  }
+}

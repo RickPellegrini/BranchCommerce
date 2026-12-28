@@ -43,7 +43,11 @@ const coverage = (list_cost: number | null, billable_weight?: number, currency_i
 })
 beforeEach(() => {
   vi.resetAllMocks()
-  mock.query.mockResolvedValue({ organization: { _id: "org" } })
+  mock.query.mockResolvedValue({
+    access: { hunter: true, gestao: false, enforced: true },
+    membership: { role: "owner" },
+    organization: { _id: "org" },
+  })
   mock.get.mockImplementation(async (path: string) => {
     if (path.includes("/listing_prices")) return fee
     if (path === "/users/123") return { seller_reputation: { level_id: "5_green" } }
@@ -205,10 +209,13 @@ describe("oferta, variação e pacote", () => {
     }
   })
   it("aplica só o custo contratado vigente da empresa no Flex", async () => {
-    mock.query.mockResolvedValueOnce({ organization: { _id: "org" } }).mockResolvedValueOnce([
-      { validFrom: "2099-01-01", flexCost: 30 },
-      { validFrom: "2020-01-01", flexCost: 12.9 },
-    ])
+    mock.query
+      .mockResolvedValueOnce({
+        access: { hunter: true, gestao: false, enforced: true },
+        membership: { role: "owner" },
+        organization: { _id: "org" },
+      })
+      .mockResolvedValueOnce(12.9)
     const result = await simulate({ logistic_type: "self_service", item_id: "MLB22" })
     expect(result.shippingEstimate).toMatchObject({ source: "flex", cost: 12.9 })
     expect(mock.get.mock.calls.every(([p]) => p.includes("listing_prices"))).toBe(true)

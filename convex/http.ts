@@ -7,6 +7,7 @@ import {
   readPrivateFileRequest,
 } from "../lib/administrativo/private-files"
 import { internal } from "./_generated/api"
+import { receiveWebhook } from "./billingGateway"
 import { httpAction } from "./_generated/server"
 
 const http = httpRouter()
@@ -66,4 +67,5 @@ http.route({
     }
   }),
 })
+http.route({ path: "/billing/mercadopago", method: "POST", handler: httpAction(receiveWebhook) })
 export default http

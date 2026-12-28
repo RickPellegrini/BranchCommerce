@@ -55,6 +55,7 @@ const request = vi.fn(async (url: string, init?: RequestInit) => {
     : Response.json(value)
 })
 const access = (role = "admin", org = "org") => ({
+  access: { hunter: true, gestao: true, enforced: true },
   organization: { _id: org },
   membership: { role, authUserId: "test" },
 })

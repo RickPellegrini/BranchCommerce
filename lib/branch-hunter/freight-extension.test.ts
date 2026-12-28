@@ -13,6 +13,7 @@ vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () =>
 vi.mock("@/lib/auth/convex-http", () => ({
   getConvexHttpClient: async () => ({
     query: async () => ({
+      access: { hunter: true, gestao: false, enforced: true },
       organization: { _id: "org" },
       membership: { authUserId: "session", role: access.role },
     }),
@@ -210,8 +211,14 @@ function calculator(
     setTimeout,
     clearTimeout,
   })
-  for (const path of manifest.content_scripts[0].js)
+  for (const path of manifest.content_scripts[0].js) {
     runInContext(file(path), sandbox, { filename: path })
+    if (path === "src/access.js")
+      sandbox.watchBranchAccess = (notify: (id: string) => void) => {
+        notify("org")
+        return () => {}
+      }
+  }
   const input = (id: string, value: string) => {
     const el = widgets[id]
     el.value = value
@@ -3928,15 +3935,17 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
     expect(text("offerTime")).toContain("Limites de compra conferidos")
     expect(widgets.colStock.setAttribute).toHaveBeenLastCalledWith("aria-busy", "false")
   })
-  it("cobre todos os limites de 1 a 100 sem saltar nem repetir uma consulta", async () => {
-    // Keep each initial page under the ten-card cutoff. One response checks all its sellers.
-    for (let first = 1; first <= 100; first += 9) {
+  it.each(Array.from({ length: 12 }, (_, i) => 1 + 9 * i))(
+    "cobre todos os limites de 1 a 100 sem saltar nem repetir uma consulta, lote iniciado em %i",
+    async (first) => {
+      // Keep each initial page under the ten-card cutoff. One response checks all its sellers.
       const limits = consecutive(Math.min(9, 101 - first)).map((n) => first + n - 1)
       const { finish, widgets } = await start("empty", limits)
       expect(await finish()).toEqual(consecutive(100))
       expect(values(widgets)).toEqual(limits.map((n) => (n === 100 ? "—" : String(n))))
-    }
-  }, 30000)
+    },
+    30000,
+  )
 })
 
 // Real public catalog IDs. Shipping, costs and service access below are fixtures.
