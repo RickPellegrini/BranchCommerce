@@ -2,8 +2,8 @@ import { v } from "convex/values"
 import { internal } from "./_generated/api"
 import { internalAction, type ActionCtx } from "./_generated/server"
 
-// These credentials belong to Branch's billing application. Never use the shop
-// token or the credentials of a tenant's connected marketplace account here.
+// The Branch app can also process storefront payments. Only use explicitly
+// configured billing credentials, never credentials from connected tenants.
 function configuration() {
   const token = process.env.MP_BILLING_ACCESS_TOKEN?.trim()
   const secret = process.env.MP_BILLING_WEBHOOK_SECRET?.trim()
@@ -466,6 +466,7 @@ async function handle(ctx: ActionCtx, topic: Topic, id: string) {
   )
     return
   const contract = await lookup(ctx, identifier(data.external_reference))
+  if (!contract && data.external_reference != null && data.external_reference !== "") return
   if (contract?.plan === "mentoria") {
     const orderId = identifier(object(data.order).id)
     if (orderId)
@@ -625,5 +626,51 @@ export const scan = internalAction({
       await ctx.scheduler.runAfter(1000, internal.billingGateway.scan, { reference, offset: next })
     }
     return null
+  },
+})
+
+// Read-only operational check. No checkout, payment, token or identity is returned.
+export const readiness = internalAction({
+  args: {},
+  returns: v.object({
+    liveConfig: v.boolean(),
+    internalAccount: v.boolean(),
+    collector: v.boolean(),
+    subscriptions: v.boolean(),
+    enforced: v.boolean(),
+  }),
+  handler: async (
+    ctx,
+  ): Promise<{
+    liveConfig: boolean
+    internalAccount: boolean
+    collector: boolean
+    subscriptions: boolean
+    enforced: boolean
+  }> => {
+    const settings = configuration()
+    const result = {
+      liveConfig: !!settings?.live && settings.back === "https://branchcommercehub.com/assinatura",
+      internalAccount: await ctx.runQuery(internal.billing.internalAccountReady, {}),
+      collector: false,
+      subscriptions: false,
+      enforced: process.env.BRANCH_BILLING_MODE === "enforced",
+    }
+    if (!settings || !result.liveConfig || !result.internalAccount) return result
+    try {
+      const profile = await request("/users/me")
+      result.collector =
+        identifier(profile.id) === settings.collector &&
+        profile.site_id === "MLB" &&
+        Array.isArray(profile.tags) &&
+        !profile.tags.includes("test_user")
+      if (result.collector) {
+        const page = await request("/preapproval/search?limit=1&offset=0")
+        result.subscriptions = Array.isArray(page.results)
+      }
+    } catch {
+      // A refusal or outage never counts as evidence of readiness.
+    }
+    return result
   },
 })

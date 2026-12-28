@@ -704,3 +704,45 @@ it("moves beyond the first ten contracts even when that page contains only faile
     "/authorized_payments/search",
   ])
 })
+
+describe("Branch billing • production readiness", () => {
+  it("checks live ownership and subscription access without writes or exposing identity", async () => {
+    const t = convexTest(schema, modules).withIdentity({
+      subject: "owner",
+      issuer: "https://branch.invalid",
+    })
+    const organizationId = await t.mutation(api.organizations.createOwned, { name: "Internal" })
+    vi.stubEnv("MP_BILLING_ENV", "live")
+    vi.stubEnv("BRANCH_BILLING_MODE", "off")
+    vi.stubEnv("APP_URL", "https://branchcommercehub.com")
+    vi.stubEnv("BRANCH_ORGANIZATION_ID", organizationId)
+    http
+      .mockResolvedValueOnce(Response.json({ id: 987, site_id: "MLB", tags: ["test_user"] }))
+      .mockResolvedValueOnce(Response.json({ id: 789, site_id: "MLB", tags: [] }))
+      .mockResolvedValueOnce(Response.json({ id: 987, site_id: "MLB", tags: ["normal"] }))
+      .mockResolvedValueOnce(Response.json({ results: [] }))
+    for (let i = 0; i < 2; i++)
+      expect(await t.action(internal.billingGateway.readiness, {})).toMatchObject({
+        collector: false,
+        subscriptions: false,
+      })
+    expect(await t.action(internal.billingGateway.readiness, {})).toEqual({
+      internalAccount: true,
+      liveConfig: true,
+      collector: true,
+      subscriptions: true,
+      enforced: false,
+    })
+    expect(http).toHaveBeenCalledTimes(4)
+    for (const [, init] of http.mock.calls) expect(init.method).toBe("GET")
+  })
+  it("doesn't contact the provider before local checks pass", async () => {
+    const t = convexTest(schema, modules)
+    vi.stubEnv("BRANCH_ORGANIZATION_ID", "")
+    expect(await t.action(internal.billingGateway.readiness, {})).toMatchObject({
+      liveConfig: false,
+      internalAccount: false,
+    })
+    expect(http).not.toHaveBeenCalled()
+  })
+})

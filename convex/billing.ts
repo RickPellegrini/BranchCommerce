@@ -627,3 +627,15 @@ export const bindUncertain = internalMutation({
     return true
   },
 })
+
+// Check the exemption without returning the internal organization's identity.
+export const internalAccountReady = internalQuery({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => {
+    const id = ctx.db.normalizeId("organizations", process.env.BRANCH_ORGANIZATION_ID ?? "")
+    if (!id || mode(id) !== "internal") return false
+    const organization = await ctx.db.get("organizations", id)
+    return organization?.status === "active"
+  },
+})
