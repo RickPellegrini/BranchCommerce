@@ -12,42 +12,60 @@ O administrador da plataforma pode conceder acesso com prazo e justificativa, re
 
 ## 1. Preparar a homologação
 
-1. Use uma implantação de desenvolvimento do Convex, um preview da aplicação e um ambiente de teste do Clerk. Confirme que o preview usa o Convex isolado e que o token do Clerk entrega e-mail e verificação. Cadastre empresas fictícias distintas e anote seus IDs no Convex. Evite vincular lojas e contas financeiras reais.
-2. Em [Suas integrações](https://www.mercadopago.com.br/developers/panel/app), crie duas contas de teste do Brasil, uma vendedora e uma compradora. Entre como **vendedor de teste**, crie uma aplicação para a Branch e use as credenciais de produção **dessa conta de teste**. Não reutilize a aplicação da loja nem as credenciais da conta que recebe vendas reais.
-3. No painel dessa aplicação, abra Webhooks. Cadastre a URL HTTP pública do Convex de teste com o caminho `/billing/mercadopago`. Exemplo fictício — `https://nome-do-deployment.convex.site/billing/mercadopago`. Selecione **Pagamentos** e **Planos e assinaturas**. Salve a assinatura secreta diretamente no Convex.
-4. Configure as variáveis na tabela. Mantenha o valor de `APP_URL` compatível com as integrações existentes. Em teste, use o domínio HTTPS do preview sem caminho. Configure o modo piloto por último.
-5. Publique o backend de teste primeiro e gere o preview com a opção pública habilitada. Confirme o acesso ao preview com uma conta de teste. Use o e-mail do comprador de teste no cadastro que inicia a assinatura. Quando o Clerk não puder entregar e-mails a endereços de teste do provedor, configure a identidade sintética apenas no Clerk de desenvolvimento.
+O teste de cobrança usa o Convex de desenvolvimento e as contas de teste do Mercado Pago. A interface e o login são validados em separado, com o Next.js local e o Clerk de desenvolvimento. Nenhuma etapa de homologação exige publicação na Vercel.
 
-| Local  | Variável                             | Valor na homologação                                                             |
-| ------ | ------------------------------------ | -------------------------------------------------------------------------------- |
-| Convex | `MP_BILLING_ENV`                     | `test`                                                                           |
-| Convex | `MP_BILLING_ACCESS_TOKEN`            | Access Token da aplicação do vendedor de teste                                   |
-| Convex | `MP_BILLING_COLLECTOR_ID`            | ID numérico do vendedor de teste, diferente do ID da aplicação                   |
-| Convex | `MP_BILLING_WEBHOOK_SECRET`          | Assinatura secreta do webhook dessa aplicação                                    |
-| Convex | `APP_URL`                            | Origem HTTPS do painel desse ambiente                                            |
-| Convex | `BRANCH_ORGANIZATION_ID`             | ID da empresa interna desse ambiente, que fica isenta                            |
-| Convex | `BRANCH_BILLING_ORG_IDS`             | IDs das empresas participantes separados por vírgulas                            |
-| Convex | `BRANCH_BILLING_MODE`                | `pilot` para as empresas selecionadas. O padrão `off` preserva o acesso anterior |
-| Vercel | `NEXT_PUBLIC_BRANCH_BILLING_ENABLED` | `true` no preview. Gerar uma nova build ao alterar                               |
+### Ambiente e credenciais
 
-Somente a opção de interface é pública. Nunca coloque tokens ou a assinatura secreta no navegador, em arquivos do repositório ou no chat. O checkout é hospedado pelo Mercado Pago. A integração não precisa do número do cartão.
+1. Reserve uma implantação **Development** do Convex exclusiva para a homologação. Confira o nome no painel e o destino da CLI antes de qualquer escrita. Configure o emissor JWT do Clerk de desenvolvimento e publique o backend da branch somente nessa implantação. Mantenha a cobrança em `off` durante a preparação. Preserve as configurações de produção.
+2. Em [Suas integrações](https://www.mercadopago.com.br/developers/panel/app), localize as duas contas de teste brasileiras, vendedora e compradora. Entre como **vendedor de teste** e selecione ou crie a aplicação **Branch Assinaturas Teste** com a solução **Assinaturas**. Preserve a aplicação da loja, o redirecionamento OAuth `/api/mp/callback` e as credenciais financeiras existentes. A Branch cria as assinaturas pela API, sem cadastro manual de planos.
+3. Confira a identidade do vendedor antes de copiar o **Access Token de produção da conta vendedora de teste**. A opção `MP_BILLING_ENV=test` sozinha não garante que o token pertença a uma conta de teste. Guarde o token e o segredo do webhook diretamente nas variáveis do Convex de desenvolvimento. Mantenha ambos fora do código, do frontend, dos logs e do chat.
+4. Em **Webhooks** dessa aplicação, configure `https://<dev>.convex.site/billing/mercadopago` para **Pagamentos** e **Planos e assinaturas**. Substitua `<dev>` pelo nome da implantação dedicada. O Mercado Pago envia um `POST` a esse endereço. Para o retorno do comprador, a Branch acrescenta `/assinatura` a `APP_URL` automaticamente.
+5. Prepare uma empresa fictícia por produto e uma interna para testar a isenção. A seção seguinte mostra como criar esses cadastros. Use uma identidade de proprietário distinta para cada um. Anote os IDs, confira as variáveis abaixo e ative `pilot` por último. Deixe lojas e contas financeiras reais desconectadas.
+
+| Variável no Convex de desenvolvimento | Valor na homologação                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| `CLERK_JWT_ISSUER_DOMAIN`             | Emissor JWT do Clerk de desenvolvimento, com audiência `convex`               |
+| `APP_URL`                             | `https://<dev>.convex.site`, origem HTTPS da própria implantação, sem caminho |
+| `MP_BILLING_ENV`                      | `test`                                                                        |
+| `MP_BILLING_ACCESS_TOKEN`             | Access Token da aplicação do vendedor de teste                                |
+| `MP_BILLING_COLLECTOR_ID`             | ID numérico do vendedor de teste, diferente do ID da aplicação                |
+| `MP_BILLING_WEBHOOK_SECRET`           | Assinatura secreta de Webhooks da mesma aplicação                             |
+| `BRANCH_ORGANIZATION_ID`              | ID da empresa interna fictícia, isenta                                        |
+| `BRANCH_BILLING_ORG_IDS`              | IDs das três empresas participantes, separados por vírgulas                   |
+| `BRANCH_BILLING_MODE`                 | `off` durante a preparação e `pilot` para testar as empresas selecionadas     |
+
+### Checkout pelo Convex
+
+Para exercitar a cobrança sem depender do login na interface, use `npx convex run --deployment <dev> --identity '<identidade>'` seguido da função e de seus argumentos JSON. Substitua os marcadores antes de executar. Use a identidade simulada somente na implantação dedicada, com `issuer`, `subject` fictício estável, `email` do comprador de teste e `emailVerified` igual a `true`. Mantenha a mesma identidade nas chamadas da respectiva empresa.
+
+1. Para cada empresa ainda sem cadastro, execute `organizations:createOwned` com `name` único. A função devolve o `organizationId` e torna a empresa ativa para o proprietário. Complete a lista do piloto antes de iniciar os checkouts.
+2. Consulte `billing:mine` com o `organizationId`. Confirme `canManage` e `ready` iguais a `true` na empresa participante. Confira em `billing:access` se `enforced` está ativo para ela e inativo para a empresa isenta.
+3. Execute `billing:checkout` com `organizationId` e `plan` igual a `hunter`, `gestao` ou `mentoria`. Para a mentoria, o campo `coupon` é opcional. Abra a `url` retornada em uma sessão separada, entre como **comprador de teste** e use um meio de pagamento de teste. O checkout é hospedado pelo Mercado Pago.
+4. O retorno `GET https://<dev>.convex.site/assinatura` exibe apenas uma mensagem. Ele ignora os parâmetros, não grava pagamentos e não concede acesso. Em caso de `404`, confira o modo `test`, as três credenciais de cobrança e se `APP_URL` coincide com a origem HTTPS em `CONVEX_SITE_URL` da implantação. O webhook assinado e a conciliação acionam consultas autenticadas à API do Mercado Pago. Confira o resultado em `billing:mine` e `billing:access`.
+5. Para interromper a renovação de uma mensalidade de teste, execute `billing:cancel` com o `organizationId`. Confirme o cancelamento no provedor e a validade do período já pago.
+
+### Interface local e Clerk
+
+Configure o Next.js local com `NEXT_PUBLIC_CONVEX_URL=https://<dev>.convex.cloud`, `NEXT_PUBLIC_BRANCH_BILLING_ENABLED=true` e as chaves de desenvolvimento do Clerk (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` e `CLERK_SECRET_KEY`). Mantenha a chave secreta apenas no servidor. Reinicie `npm run dev` após as mudanças. Confirme que o token entregue ao Convex inclui e-mail e verificação. Use usuários de desenvolvimento com os perfis adequados. Uma identidade simulada pela CLI não valida uma sessão do Clerk.
+
+Abra `http://localhost:3000/assinatura` para testar o painel. Se a compra foi iniciada pela CLI, consulte seu estado com a identidade de origem. Evite recriar o checkout para validar a interface. O pacote padrão do Hunter não aceita `localhost`. Teste a lógica de acesso da extensão na suíte automatizada e registre a validação no Chrome com uma origem compatível como etapa separada.
 
 ## 2. Conferir os resultados
 
-- [ ] Abrir `/assinatura` como proprietário da empresa de teste. Verificar que outro perfil não consegue contratar, cancelar ou ver o extrato.
-- [ ] Pagar Hunter como comprador de teste. A autorização do cartão e a tela de retorno não liberam o acesso. Aguardar o primeiro pagamento real do ciclo no ambiente de teste. Conferir que o painel permanece bloqueado.
-- [ ] Contratar Gestão na segunda empresa. Testar troca de empresa e de perfil. Conferir os bloqueios por API direta e na extensão baixada do preview, mantendo somente uma aba da Branch aberta.
+- [ ] Verificar que apenas o proprietário da empresa ativa consegue contratar, cancelar e ver o extrato. Conferir a troca de empresa e de perfil no painel local e os bloqueios pela API.
+- [ ] Pagar Hunter como comprador de teste. A autorização do cartão e a tela de retorno não liberam o acesso. Aguardar a confirmação da primeira cobrança mensal simulada. Conferir que apenas o Hunter foi liberado.
+- [ ] Contratar Gestão na segunda empresa. Após a confirmação, verificar o acesso ao Hunter e ao painel, respeitando as permissões de cada perfil.
 - [ ] Em outra empresa de teste, validar o valor final da mentoria, o cupom, as opções de Pix e parcelamento. Só anunciar 3 × R$ 250 sem juros depois de conferir o custo e o total exibidos no checkout com a configuração comercial da conta recebedora.
-- [ ] Após o pagamento, definir o começo da mentoria em `/admin/assinaturas`. Conferir o término em três meses de calendário, sem cobrança automática. O acesso futuro exige uma contratação separada.
+- [ ] Após o pagamento, definir o começo da mentoria como administrador da plataforma em `/admin/assinaturas` ou pela função `billing:schedule` com `organizationId` e `startsAt` em milissegundos. Conferir o término em três meses de calendário, sem cobrança automática. O acesso futuro exige uma contratação separada.
 - [ ] Verificar recusa, repetição de notificações, contestação, estorno e cancelamento. Ao cancelar a mensalidade, o período pago permanece válido e uma nova contratação aguarda seu término. Ao estornar uma cobrança, apenas a cobertura correspondente é retirada.
 - [ ] Confirmar recebimento dos eventos no painel da aplicação. O webhook confere a assinatura e agenda consultas autenticadas ao provedor. A conciliação ocorre a cada 6 horas. Conferir `billingContracts`, `billingPayments` e `billingEvents` por referência da compra, sem expor identificadores aos clientes de outra empresa.
-- [ ] Cancelar todas as assinaturas de teste no Mercado Pago. Descartar a base e as identidades isoladas após registrar os resultados.
+- [ ] Cancelar as assinaturas de teste no Mercado Pago e confirmar o resultado. Voltar a `off`, desativar o webhook de teste e remover os segredos da implantação dedicada. Após registrar os resultados sem dados sensíveis, descartar somente os dados e identidades criados para a homologação.
 
 ## 3. Liberar gradualmente
 
 A aprovação da integração requer evidência do checkout e do webhook externos. Depois, configurar uma aplicação separada no Mercado Pago da Branch para cobranças reais. Usar o domínio de produção em `APP_URL`, o webhook da implantação de produção, segredos próprios e `MP_BILLING_ENV=live`. Conferir o ID da Branch antes de habilitar o piloto.
 
-Executar as verificações do repositório. O fluxo manual de publicação prepara o painel, aplica o servidor e promove a aplicação. Habilitar primeiro `pilot` para IDs validados. Preservar clientes com acordos vigentes por meio das concessões antes de selecionar `enforced`, que aplica os planos a todas as empresas externas. Se o serviço precisar ser interrompido, usar `off` para suspender novas contratações e restaurar o acesso anterior. Essa opção não cancela contratos no Mercado Pago. Manter webhook e reconciliação em funcionamento e tratar cada assinatura existente com o titular.
+Executar as verificações do repositório. Para disponibilizar o painel, definir `NEXT_PUBLIC_BRANCH_BILLING_ENABLED=true` antes de gerar a build de produção. O fluxo manual de publicação prepara o painel, aplica o servidor e promove a aplicação. Habilitar primeiro `pilot` para IDs validados. Preservar clientes com acordos vigentes por meio das concessões antes de selecionar `enforced`, que aplica os planos a todas as empresas externas. Se o serviço precisar ser interrompido, usar `off` para suspender novas contratações e restaurar o acesso anterior. Essa opção não cancela contratos no Mercado Pago. Manter webhook e reconciliação em funcionamento e tratar cada assinatura existente com o titular.
 
 ### Chrome Web Store
 

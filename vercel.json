@@ -1,5 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "git": { "deploymentEnabled": { "main": false, "v2": false } },
+  "git": {
+    "deploymentEnabled": {
+      "main": false,
+      "v2": false,
+      "feat/assinaturas-mercado-pago": false
+    }
+  },
   "crons": []
 }

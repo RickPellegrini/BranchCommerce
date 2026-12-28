@@ -198,6 +198,70 @@ describe("Branch billing • hosted checkout", () => {
   })
 })
 
+describe("Branch billing • Convex test checkout return", () => {
+  // The Convex test runner routes t.fetch() to this origin.
+  const site = "https://some.convex.site"
+  beforeEach(() => {
+    vi.stubEnv("CONVEX_SITE_URL", site)
+    vi.stubEnv("APP_URL", site + "/")
+  })
+
+  it("returns the same static instructions for any payment status without granting access", async () => {
+    const t = convexTest(schema, modules)
+    const plain = await t.fetch("/assinatura")
+    expect(plain.status).toBe(200)
+    expect(plain.headers.get("content-type")).toBe("text/plain; charset=utf-8")
+    expect(plain.headers.get("cache-control")).toBe("no-store")
+    expect(plain.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(plain.headers.get("referrer-policy")).toBe("no-referrer")
+    const text = await plain.text()
+    expect(text).toContain("Ambiente de teste")
+    expect(text).toContain("não confirma o pagamento nem libera o acesso")
+    const spoofed = await t.fetch(
+      "/assinatura?status=approved&status=rejected&payment_id=123&external_reference=" + reference,
+    )
+    expect(spoofed.status).toBe(200)
+    expect(spoofed.headers.has("location")).toBe(false)
+    expect(await spoofed.text()).toBe(text)
+    expect(http).not.toHaveBeenCalled()
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("billingPayments").first()).toBeNull()
+      expect(await ctx.db.query("billingGrants").first()).toBeNull()
+      expect(await ctx.db.query("billingEvents").first()).toBeNull()
+      expect(await ctx.db.system.query("_scheduled_functions").first()).toBeNull()
+    })
+  })
+
+  it.each([
+    ["MP_BILLING_ENV", "live"],
+    ["MP_BILLING_ENV", ""],
+    ["MP_BILLING_ACCESS_TOKEN", ""],
+    ["MP_BILLING_COLLECTOR_ID", ""],
+    ["MP_BILLING_WEBHOOK_SECRET", ""],
+    ["CONVEX_SITE_URL", ""],
+    ["CONVEX_SITE_URL", "https://other.convex.site"],
+    ["APP_URL", ""],
+    ["APP_URL", "https://other.convex.site"],
+    ["APP_URL", "https://some.convex.site.invalid"],
+    ["APP_URL", site + "/other"],
+    ["APP_URL", site + "?status=approved"],
+    ["APP_URL", "http://some.convex.site"],
+  ])("returns an empty 404 when %s is '%s'", async (key, value) => {
+    vi.stubEnv(key, value)
+    const t = convexTest(schema, modules)
+    const response = await t.fetch("/assinatura")
+    expect(response.status).toBe(404)
+    expect(response.headers.get("cache-control")).toBe("no-store")
+    expect(await response.text()).toBe("")
+    expect(http).not.toHaveBeenCalled()
+  })
+
+  it("does not accept POST requests on the return path", async () => {
+    const t = convexTest(schema, modules)
+    expect((await t.fetch("/assinatura", { method: "POST" })).status).toBe(404)
+  })
+})
+
 async function sign(id: string, ts: number) {
   const enc = new TextEncoder()
   const key = await crypto.subtle.importKey(

@@ -7,7 +7,7 @@ import {
   readPrivateFileRequest,
 } from "../lib/administrativo/private-files"
 import { internal } from "./_generated/api"
-import { receiveWebhook } from "./billingGateway"
+import { gatewayReady, receiveWebhook } from "./billingGateway"
 import { httpAction } from "./_generated/server"
 
 const http = httpRouter()
@@ -68,4 +68,36 @@ http.route({
   }),
 })
 http.route({ path: "/billing/mercadopago", method: "POST", handler: httpAction(receiveWebhook) })
+
+// The test checkout may return directly to Convex. Only the webhook and
+// reconciliation may confirm a payment, regardless of the redirect parameters.
+http.route({
+  path: "/assinatura",
+  method: "GET",
+  handler: httpAction(async (_, request) => {
+    const headers = {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    }
+    const origin = new URL(request.url).origin
+    const matchesOrigin = (url?: string) => url === origin || url === origin + "/"
+    if (
+      request.method !== "GET" ||
+      process.env.MP_BILLING_ENV !== "test" ||
+      !origin.startsWith("https://") ||
+      !origin.endsWith(".convex.site") ||
+      !matchesOrigin(process.env.CONVEX_SITE_URL) ||
+      !matchesOrigin(process.env.APP_URL) ||
+      !gatewayReady()
+    )
+      return new Response(null, { status: 404, headers })
+
+    return new Response(
+      "Branch • Ambiente de teste\n\nVocê voltou do Mercado Pago. Esta página não confirma o pagamento nem libera o acesso. Pode fechar esta aba.",
+      { headers },
+    )
+  }),
+})
 export default http
