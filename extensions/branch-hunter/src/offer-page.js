@@ -307,19 +307,31 @@
       row: sellerIds.length && !row.sellerId ? { ...row, sellerId: sellerIds[0] } : row,
     }
   }
+  // A missing action in the offers table does not rule out a shipping
+  // service. Only matchBox may confirm it, including a working action on
+  // the individual listing. This does not change the stock eligibility.
+  function mayInspect(base, card) {
+    if (!card || card.ignoreMain || card.ignoreShipping || card.deliveryBlocked || card.refusal)
+      return false
+    return (
+      card.canBuy === true ||
+      (card.canBuy === false &&
+        base.quantity === 1 &&
+        typeof base.destination === "string" &&
+        !!base.destination.trim() &&
+        /^MLB\d{1,18}$/.test(card.itemId) &&
+        !!card.store &&
+        Number.isFinite(card.price) &&
+        card.price > 0)
+    )
+  }
   // Reuse the page already open if the selected seller, listing and price
   // can be identified independently of the requested item filter.
   function currentOffer(base, selected, apiRows, trace) {
     if (!base?.link || !document.querySelector(".ui-pdp-buybox, [data-testid='buy-box-container']"))
       return null
     for (const row of base.cards.values()) {
-      if (
-        (selected && selected !== row.itemId) ||
-        row.ignoreShipping ||
-        !row.canBuy ||
-        row.deliveryBlocked
-      )
-        continue
+      if ((selected && selected !== row.itemId) || !mayInspect(base, row)) continue
       const api = apiRows?.get(row.itemId)
       if (api && (api.price !== row.price || (row.sellerId && row.sellerId !== api.sellerId)))
         continue
@@ -367,10 +379,12 @@
     for (const row of [...rows].sort((a, b) => priority(a) - priority(b))) {
       const original = base.cards.get(row.itemId)
       if (
-        !original?.canBuy ||
-        original.ignoreShipping ||
+        !mayInspect(base, original) ||
         row.ignoreMain ||
-        original.deliveryBlocked
+        row.ignoreShipping ||
+        row.refusal ||
+        row.deliveryBlocked ||
+        (original.sellerId && row.sellerId && original.sellerId !== row.sellerId)
       ) {
         note(trace, row.itemId, "page_skip")
       } else if (

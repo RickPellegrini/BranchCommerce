@@ -46,7 +46,22 @@ export async function GET(request: Request) {
     const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
     const zipFiles: Record<string, Uint8Array> = {}
     await collectFiles(extensionRoot, extensionRoot, zipFiles)
-    if (!(await canCheckPurchaseLimits(userId, current.membership))) {
+    let unavailable = false
+    const includePilot = await canCheckPurchaseLimits(userId, current.membership, () => {
+      unavailable = true
+    })
+    // A temporary account lookup failure must not permanently downgrade an
+    // installation by silently handing the user a different ZIP.
+    if (unavailable) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "A conta não pôde ser confirmada. Tente baixar novamente em instantes.",
+        },
+        { status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "30" } },
+      )
+    }
+    if (!includePilot) {
       // The shared calculator is still usable without the private pilot.
       const pilot = "src/purchase-limits.js"
       delete zipFiles["branch-hunter/" + pilot]

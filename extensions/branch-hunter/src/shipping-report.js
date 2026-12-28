@@ -227,6 +227,7 @@
     no_link: "Sem link compatível para a página individual",
     no_base: "Lista sem referência segura para a comparação",
     no_permission: "Leitura individual não habilitada",
+    no_purchase_action: "Nenhuma ação de compra válida na lista de uma unidade",
     no_variant: "Consulta com variação",
     api_restricted: "Lista de concorrentes restrita na API",
     api_error: "Resposta indisponível ou inconsistente",

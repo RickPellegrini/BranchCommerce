@@ -834,7 +834,11 @@
       if (signal.aborted) return stop("page_cancel")
       if (limits?.blocked()) return stop("page_denied")
       // Never seed a new dialog with the quantity from the already open product.
-      const res = await fetch(origin + suffix + "?quantity=1", {
+      const first = new URL(suffix, origin)
+      first.searchParams.set("quantity", "1")
+      const selected = limits?.selectionFor?.(product)
+      if (selected) first.searchParams.set("attributes", selected)
+      const res = await fetch(first.href, {
         mode: "same-origin",
         cache: "no-store",
         signal: AbortSignal.any([signal, AbortSignal.timeout(5500)]),
@@ -1944,13 +1948,27 @@
         more.disabled = false
         more.textContent = "Carregar mais"
         $("offerTime").textContent =
-          "Consultado às " + clock(Date.now()) + " · " + (stockNote || "Atualiza ao abrir")
+          "Consultado às " + clock(Date.now()) + (stockNote ? " · " + stockNote : "")
         paint()
         if (limits?.blocked()) updateStock("Consulta pausada pelo Mercado Livre")
+        else if (first && !limits && result.canCheckPurchaseLimits === true)
+          updateStock(
+            "Esta instalação não inclui a conferência. Baixe a extensão no painel da Branch.",
+          )
+        else if (first && !limits)
+          updateStock("Esta edição exibe apenas as quantidades informadas pelo Mercado Livre.")
+        else if (first && limits && (variation_id || product_id !== product || candidate_ids))
+          updateStock("Abra o produto de catálogo na variação desejada para conferir o estoque.")
         else if (limits && first && !variation_id && product_id === product && !candidate_ids) {
           if (result.canCheckPurchaseLimits === true) {
-            if (!base && visible.size) updateStock("O ML não confirmou o filtro de quantidade")
-            else if (base) {
+            if (!base) {
+              report?.quantidades(null, "no_base")
+              updateStock(
+                visible.size
+                  ? "O ML não confirmou o filtro de quantidade"
+                  : "O ML não confirmou a lista de ofertas.",
+              )
+            } else if (base) {
               try {
                 comparison = limits.create({
                   base,
@@ -1971,6 +1989,20 @@
                       updateStock("Não foi possível concluir a conferência")
                     })
                     .finally(finishStock)
+                } else {
+                  const confirmed = mergedRows().every((row) =>
+                    Number.isSafeInteger(quantityFor(row).units),
+                  )
+                  const controls = [...base.cards.values()].some((card) => card.canBuy)
+                  if (!confirmed)
+                    report?.quantidades(null, controls ? "batch_variant" : "no_purchase_action")
+                  updateStock(
+                    confirmed && base.cards.size
+                      ? "Quantidades informadas nas ofertas"
+                      : controls
+                        ? "Oferta ou variação não confirmada para comparar quantidades."
+                        : "O ML não confirmou a compra de 1 unidade nas ofertas.",
+                  )
                 }
               } catch {
                 comparison = null
@@ -1978,6 +2010,16 @@
                 updateStock("Não foi possível iniciar a conferência")
               }
             }
+          } else {
+            const issues = Array.isArray(result.validationIssues) ? result.validationIssues : []
+            report?.quantidades(null, "no_permission")
+            updateStock(
+              issues.some((issue) => issue?.status === 429)
+                ? "Limite de consultas do ML atingido. Tente novamente mais tarde."
+                : issues.some((issue) => issue?.status === 401)
+                  ? "Confira a conexão do Mercado Livre no painel da Branch."
+                  : "Conferência de estoque não habilitada nesta sessão. Confira a conta na Branch.",
+            )
           }
           // Independent of quantity and individual page reads. Only check the
           // same verified public offers shown in this open dialog.
@@ -1986,7 +2028,9 @@
             const candidates = mergedRows().filter((row) => {
               const card = visible.get(row.itemId)
               return (
-                card?.canBuy &&
+                card &&
+                !card.refusal &&
+                (card.canBuy || (base?.quantity === 1 && base.destination && base.link)) &&
                 !card.ignoreShipping &&
                 !card.deliveryBlocked &&
                 !row.ignoreMain &&
@@ -2051,6 +2095,8 @@
                 /* Failure to check logistics cannot cancel the stock comparison. */
               })
               .finally(() => report?.task("individual", false))
+          } else if (allowShipping && progressLabel && visible.size && !base?.link) {
+            progressLabel.textContent = "Logística parcial · ficha da variação não confirmada"
           }
         }
         report?.task("catalogo", false)

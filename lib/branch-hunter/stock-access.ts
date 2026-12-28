@@ -6,6 +6,7 @@ import { eligiblePlatformOwner } from "@/convex/tenant"
 export async function canCheckPurchaseLimits(
   userId: string,
   membership: { authUserId: string; clerkUserId?: string },
+  onUnavailable?: () => void,
 ) {
   if (
     !userId ||
@@ -15,8 +16,16 @@ export async function canCheckPurchaseLimits(
     return false
   try {
     const user = await currentUser()
-    if (!user || user.id !== userId) return false
-    const address = user.primaryEmailAddress
+    if (!user) {
+      onUnavailable?.()
+      return false
+    }
+    if (user.id !== userId) return false
+    const address =
+      user.primaryEmailAddress ??
+      (user.primaryEmailAddressId
+        ? user.emailAddresses?.find((entry) => entry.id === user.primaryEmailAddressId)
+        : undefined)
     return (
       eligiblePlatformOwner({
         authUserId: membership.authUserId,
@@ -28,6 +37,7 @@ export async function canCheckPurchaseLimits(
     )
   } catch {
     // A transient failure of the optional check must not interrupt the calculator.
+    onUnavailable?.()
     return false
   }
 }

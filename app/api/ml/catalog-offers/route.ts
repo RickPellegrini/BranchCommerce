@@ -344,7 +344,11 @@ export async function GET(request: Request) {
       withFlexSignal: 0,
       ...failureCounts(),
     }
-    const checkAccess = (status: unknown) => {
+    // Return only stage and status, never the provider's error body or URL.
+    const refusals = new Map<string, { source: string; status: number }>()
+    const checkAccess = (status: unknown, source: string) => {
+      if (status !== 401 && status !== 403 && status !== 429) return
+      refusals.set(source + "/" + status, { source, status })
       if (status === 401 || status === 429) stop = true
       if (stop || status === 403) validationStopped = true
     }
@@ -353,15 +357,15 @@ export async function GET(request: Request) {
         const data = await get(url, timeout)
         if (Array.isArray(data)) {
           for (const raw of data) {
-            checkAccess(raw?.status_code)
-            checkAccess(raw?.code)
+            checkAccess(raw?.status_code, source)
+            checkAccess(raw?.code, source)
           }
         }
         return data
       } catch (error) {
         const code =
           error && typeof error === "object" && "status" in error ? Number(error.status) : 0
-        checkAccess(code)
+        checkAccess(code, source)
         if (source === "bulk") {
           countFailure(bulkCoverage, code)
           if (code === 403) itemAccess = "denied"
@@ -814,6 +818,7 @@ export async function GET(request: Request) {
           winner: !!winner,
           winnerOnly,
           page: !!result,
+          checks: stop ? "paused" : checksAllowed ? "enabled" : "unavailable",
           received: page.results.length,
           valid: seen.size,
           bulk: { candidates: candidates.length, ...bulkCoverage, ok: details.size },
@@ -829,6 +834,8 @@ export async function GET(request: Request) {
       organizationId,
       company: current.organization.name,
       canCheckPurchaseLimits: checksAllowed,
+      canCheckOfferShipping: checksAllowed,
+      ...(refusals.size ? { validationIssues: Array.from(refusals.values()) } : {}),
       canCheckCatalogFlex: checksAllowed && confirmedCatalog && !pauseFlex,
       ...(input.data.check_flex ? { flexByItem: [] } : {}),
       historyScope: createHash("sha256")

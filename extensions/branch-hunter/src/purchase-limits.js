@@ -46,6 +46,27 @@
       .join(",")
   }
 
+  // Preserve explicit product options, e.g. 127 V. Only forward attribute
+  // pairs from this very catalog, never the source URL, referrer or filters.
+  function selectionFor(product) {
+    const current = new URL(location.href)
+    if (
+      current.origin !== origin ||
+      !current.pathname.replace(/\/$/, "").endsWith("/p/" + product) ||
+      current.searchParams.has("variation_id") ||
+      current.searchParams.getAll("attributes").length !== 1
+    )
+      return ""
+    const value = current.searchParams.get("attributes")
+    return value &&
+      value.length <= 400 &&
+      value
+        .split(",")
+        .every((part) => /^[A-Z][A-Z_0-9]{0,55}:[\p{L}\p{N} .+/()_-]{1,100}$/u.test(part.trim()))
+      ? value
+      : ""
+  }
+
   // Desktop ML renders both the compact and wide navigation. Compare
   // the destination label locally. Never copy this value into a report.
   function destinationOf(doc) {
@@ -154,6 +175,7 @@
     const here = new URL(location.href)
     const path = here.pathname.replace(/\/$/, "")
     const root = "/p/" + product
+    const selected = selectionFor(product)
     if (!path.endsWith(root) || attributes(here) === null) return null
     if (attributes(here) && base.variant !== attributes(here)) return null
     const states = new Map()
@@ -403,6 +425,7 @@
           const url = new URL(base.path === root + "/s" ? path + "/s" : base.path, origin)
           if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith(root + "/s")) break
           url.searchParams.set("quantity", String(quantity))
+          if (selected) url.searchParams.set("attributes", selected)
           earliestStart = Date.now() + spacing
           nextProbeAt = earliestStart
           const res = await fetch(url.href, {
@@ -497,6 +520,7 @@
   }
   globalThis.BranchPurchaseLimits = {
     snapshot,
+    selectionFor,
     // Only the minimum gap after a request survives a normal close. No observations do.
     async waitForFirst(signal) {
       const remaining = nextProbeAt - Date.now()

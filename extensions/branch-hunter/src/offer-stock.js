@@ -8,7 +8,20 @@
   }
   const blocked =
     '[hidden],[aria-hidden="true"],[inert],del,s,[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]'
+  const disabled =
+    '[disabled],[aria-disabled="true" i],.andes-button--disabled,.ui-pdp-action--disabled,[data-disabled="true" i],[aria-busy="true"]'
   const visible = (node) => !node.closest(blocked) && !!node.getClientRects?.().length
+  const exposed = (node, rendered) => (rendered ? visible(node) : !node.closest(blocked))
+  function visibleText(node) {
+    if (node.nodeType === 3) return node.textContent
+    if (node.nodeType !== 1 || node.matches(blocked + ",script,style,template,noscript")) return ""
+    return Array.from(node.childNodes, visibleText).join(" ")
+  }
+  function controlText(node) {
+    return (node.childElementCount ? visibleText(node) : node.textContent)
+      .replace(/\s+/g, " ")
+      .trim()
+  }
 
   function stockLabel(value) {
     const label = value
@@ -81,33 +94,38 @@
   // A native quantity filter identifies the page being checked. The
   // marketplace actually offers the purchase. An enabled action does not establish physical stock.
   function selection(doc, page) {
-    const triggers = doc.querySelectorAll('.ui-pdp-buybox__quantity__trigger[role="combobox"]')
-    if (triggers.length !== 1 || triggers[0].closest(blocked)) return null
+    // The desktop and compact layouts can both be present. Never choose
+    // between two visible controls, or trust the requested URL on its own.
+    const triggers = [
+      ...doc.querySelectorAll(
+        '.ui-pdp-buybox__quantity__trigger, .ui-pdp-buybox__quantity [role="combobox"], button[data-testid="quantity-selector"], [role="combobox"][aria-label^="Quantidade" i]',
+      ),
+    ].filter((node) => exposed(node, doc === document))
+    if (triggers.length !== 1) return null
     const trigger = triggers[0]
-    if (doc === document && !visible(trigger)) return null
-    const label = trigger.getAttribute("aria-label") || trigger.textContent
-    const match = label?.trim().match(/^Quantidade:\s*([1-9]\d{0,2})\s*unidades?$/iu)
-    if (!match) return null
-    const levels = page.searchParams.getAll("quantity")
-    if (levels.length > 1 || (levels.length ? levels[0] !== match[1] : match[1] !== "1"))
+    if (!trigger.matches('button,[role="combobox"],[role="button"]') || trigger.closest(disabled))
       return null
-    return Number(match[1])
+    const quantities = new Set()
+    for (const text of [trigger.getAttribute("aria-label")?.trim(), controlText(trigger)]) {
+      if (!text || !/\d/.test(text)) continue
+      const match = text.match(/^(?:Quantidade\s*:?\s*)?([1-9]\d{0,2})\s*unidades?$/iu)
+      if (!match) return null
+      quantities.add(match[1])
+    }
+    if (quantities.size !== 1) return null
+    const [selected] = quantities
+    const levels = page.searchParams.getAll("quantity")
+    if (levels.length > 1 || (levels.length ? levels[0] !== selected : selected !== "1"))
+      return null
+    return Number(selected)
   }
   // ML can keep the seller in the list after the selected quantity is refused.
   // Inspect this row only. A location warning does not establish physical stock.
   function refusal(card, rendered) {
     // Active rows are by far the most frequent. Do not rescan every title,
     // price and seller node on each quantity change.
-    const disabled =
-      '[disabled],[aria-disabled="true"],.andes-button--disabled,.ui-pdp-action--disabled,[data-disabled="true"]'
     let text = ""
     if (/indisponível|não|insuficiente|sem\s+estoque|esgotado/iu.test(card.textContent)) {
-      function visibleText(node) {
-        if (node.nodeType === 3) return node.textContent
-        if (node.nodeType !== 1 || node.matches(blocked + ",script,style,template,noscript"))
-          return ""
-        return Array.from(node.childNodes, visibleText).join(" ")
-      }
       text = (rendered ? card.innerText || "" : visibleText(card)).replace(/\s+/g, " ")
     }
     if (
@@ -123,29 +141,62 @@
     )
       return "stock"
     if (!card.querySelector(disabled)) return null
-    const buttons = card.querySelectorAll('button,[role="button"]')
+    const buttons = card.querySelectorAll('button,[role="button"],a.ui-pdp-action--primary[href]')
     for (const button of buttons) {
-      if (
-        button.closest(blocked) ||
-        (rendered && !visible(button)) ||
-        !/^comprar agora$/iu.test(button.textContent.trim().replace(/\s+/g, " "))
-      )
-        continue
+      if (!exposed(button, rendered) || !buyLabel(button)) continue
       if (button.closest(disabled)) return "button"
     }
     return null
   }
+  function buyLabel(node) {
+    const text = controlText(node)
+    const label = node.getAttribute("aria-label")?.trim().replace(/\s+/g, " ")
+    const buy = /^comprar agora$/iu
+    // The accessible name can include the seller or the product. Prefer the
+    // visible action, but reject a conflicting action or a refusal.
+    if (!text) return !!label && buy.test(label)
+    return (
+      buy.test(text) &&
+      !/^(?:adicionar ao carrinho|avisar|indisponível|compra indisponível|sem estoque|estoque indisponível)\b/iu.test(
+        label || "",
+      )
+    )
+  }
   function buyable(card, rendered, count) {
     if (!count) return null
-    const buttons = card.querySelectorAll("button.ui-pdp-action--primary")
-    const button = buttons[0]
-    if (
-      buttons.length !== 1 ||
-      button.closest(blocked + ', [disabled], [aria-disabled="true"]') ||
-      (rendered && !visible(button)) ||
-      !/^comprar agora$/iu.test(button.textContent.trim().replace(/\s+/g, " "))
-    )
-      return null
+    let found = false
+    for (const button of card.querySelectorAll(
+      'button,[role="button"],a.ui-pdp-action--primary[href]',
+    )) {
+      if (!buyLabel(button) || !exposed(button, rendered)) continue
+      if (found || button.closest(disabled)) return null
+      if (
+        !button.matches('.ui-pdp-action--primary, .andes-button--loud, [data-testid="buy-now"]')
+      ) {
+        // Only a real, uniquely scoped button with explicit visible wording
+        // can replace the primary styling on a seller row.
+        if (
+          button.tagName !== "BUTTON" ||
+          !card.matches?.(".ui-pdp-s-table__row") ||
+          button.closest(".ui-pdp-s-table__row") !== card ||
+          !controlText(button) ||
+          refusal(card, rendered)
+        )
+          return null
+      }
+      if (button.tagName === "A") {
+        try {
+          const href = button.getAttribute("href")?.trim()
+          if (!href || href.startsWith("#")) return null
+          const link = new URL(href, origin)
+          if (link.origin !== origin || link.username || link.password) return null
+        } catch {
+          return null
+        }
+      }
+      found = true
+    }
+    if (!found) return null
     // The shared selector can echo any quantity. This button only establishes availability.
     return { low: 1, high: null }
   }

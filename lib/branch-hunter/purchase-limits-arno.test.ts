@@ -280,7 +280,12 @@ it.each([
   "refaz a consulta de $name desde 1 ao reabrir e encerra cada oferta separadamente",
   async ({ product, name, initial, changed }) => {
     vi.useFakeTimers()
-    const { window } = new JSDOM("", { url: origin + "/p/" + product, pretendToBeVisual: true })
+    const options = name === "Ferro" ? "COLOR:Azul e Preto,VOLTAGE:127V" : null
+    const current = new URL(origin + "/p/" + product)
+    if (options) current.searchParams.set("attributes", options)
+    current.searchParams.set("tracking_id", "nao-compartilhar")
+    const { window } = new JSDOM("", { url: current.href, pretendToBeVisual: true })
+    const received = new Set<string | null>()
     const { document, location } = window
     const requests: number[] = []
     const timestamps: number[] = []
@@ -295,12 +300,17 @@ it.each([
       setTimeout,
       Date,
       URL,
-      fetch: async (url: string, options: RequestInit) => {
-        const q = Number(new URL(url).searchParams.get("quantity"))
+      fetch: async (url: string, init: RequestInit) => {
+        const params = new URL(url).searchParams
+        received.add(params.get("attributes"))
+        expect(params.has("tracking_id")).toBe(false)
+        const q = Number(params.get("quantity"))
         requests.push(q)
-        modes.push(options.cache)
+        modes.push(init.cache)
         timestamps.push(Date.now())
-        const selector = `<span class="ui-pdp-buybox__quantity__trigger" role="combobox">Quantidade: ${q} unidades</span>`
+        const selector = options
+          ? `<a href="/ferro/p/${product}/?attributes=${encodeURIComponent(options)}"><h1 class="ui-pdp-title">Ferro</h1></a><button id="quantity-selector" class="andes-button ui-pdp-buybox__quantity__trigger" role="combobox" aria-label="Quantidade: ${q} unidades"><span>Quantidade:</span><span>${q} unidades</span></button>`
+          : `<span class="ui-pdp-buybox__quantity__trigger" role="combobox">Quantidade: ${q} unidades</span>`
         const cards = limits
           .map(
             (limit, i) => `
@@ -373,6 +383,7 @@ it.each([
       $("closeOffers").click()
     }
     expect(timestamps.slice(1).every((time, i) => time - timestamps[i] >= 1250)).toBe(true)
+    expect(received).toEqual(new Set([options]))
     expect(new Set(modes)).toEqual(new Set(["no-store"]))
     window.close()
   },

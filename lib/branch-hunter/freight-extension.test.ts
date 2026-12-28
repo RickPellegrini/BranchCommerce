@@ -3,7 +3,11 @@ import { unzipSync, strFromU8 } from "fflate"
 import { JSDOM } from "jsdom"
 import { it, expect, vi, beforeAll, afterEach, describe } from "vitest"
 const access = vi.hoisted(() => ({ role: "owner" }))
-const pilot = vi.hoisted(() => vi.fn(async () => true))
+const pilot = vi.hoisted(() =>
+  vi.fn<(userId: string, membership: unknown, unavailable?: () => void) => Promise<boolean>>(
+    async () => true,
+  ),
+)
 vi.mock("@/lib/branch-hunter/stock-access", () => ({ canCheckPurchaseLimits: pilot }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
@@ -298,6 +302,17 @@ describe("ZIP baixado no site", () => {
     expect(app.popup()).toEqual({ ok: false })
     expect(app.document.getElementById("branch-hunter-v2")).toBeNull()
     expect(app.sendMessage).toHaveBeenCalledTimes(1)
+  })
+  it("evita substituir o pacote por uma edição reduzida durante uma falha de validação", async () => {
+    pilot.mockImplementationOnce(async (_user, _membership, unavailable) => {
+      unavailable?.()
+      return false
+    })
+    const response = await GET(
+      new Request("https://branchcommercehub.com/api/branch-hunter/download"),
+    )
+    expect(response.status).toBe(503)
+    expect(response.headers.get("content-type")).toContain("json")
   })
   it("mantém o módulo privativo fora dos outros downloads sem alterar os próximos pacotes", async () => {
     vi.stubEnv("VERCEL_ENV", "production")
@@ -2268,6 +2283,29 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       }
       return { ...api, finish, quantities }
     }
+    it("continua a conferir logística mesmo se a lista restrita não trouxer a ação de compra", async () => {
+      const view = await openPages(
+        detail,
+        link,
+        true,
+        "",
+        [],
+        "",
+        (card) => card.replace('<button class="ui-pdp-action--primary">Comprar agora</button>', ""),
+        undefined,
+        {
+          itemAccess: "denied",
+          restricted: true,
+          canCheckOfferShipping: true,
+          validationIssues: [{ source: "bulk", status: 403 }],
+        },
+      )
+      expect(await view.finish()).toHaveLength(2)
+      expect(view.quantities).toEqual([1])
+      expect(view.text("offerTime")).toContain("compra de 1 unidade")
+      expect(modes(view.widgets).flat().length).toBeGreaterThan(0)
+      expect(values(view.widgets)).toEqual(["—", "—"])
+    })
     const recordFor = (id: string) =>
       '<script type="application/json" id="offers">' +
       JSON.stringify([
@@ -3446,6 +3484,21 @@ describe("Conferência sucessiva de disponibilidade no ZIP de produção", () =>
       const { widgets, finish } = await start("ok", [18, 100], [], access)
       expect(await finish()).toEqual([1])
       expect(values(widgets)).toEqual(["—", "—"])
+    },
+  )
+  it.each([
+    ["conta na Branch", 0],
+    ["conexão do Mercado Livre", 401],
+    ["Limite de consultas", 429],
+  ] as const)(
+    "mostra o motivo sem disparar consulta sem autorização (%s)",
+    async (message, status) => {
+      const view = await start("ok", [5, 9], [], {
+        canCheckPurchaseLimits: false,
+        validationIssues: [{ source: "bulk", status }],
+      })
+      expect(await view.finish()).toEqual([1])
+      expect(view.text("offerTime")).toContain(message)
     },
   )
   it("reabrir começa em 1 novamente e não exibe valores da consulta anterior", async () => {

@@ -1134,23 +1134,31 @@ function restrictedCatalog(bulk: unknown = []) {
     .mockResolvedValueOnce(bulk)
 }
 
-it.each([12, 20])("distinguishes a restricted list and %i denied item lookups", async (size) => {
-  const ids = Array.from({ length: size }, (_, i) => "MLB" + (111 + i))
-  restrictedCatalog(
-    ids.map((id, index) =>
-      index % 2 ? { id, status_code: 403 } : { code: 403, body: { error: "private-error" } },
-    ),
-  )
-  const { data } = await (await query("product_id=MLB100&candidate_ids=" + ids.join(","))).json()
-  expect(data).toMatchObject({
-    restricted: true,
-    itemAccess: "denied",
-    offers: [],
-    canCheckPurchaseLimits: true,
-  })
-  expect(JSON.stringify(data)).not.toContain("private-error")
-  expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
-})
+it.each([10, 12, 20])(
+  "distinguishes a restricted list and %i denied item lookups",
+  async (size) => {
+    const ids = Array.from({ length: size }, (_, i) => "MLB" + (111 + i))
+    restrictedCatalog(
+      ids.map((id, index) =>
+        index % 2 ? { id, status_code: 403 } : { code: 403, body: { error: "private-error" } },
+      ),
+    )
+    const { data } = await (await query("product_id=MLB100&candidate_ids=" + ids.join(","))).json()
+    expect(data).toMatchObject({
+      restricted: true,
+      itemAccess: "denied",
+      offers: [],
+      canCheckPurchaseLimits: true,
+      canCheckOfferShipping: true,
+      validationIssues: [
+        { source: "offers", status: 403 },
+        { source: "bulk", status: 403 },
+      ],
+    })
+    expect(JSON.stringify(data)).not.toContain("private-error")
+    expect(ml.fetchMlApi).toHaveBeenCalledTimes(3)
+  },
+)
 it("reports a denied batch separately from a successful product listing", async () => {
   ml.fetchMlApi
     .mockResolvedValueOnce(meta)
@@ -1314,6 +1322,7 @@ it.each([401, 403, 404, 429, 500])(
     const { data } = await (await query(flexQuery)).json()
     expect(data).toMatchObject({
       canCheckPurchaseLimits: ![401, 429].includes(status),
+      canCheckOfferShipping: ![401, 429].includes(status),
       validationStopped: true,
       flexByItem: [],
       offers: [],
