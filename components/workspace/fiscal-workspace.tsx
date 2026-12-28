@@ -1,0 +1,823 @@
+"use client"
+
+import { useEffect, useRef, useState } from "react"
+import { useAction, usePaginatedQuery, useQuery } from "convex/react"
+import { ConvexError } from "convex/values"
+import {
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
+  FileArchive,
+  FileCheck2,
+  FileDown,
+  FileText,
+  FileUp,
+  FileX2,
+  Link2,
+  Search,
+  SearchCheck,
+} from "lucide-react"
+import { api } from "@/convex/_generated/api"
+import type { Id } from "@/convex/_generated/dataModel"
+import type { FiscalPreview, FiscalRow, FiscalSummary } from "@/lib/fiscal/types"
+import { brDate, businessDay } from "@/lib/finance/payment-calendar"
+import { formatReais } from "./payable-notice"
+import { Button, Input, PageHeader } from "./primitives"
+import "./fiscal.css"
+
+type FiscalProps = { organizationId: Id<"organizations">; canImport: boolean }
+type Batch = { bytes: ArrayBuffer; preview: FiscalPreview; orderId?: string }
+const quantity = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 4 })
+const money = (cents: number) => formatReais(cents / 100)
+const cnpj = (value: string) => value.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5")
+const cleanCnpj = (value: string) => value.replace(/[.\s/-]/g, "").toUpperCase()
+const folded = (value: string) =>
+  value.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{M}/gu, "")
+const counts = (p: FiscalPreview) =>
+  [
+    p.newInvoices + (p.newInvoices === 1 ? " nota nova" : " notas novas"),
+    p.newCancellations + (p.newCancellations === 1 ? " cancelamento novo" : " cancelamentos novos"),
+    p.duplicates + (p.duplicates === 1 ? " repetido" : " repetidos"),
+  ].join(" · ")
+
+function ImportPanel({
+  organizationId,
+  issuer,
+  onClose,
+}: {
+  organizationId: FiscalProps["organizationId"]
+  issuer?: string
+  onClose: (success?: string) => void
+}) {
+  const upload = useAction(api.fiscalImport.upload)
+  const picker = useRef<HTMLInputElement>(null)
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const [order, setOrder] = useState("")
+  const [searching, setSearching] = useState(false)
+  const lock = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [batch, setBatch] = useState<Batch>()
+  const [typed, setTyped] = useState("")
+  const preview = batch?.preview
+  const confirmedIssuer = issuer ?? cleanCnpj(typed)
+  const canConfirm =
+    preview &&
+    preview.issuer === confirmedIssuer &&
+    (preview.newInvoices > 0 || preview.newCancellations > 0)
+
+  async function processBatch(file?: File | { orderId: string }) {
+    if (lock.current || (!file && (!batch || !canConfirm))) return
+    lock.current = true
+    setBusy(true)
+    setError("")
+    try {
+      if (file) {
+        setBatch(undefined)
+        setTyped("")
+        let bytes: ArrayBuffer
+        let orderId: string | undefined
+        if ("orderId" in file) {
+          orderId = file.orderId
+          if (!/^[1-9]\d{0,23}$/.test(orderId)) {
+            setError("Confira o número do pedido do Mercado Livre.")
+            return
+          }
+          setSearching(true)
+          const controller = new AbortController()
+          request.current = controller
+          const response = await fetch("/api/fiscal/buscar", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            redirect: "error",
+            signal: controller.signal,
+            body: JSON.stringify({ organizationId, orderId }),
+          })
+          if (
+            !response.ok ||
+            !response.headers.get("content-type")?.startsWith("application/octet-stream")
+          ) {
+            const body = await response.json()
+            if (typeof body?.message !== "string" || !body.message) throw new Error()
+            setError(body.message)
+            return
+          }
+          bytes = await response.arrayBuffer()
+          if (controller.signal.aborted) return
+          if (!bytes.byteLength || bytes.byteLength > 300 * 1024) {
+            setError("O XML retornado está vazio ou excede o limite de 300 KB.")
+            return
+          }
+        } else {
+          if (!file.size || file.size > 2 * 1024 * 1024 || !/\.(xml|zip)$/i.test(file.name)) {
+            setError("Escolha um XML ou ZIP de até 2 MB.")
+            return
+          }
+          bytes = await file.arrayBuffer()
+        }
+        const result = await upload({ organizationId, bytes })
+        setBatch({ bytes, preview: result, orderId })
+      } else if (batch) {
+        const result = await upload({
+          organizationId,
+          bytes: batch.bytes,
+          confirmDigest: batch.preview.digest,
+          confirmIssuer: confirmedIssuer,
+        })
+        if (result.confirmed) onClose("Importação concluída. " + counts(result) + ".")
+        else {
+          setBatch({ ...batch, preview: result })
+          setError("A prévia mudou. Confira os documentos antes de confirmar.")
+        }
+      }
+    } catch (ex) {
+      // The server binds previews to the ledger revision. Require a fresh read after errors.
+      setBatch(undefined)
+      setTyped("")
+      setError(
+        ex instanceof ConvexError && typeof ex.data === "string"
+          ? ex.data
+          : file && "orderId" in file
+            ? "Não foi possível buscar a nota no Mercado Livre. Confira a conexão e tente novamente."
+            : file
+              ? "Não foi possível ler o lote. Confira o arquivo e sua conexão."
+              : "A confirmação não chegou. Confira o histórico antes de tentar novamente.",
+      )
+    } finally {
+      lock.current = false
+      request.current = null
+      setSearching(false)
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="bc-panel bc-stack nf-import" aria-busy={busy}>
+      <div className="bc-row bc-between">
+        <h2 className="bc-row">
+          <FileArchive size={19} aria-hidden />
+          {preview ? "Prévia da importação" : "Importar NF-e de saída"}
+        </h2>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => onClose()}>
+          {preview ? "Descartar prévia" : "Fechar"}
+        </Button>
+      </div>
+      <input
+        hidden
+        ref={picker}
+        type="file"
+        accept=".xml,.zip"
+        aria-label="Arquivo de NF-e"
+        disabled={busy}
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0]
+          e.currentTarget.value = ""
+          if (file) void processBatch(file)
+        }}
+      />
+      {preview ? (
+        <>
+          <div className="nf-preview" role="status">
+            {batch.orderId && (
+              <div>
+                <small>Pedido do Mercado Livre</small>
+                <b>{batch.orderId}</b>
+              </div>
+            )}
+            <div>
+              <small>CNPJ do emitente</small>
+              <b>{cnpj(preview.issuer)}</b>
+            </div>
+            <div>
+              <small>Documentos no lote</small>
+              <b>{counts(preview)}</b>
+            </div>
+            <div>
+              <small>Variação nas notas ativas</small>
+              <strong>{money(preview.activeDeltaCents)}</strong>
+            </div>
+          </div>
+          <details className="nf-batch">
+            <summary>
+              Conferir {preview.rows.length}{" "}
+              {preview.rows.length === 1 ? "documento" : "documentos"}
+            </summary>
+            <ul>
+              {preview.rows.map((r, i) => (
+                <li key={i}>
+                  <span>
+                    <b>
+                      {r.kind === "cancel" ? "Cancelamento" : "NF-e"} nº {r.number}
+                    </b>
+                    <small>
+                      Série {r.series} · {brDate(r.date)}
+                    </small>
+                  </span>
+                  <span className={r.duplicate ? "nf-muted" : "nf-new"}>
+                    {r.duplicate ? "Repetido" : "Novo"}
+                  </span>
+                  <b>{r.kind === "invoice" ? money(r.amountCents) : "—"}</b>
+                </li>
+              ))}
+            </ul>
+          </details>
+          {preview.newInvoices + preview.newCancellations === 0 ? (
+            <p className="bc-alert">O histórico já contém todos os documentos deste lote.</p>
+          ) : issuer && issuer !== preview.issuer ? (
+            <p className="bc-alert error" role="alert">
+              O emitente é diferente do CNPJ cadastrado. Confira a empresa selecionada.
+            </p>
+          ) : (
+            !issuer && (
+              <label className="bc-field">
+                Digite o CNPJ para vincular o emitente a esta empresa
+                <Input
+                  autoComplete="off"
+                  maxLength={18}
+                  value={typed}
+                  placeholder="00.000.000/0000-00"
+                  onChange={(e) => setTyped(e.target.value)}
+                  disabled={busy}
+                />
+                {cleanCnpj(typed).length >= 14 && !canConfirm && (
+                  <small role="alert">O CNPJ deve ser igual ao da prévia.</small>
+                )}
+              </label>
+            )
+          )}
+        </>
+      ) : (
+        <p>
+          Escolha um XML ou um ZIP de até 2 MB com no máximo 100 XMLs de notas e cancelamentos.
+          Confira a prévia antes de salvar.
+        </p>
+      )}
+      <div className="bc-row">
+        {preview && preview.newInvoices + preview.newCancellations > 0 && (
+          <Button onClick={() => void processBatch()} disabled={busy || !canConfirm}>
+            <FileCheck2 size={17} aria-hidden />
+            {busy ? "Salvando…" : "Confirmar importação"}
+          </Button>
+        )}
+        <Button
+          variant={preview ? "outline" : "default"}
+          disabled={busy}
+          onClick={() => picker.current?.click()}
+        >
+          <FileUp size={17} aria-hidden />
+          {preview ? "Trocar arquivo" : busy && !searching ? "Lendo arquivo…" : "Escolher arquivo"}
+        </Button>
+        <small>A importação preserva o estoque e os lançamentos financeiros.</small>
+      </div>
+      {!preview && (
+        <details className="nf-batch nf-market">
+          <summary>Buscar no Mercado Livre</summary>
+          <form
+            className="bc-row"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void processBatch({ orderId: order.trim() })
+            }}
+          >
+            <Input
+              type="text"
+              inputMode="numeric"
+              required
+              autoComplete="off"
+              aria-label="Número do pedido do Mercado Livre"
+              placeholder="Número do pedido"
+              value={order}
+              onChange={(e) => setOrder(e.target.value)}
+              disabled={busy}
+            />
+            <Button type="submit" variant="outline" disabled={busy || !order.trim()}>
+              <Search size={16} aria-hidden />
+              {searching ? "Buscando…" : "Ver prévia"}
+            </Button>
+            <small>Busca uma nota já emitida pelo Faturador.</small>
+          </form>
+        </details>
+      )}
+      {error && (
+        <p role="alert" className="bc-alert error">
+          {error}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function ExportPanel({
+  organizationId,
+  onClose,
+}: {
+  organizationId: FiscalProps["organizationId"]
+  onClose: () => void
+}) {
+  const [month, setMonth] = useState(() => businessDay().slice(0, 7))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  async function exportMonth() {
+    if (!month || request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    setError("")
+    try {
+      const response = await fetch(
+        "/api/fiscal/exportar?" + new URLSearchParams({ organizationId, month }),
+        {
+          signal: controller.signal,
+          cache: "no-store",
+          redirect: "error",
+        },
+      )
+      if (!response.ok) {
+        const body = await response.json()
+        if (typeof body?.message !== "string" || !body.message) throw new Error()
+        setError(body.message)
+        return
+      }
+      const zip = await response.blob()
+      if (controller.signal.aborted) return
+      if (!zip.size || !["application/zip", "application/octet-stream"].includes(zip.type))
+        throw new Error()
+      const url = URL.createObjectURL(zip)
+      try {
+        const link = document.createElement("a")
+        link.href = url
+        link.download = "notas-fiscais-" + month + ".zip"
+        link.click()
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch {
+      if (!controller.signal.aborted)
+        setError("Não foi possível baixar os XMLs. Confira o período e tente novamente.")
+    } finally {
+      request.current = null
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="bc-panel bc-stack nf-import" aria-busy={busy}>
+      <div className="bc-row bc-between">
+        <h2 className="bc-row">
+          <FileArchive size={19} aria-hidden />
+          Exportação mensal
+        </h2>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Fechar
+        </Button>
+      </div>
+      <p>
+        O ZIP reúne as notas emitidas no mês e seus cancelamentos. Inclui também os cancelamentos
+        registrados no período para notas de meses anteriores.
+      </p>
+      <div className="bc-row">
+        <Input
+          type="month"
+          aria-label="Mês para exportar"
+          value={month}
+          disabled={busy}
+          onChange={(e) => {
+            setError("")
+            setMonth(e.target.value)
+          }}
+        />
+        <Button disabled={!month || busy} onClick={exportMonth}>
+          <FileDown size={17} aria-hidden />
+          {busy ? "Preparando…" : "Baixar ZIP"}
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="bc-alert error">
+          {error}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Totals({ summary: s }: { summary: FiscalSummary }) {
+  return (
+    <div className="nf-totals">
+      <div className="nf-green">
+        <FileCheck2 aria-hidden />
+        <small>
+          {s.active} {s.active === 1 ? "nota ativa" : "notas ativas"}
+        </small>
+        <strong>{money(s.activeCents)}</strong>
+      </div>
+      <div className="nf-gold">
+        <FileX2 aria-hidden />
+        <small>Canceladas</small>
+        <strong>{s.canceled}</strong>
+      </div>
+      <div className="nf-blue">
+        <Link2 aria-hidden />
+        <small>Ativas vinculadas ao ML</small>
+        <strong>
+          {s.matched} de {s.active}
+        </strong>
+      </div>
+    </div>
+  )
+}
+
+function CheckOrder({
+  organizationId,
+  invoiceId,
+  reference,
+}: {
+  organizationId: FiscalProps["organizationId"]
+  invoiceId: FiscalRow["_id"]
+  reference: string
+}) {
+  const [lookupId, setLookupId] = useState("")
+  const needsOrder = !/^[1-9]\d{0,23}$/.test(reference)
+  const ready = !needsOrder || /^[1-9]\d{0,23}$/.test(lookupId)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ message: string; matched: boolean }>()
+  async function check() {
+    if (busy || !ready) return
+    setBusy(true)
+    setResult(undefined)
+    try {
+      const response = await fetch("/api/fiscal/consulta", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        redirect: "error",
+        body: JSON.stringify({
+          organizationId,
+          invoiceId,
+          lookupId: needsOrder ? lookupId : undefined,
+        }),
+      })
+      const data = await response.json()
+      if (typeof data?.message !== "string" || !data.message) throw new Error()
+      setResult({ message: data.message, matched: response.ok && data.matched === true })
+    } catch {
+      setResult({
+        message: "Não foi possível consultar o Mercado Livre. Tente novamente.",
+        matched: false,
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      {needsOrder && (
+        <label className="bc-field">
+          Pedido do Mercado Livre
+          <Input
+            type="text"
+            inputMode="numeric"
+            maxLength={24}
+            disabled={busy}
+            value={lookupId}
+            placeholder="Número completo"
+            onChange={(event) => {
+              setLookupId(event.target.value.trim())
+              setResult(undefined)
+            }}
+          />
+        </label>
+      )}
+      <Button size="sm" variant="outline" disabled={busy || !ready} onClick={check}>
+        <SearchCheck size={16} aria-hidden />
+        {busy ? "Consultando…" : "Conferir no Mercado Livre"}
+      </Button>
+      {result && (
+        <p role="status" className={result.matched ? "nf-result nf-green" : "nf-result nf-gold"}>
+          {result.matched ? (
+            <CircleCheck size={16} aria-hidden />
+          ) : (
+            <CircleAlert size={16} aria-hidden />
+          )}
+          {result.message}
+        </p>
+      )}
+    </>
+  )
+}
+
+function Invoice({ organizationId, canImport, row }: { row: FiscalRow } & FiscalProps) {
+  const xml = (kind: "invoice" | "cancel") =>
+    "/api/fiscal/xml?" + new URLSearchParams({ organizationId, invoiceId: row._id, kind })
+  const first = row.items[0]
+  return (
+    <details className="nf-entry">
+      <summary className="nf-columns">
+        <span className="nf-number">
+          Nº {row.number}
+          <small>Série {row.series}</small>
+        </span>
+        <span className="nf-item">
+          <b>{first?.name || first?.sku || "Sem descrição"}</b>
+          <small>
+            {first && quantity.format(Number(first.qty)) + " un."}
+            {row.items.length > 1 &&
+              " · +" + (row.items.length - 1) + (row.items.length === 2 ? " item" : " itens")}
+            {row.orderId && " · Pedido ML " + row.orderId}
+          </small>
+        </span>
+        <time dateTime={row.date}>{brDate(row.date)}</time>
+        {row.canceledAt ? (
+          <span className="nf-chip nf-gold">
+            <CircleX size={14} aria-hidden />
+            Cancelada
+          </span>
+        ) : (
+          <span className="nf-chip nf-green">
+            <CircleCheck size={14} aria-hidden />
+            Ativa
+          </span>
+        )}
+        <strong className="nf-amount">{money(row.amountCents)}</strong>
+        <ChevronDown className="nf-arrow" size={18} aria-hidden />
+      </summary>
+      <div className="nf-detail">
+        <ul aria-label="Itens da nota">
+          {row.items.map((item, i) => (
+            <li key={i}>
+              <span>
+                {item.name}
+                <small>SKU {item.sku || "não informado"}</small>
+              </span>
+              <b>{quantity.format(Number(item.qty))} un.</b>
+            </li>
+          ))}
+        </ul>
+        <dl>
+          <div>
+            <dt>Aplicativo indicado no XML</dt>
+            <dd>{row.software || "Não informado"}</dd>
+          </div>
+          {row.canceledAt && (
+            <div>
+              <dt>Cancelamento registrado no XML</dt>
+              <dd>{brDate(row.canceledAt)}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Referência de compra no XML</dt>
+            <dd>{row.reference || "Não informada"}</dd>
+          </div>
+          <div>
+            <dt>Venda no Mercado Livre</dt>
+            <dd>
+              {row.orderId
+                ? "Pedido " +
+                  row.orderId +
+                  (row.source === "faturador"
+                    ? " · Faturador"
+                    : row.source === "envio"
+                      ? " · Envio"
+                      : "")
+                : "Sem vínculo confirmado"}
+            </dd>
+          </div>
+        </dl>
+        <div className="bc-row nf-actions">
+          <Button asChild size="sm" variant="outline">
+            <a href={xml("invoice")} download>
+              <FileDown size={16} aria-hidden />
+              XML da NF-e
+            </a>
+          </Button>
+          {row.canceledAt && (
+            <Button asChild size="sm" variant="outline">
+              <a href={xml("cancel")} download>
+                <FileDown size={16} aria-hidden />
+                XML do cancelamento
+              </a>
+            </Button>
+          )}
+          {canImport && !row.canceledAt && !row.orderId && (
+            <CheckOrder
+              organizationId={organizationId}
+              invoiceId={row._id}
+              reference={row.reference}
+            />
+          )}
+        </div>
+      </div>
+    </details>
+  )
+}
+
+function History({ organizationId, canImport, summary }: FiscalProps & { summary: FiscalSummary }) {
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.fiscal.list,
+    { organizationId },
+    { initialNumItems: 40 },
+  )
+  const [filter, setFilter] = useState("all")
+  const [search, setSearch] = useState("")
+  const [month, setMonth] = useState("")
+  const query = folded(search.trim())
+  const rows = results.filter((r: FiscalRow) => {
+    if (
+      (filter === "active" && r.canceledAt) ||
+      (filter === "canceled" && !r.canceledAt) ||
+      (filter === "pending" && (r.canceledAt || r.orderId))
+    )
+      return false
+    if (month && !r.date.startsWith(month)) return false
+    return (
+      !query ||
+      [
+        r.number.padStart(6, "0"),
+        r.reference,
+        r.orderId,
+        ...r.items.flatMap((item) => [item.name, item.sku]),
+      ].some((field) => field && folded(field).includes(query))
+    )
+  })
+  if (status === "LoadingFirstPage") return <p role="status">Carregando documentos…</p>
+  if (!results.length)
+    return (
+      <div className="bc-panel bc-empty">
+        <FileText size={30} aria-hidden />
+        <strong>O histórico ainda está vazio</strong>
+        <p>
+          {canImport
+            ? "Use Importar XML para trazer as notas de saída e seus cancelamentos."
+            : "As notas aparecerão aqui depois que um administrador importar os XMLs."}
+        </p>
+      </div>
+    )
+  const more = status === "CanLoadMore" || status === "LoadingMore"
+  return (
+    <section className="bc-panel bc-stack">
+      <div className="bc-row bc-between">
+        <h2>Histórico de saída</h2>
+        {summary.issuer && <small>CNPJ {cnpj(summary.issuer)}</small>}
+      </div>
+      <div className="nf-toolbar">
+        <label className="bc-search-field">
+          <Search size={16} aria-hidden />
+          <Input
+            type="search"
+            placeholder="Nota, produto, SKU ou pedido"
+            aria-label="Buscar nota, produto, SKU ou pedido"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <Input
+          type="month"
+          aria-label="Mês de emissão"
+          value={month}
+          onChange={(e) => setMonth(e.target.value)}
+        />
+        <select
+          aria-label="Situação das notas"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        >
+          <option value="all">Todas as notas</option>
+          <option value="active">Ativas</option>
+          <option value="canceled">Canceladas</option>
+          <option value="pending">Ativas sem vínculo no ML</option>
+        </select>
+        {(search || month || filter !== "all") && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearch("")
+              setMonth("")
+              setFilter("all")
+            }}
+          >
+            Limpar filtros
+          </Button>
+        )}
+      </div>
+      <div>
+        <div className="nf-columns nf-head" aria-hidden>
+          <span>Nota fiscal</span>
+          <span>Produto</span>
+          <span>Emissão</span>
+          <span>Situação</span>
+          <span className="nf-amount">Valor</span>
+        </div>
+        {rows.map((row: FiscalRow) => (
+          <Invoice key={row._id} organizationId={organizationId} canImport={canImport} row={row} />
+        ))}
+        {!rows.length && (
+          <p className="bc-empty" role="status">
+            {more
+              ? "Nenhum resultado nas notas carregadas."
+              : "Nenhum resultado para os filtros atuais."}
+          </p>
+        )}
+      </div>
+      <div className="bc-row bc-between">
+        <small aria-live="polite">
+          {rows.length} de {summary.total} {summary.total === 1 ? "nota" : "notas"} ·{" "}
+          {more
+            ? "Filtros aplicados às " + results.length + " notas carregadas."
+            : "Situação conforme os XMLs importados."}
+        </small>
+        {more && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => loadMore(40)}
+            disabled={status === "LoadingMore"}
+          >
+            {status === "LoadingMore" ? "Carregando…" : "Carregar mais notas"}
+          </Button>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function FiscalContent(props: FiscalProps) {
+  const summary = useQuery(api.fiscal.summary, { organizationId: props.organizationId })
+  const [panel, setPanel] = useState<"import" | "export">()
+  const [notice, setNotice] = useState("")
+  return (
+    <section className="bc-fiscal bc-stack">
+      <PageHeader
+        title="Notas fiscais"
+        description="Histórico de NF-e conforme os XMLs importados. A emissão está desativada."
+        action={
+          !panel && (
+            <div className="bc-row">
+              {!!summary?.total && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setNotice("")
+                    setPanel("export")
+                  }}
+                >
+                  <FileDown size={17} aria-hidden />
+                  Exportar mês
+                </Button>
+              )}
+              {props.canImport && (
+                <Button
+                  disabled={!summary}
+                  onClick={() => {
+                    setNotice("")
+                    setPanel("import")
+                  }}
+                >
+                  <FileUp size={17} aria-hidden />
+                  Importar XML
+                </Button>
+              )}
+            </div>
+          )
+        }
+      />
+      {summary ? (
+        <>
+          {panel === "export" && (
+            <ExportPanel
+              organizationId={props.organizationId}
+              onClose={() => setPanel(undefined)}
+            />
+          )}
+          {props.canImport && panel === "import" && (
+            <ImportPanel
+              organizationId={props.organizationId}
+              issuer={summary.issuer}
+              onClose={(message) => {
+                setNotice(message || "")
+                setPanel(undefined)
+              }}
+            />
+          )}
+          {notice && (
+            <p className="bc-row bc-alert" role="status">
+              <CircleCheck size={17} aria-hidden />
+              {notice}
+            </p>
+          )}
+          {summary.total > 0 && <Totals summary={summary} />}
+          <History {...props} summary={summary} />
+        </>
+      ) : (
+        <p role="status">Consultando notas fiscais…</p>
+      )}
+    </section>
+  )
+}
+
+export function FiscalWorkspace(props: FiscalProps) {
+  // A selected file and its preview must never follow the user into another company.
+  return <FiscalContent key={props.organizationId + String(props.canImport)} {...props} />
+}

@@ -7,6 +7,7 @@ import {
   ChartNoAxesCombined,
   CalendarClock,
   FileSpreadsheet,
+  FileCheck2,
   type LucideIcon,
   Wallet,
   Briefcase,
@@ -44,6 +45,7 @@ import {
   type FinanceTab,
 } from "@/lib/tenant/navigation"
 import { SupplyWorkspace } from "./supply-workspace"
+import { FiscalWorkspace } from "./fiscal-workspace"
 import { FullWorkspace } from "./full-workspace"
 import { CardsWorkspace } from "./cards-workspace"
 import { TaskQueue, OpsBell, OpsOverview } from "./ops-workspace"
@@ -76,6 +78,7 @@ const nav = [
   { key: "mercadolivre", name: "Mercado Livre", icon: Store, group: "Geral" },
   { key: "stock", name: "Estoque", icon: Boxes, group: "Operação" },
   { key: "receipts", name: "Recebimentos", icon: PackageCheck, group: "Operação" },
+  { key: "fiscal", name: "Notas fiscais", icon: FileCheck2, group: "Operação" },
   { key: "full", name: "Envios Full", icon: Truck, group: "Operação" },
   { key: "suppliers", name: "Fornecedores", icon: Building2, group: "Compras" },
   { key: "purchases", name: "Compras", icon: ShoppingCart, group: "Compras" },
@@ -160,6 +163,8 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
         section={activePage}
       />
     )
+  else if (activePage === "fiscal")
+    content = <FiscalWorkspace key={scope} organizationId={organizationId} canImport={managers} />
   else if (activePage === "cards" || activePage === "reimbursements")
     content = (
       <CardsWorkspace
@@ -177,7 +182,12 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
       />
     )
   else if (activePage === "queue")
-    content = <TaskQueue key={scope} organizationId={organizationId} />
+    content = (
+      <div className="bc-stack">
+        <TaskQueue key={scope} organizationId={organizationId} />
+        {managers && <FiscalShortcut organizationId={organizationId} />}
+      </div>
+    )
   else if (activePage === "finance")
     content = (
       <WorkspaceFinance
@@ -197,6 +207,7 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
           finance={canFinance}
           operations={managers}
         />
+        {managers && <FiscalShortcut organizationId={organizationId} />}
         {managers && <OpsOverview organizationId={organizationId} />}
         {canFinance && (
           <WorkspaceFinance key={organizationId} organizationId={organizationId} home />
@@ -207,11 +218,14 @@ export function Workspace({ module: requested, administrativeCategory }: Props) 
     content = <WorkspaceSettings key={organizationId} organizationId={organizationId} role={role} />
   else if (activePage === "administrative")
     content = (
-      <WorkspaceDocuments
-        key={`${scope}:${administrativeCategory ?? "all"}`}
-        organizationId={organizationId}
-        initialCategory={administrativeCategory}
-      />
+      <div className="bc-stack">
+        {canFinance && <FiscalShortcut organizationId={organizationId} archive />}
+        <WorkspaceDocuments
+          key={`${scope}:${administrativeCategory ?? "all"}`}
+          organizationId={organizationId}
+          initialCategory={administrativeCategory}
+        />
+      </div>
     )
   else if (activePage === "mercadolivre")
     content = (
@@ -370,5 +384,36 @@ function AppearanceToggle() {
     >
       <SunMoon size={18} />
     </Button>
+  )
+}
+
+function FiscalShortcut({
+  organizationId,
+  archive = false,
+}: {
+  organizationId: Id<"organizations">
+  archive?: boolean
+}) {
+  const stats = useQuery(api.fiscal.summary, { organizationId })
+  if (!stats || !stats.total) return null
+  const pending = stats.active - stats.matched
+  if (!archive && !pending) return null
+  return (
+    <Link href={routes.fiscal} className="bc-panel bc-row bc-between">
+      <span className="bc-row">
+        <FileCheck2 className="text-emerald-600" size={19} aria-hidden />
+        <strong>Notas fiscais</strong>
+        <span className="bc-subtle">
+          {archive
+            ? "XMLs de saída e cancelamentos"
+            : pending === 1
+              ? "1 nota ativa sem vínculo com pedido do ML"
+              : pending + " notas ativas sem vínculo com pedidos do ML"}
+        </span>
+      </span>
+      <span className="text-sm font-semibold underline">
+        {archive ? "Abrir arquivo fiscal" : "Conferir notas"}
+      </span>
+    </Link>
   )
 }

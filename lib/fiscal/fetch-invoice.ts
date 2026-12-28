@@ -1,0 +1,100 @@
+import { identifier, object } from "@/lib/mercadolivre/full-api"
+import { apiRoot, checkResponse, loader, SyncIssue } from "@/lib/mercadolivre/full-reader"
+import { parseFiscalUpload } from "./parse"
+
+const limit = 300 * 1024
+const numericId = /^[1-9]\d{0,23}$/
+
+async function readXml(response: Response) {
+  checkResponse(response)
+  if (
+    response.status !== 200 ||
+    !response.body ||
+    Number(response.headers.get("content-length")) > limit
+  )
+    throw new SyncIssue("Confira o tamanho do arquivo XML.")
+  const reader = response.body.getReader()
+  const bytes = new Uint8Array(limit)
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (size + value.length > limit) {
+      await reader.cancel()
+      throw new SyncIssue("O XML ultrapassa o limite de 300 KiB.")
+    }
+    bytes.set(value, size)
+    size += value.length
+  }
+  // The preview accepts a single original XML here, never a ZIP or a rendered document.
+  if (!size || bytes[0] === 0x50) throw new SyncIssue("XML não disponível.")
+  return bytes.slice(0, size)
+}
+
+export async function fetchInvoice(
+  token: string,
+  signal: AbortSignal,
+  orderId: string,
+  scope: { sellerId: string; issuer?: string },
+) {
+  const { sellerId } = scope
+  const invalid = new SyncIssue("Não foi possível confirmar a nota de venda no Faturador.")
+  if (!numericId.test(orderId) || !numericId.test(sellerId)) throw invalid
+  const load = loader(token, signal)
+  if (identifier((await load("/users/me")).id) !== sellerId) throw invalid
+  const order = await load("/orders/" + orderId)
+  if (
+    identifier(order.id) !== orderId ||
+    identifier(object(order.seller).id) !== sellerId ||
+    order.status === "cancelled" ||
+    order.status === "canceled"
+  )
+    throw invalid
+  const root = "/users/" + sellerId + "/invoices/"
+  const invoice = await load(root + "orders/" + orderId)
+  const attrs = object(invoice.attributes)
+  const issuer = object(invoice.issuer)
+  const id = identifier(invoice.id)
+  const cnpj = object(issuer.identifications).cnpj
+  const key = attrs.invoice_key
+  // Never issue a request to a URL from provider data. Even an absolute URL
+  // must agree exactly with the known endpoint for this seller and invoice.
+  const path = root + "documents/xml/" + id + "/authorized"
+  if (
+    !numericId.test(id) ||
+    typeof key !== "string" ||
+    !/^\d{6}[0-9A-Z]{12}\d{26}$/.test(key) ||
+    invoice.status !== "authorized" ||
+    (invoice.transaction_status != null && invoice.transaction_status !== "authorized") ||
+    object(invoice.fiscal_data).transaction_type !== "sale" ||
+    (attrs.invoice_source != null && attrs.invoice_source !== "internal") ||
+    (attrs.environment_type != null && attrs.environment_type !== "production") ||
+    (attrs.status_code != null && !["100", "150"].includes(String(attrs.status_code))) ||
+    attrs.cancellation_protocol != null ||
+    (invoice.order_id != null && identifier(invoice.order_id) !== orderId) ||
+    (invoice.seller_id != null && identifier(invoice.seller_id) !== sellerId) ||
+    (issuer.user_id != null && identifier(issuer.user_id) !== sellerId) ||
+    (cnpj != null && String(cnpj).replace(/[./-]/g, "") !== key.slice(6, 20)) ||
+    (scope.issuer && key.slice(6, 20) !== scope.issuer) ||
+    (attrs.xml_location !== path && attrs.xml_location !== apiRoot + path)
+  )
+    throw invalid
+
+  const bytes = await readXml(
+    await fetch(apiRoot + path, {
+      method: "GET",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+      headers: { Authorization: "Bearer " + token, Accept: "application/xml" },
+    }),
+  )
+  const [file] = parseFiscalUpload(bytes)
+  if (
+    file?.kind !== "invoice" ||
+    file.key !== key ||
+    (attrs.protocol != null && String(attrs.protocol) !== file.protocol)
+  )
+    throw invalid
+  return bytes
+}

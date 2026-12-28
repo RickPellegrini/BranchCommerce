@@ -14,6 +14,7 @@ export type WorkspacePage =
   | OperationsPage
   | "settings"
   | "home"
+  | "fiscal"
   | "finance"
   | "administrative"
   | "mercadolivre"
@@ -26,6 +27,7 @@ const sections: Record<OrganizationRole, ReadonlyArray<WorkspacePage>> = {
   finance: [
     "queue",
     "finance",
+    "fiscal",
     "cards",
     "reimbursements",
     "files",
@@ -45,6 +47,7 @@ export const routes = {
   administrative: "/administrativo",
   mercadolivre: "/mercado-livre",
   finance: "/financeiro",
+  fiscal: "/notas-fiscais",
   stock: "/estoque",
   receipts: "/recebimentos",
   suppliers: "/fornecedores",

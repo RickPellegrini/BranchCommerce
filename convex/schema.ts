@@ -1,3 +1,4 @@
+import { fiscalTables } from "./fiscalSchema"
 import { opsTables } from "./opsSchema"
 import { cardsTables, cardBillFields, cardTxFields } from "./cardsSchema"
 import { supplyTables } from "./supplySchema"
@@ -76,6 +77,7 @@ export default defineSchema({
   ...cardsTables,
   ...supplyTables,
   ...fullTables,
+  ...fiscalTables,
   shipmentCredits: defineTable({
     organizationId: v.id("organizations"),
     shipmentId: v.string(),
