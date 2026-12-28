@@ -1,8 +1,8 @@
-# Branch Hunter 0.9.29
+# Branch Hunter 0.9.30
 
-Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.29 no cabeçalho da calculadora.
+Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.30 no cabeçalho da calculadora.
 
-A versão 0.9.29 mantém a cor e a voltagem selecionadas ao conferir quantidades. A conferência de logística também pode validar a ficha de cada vendedor quando a lista não mostra o botão de compra. Se a verificação não puder começar, consulte o rodapé e o relatório de logística. Um traço na coluna de estoque significa que a quantidade ainda não foi confirmada.
+A versão 0.9.30 confere a voltagem mesmo quando o seletor usa o código do catálogo no endereço e a lista usa o valor em volts. Se as opções forem diferentes ou ambíguas, a extensão interrompe a comparação. A conferência de logística também pode validar a ficha de cada vendedor quando a lista não mostra o botão de compra. Se a verificação não puder começar, consulte o rodapé e o relatório de logística. Um traço na coluna de estoque significa que a quantidade ainda não foi confirmada.
 Para testar sem conta, abra **Demonstração** no ícone da extensão. O simulador e a busca usam exemplos locais identificados, sem consultar a empresa nem o Mercado Livre. A loja recebe o ZIP público de `node scripts/pack-branch-hunter-store.mjs`, sem o módulo de conferência de limites da conta piloto.
 
 Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.

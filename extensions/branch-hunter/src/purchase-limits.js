@@ -46,25 +46,76 @@
       .join(",")
   }
 
-  // Preserve explicit product options, e.g. 127 V. Only forward attribute
-  // pairs from this very catalog, never the source URL, referrer or filters.
-  function selectionFor(product) {
+  // ML can put the selected catalog ID in the picker URL instead of the
+  // displayed voltage. Never read a neighbour option, recommendation or title.
+  function voltageIn(doc) {
+    const values = new Set()
+    for (const title of doc.querySelectorAll(
+      ".ui-pdp-outside_variations__picker .ui-pdp-outside_variations__title",
+    )) {
+      if (title.closest("[hidden],[aria-hidden=true],.ui-recommendations,.ui-pdp-s-table__row"))
+        continue
+      const label = title.querySelector(".ui-pdp-outside_variations__title__label")
+      if (!/^(voltagem|tensão)\s*:?$/iu.test(label?.textContent.trim() || "")) continue
+      const value = title.querySelector(".ui-pdp-outside_variations__title__value")
+      const text = value?.textContent.trim() || ""
+      if (text) values.add(normalizeVoltage(text))
+    }
+    return values.size > 1 ? null : [...values][0] || ""
+  }
+  function normalizeVoltage(value) {
+    return value.replace(/^(\d{2,3})\s*v$/iu, "$1V")
+  }
+  const byCatalog = /^MLB\d+$/i
+  function options(value) {
+    const pairs = new Map()
+    if (!value) return pairs
+    if (value.length > 400) return null
+    for (const pair of value.split(",")) {
+      const match = pair.trim().match(/^([A-Z][A-Z_0-9]{0,55}):([\p{L}\p{N} .+/()_-]{1,100})$/u)
+      if (!match || pairs.has(match[1]) || !match[2].trim()) return null
+      const literal = match[2].trim()
+      pairs.set(match[1], match[1] === "VOLTAGE" ? normalizeVoltage(literal) : literal)
+    }
+    return pairs
+  }
+  function serialize(pairs) {
+    return [...pairs].map(([key, value]) => key + ":" + value).join(",")
+  }
+  // The initial request may not yet have a literal. In that case omit the
+  // unresolved picker parameters, then require a same-catalog product link.
+  // null rejects a comparison; "" is a valid selection without attributes.
+  function selectionFor(product, variant) {
     const current = new URL(location.href)
     if (
       current.origin !== origin ||
       !current.pathname.replace(/\/$/, "").endsWith("/p/" + product) ||
       current.searchParams.has("variation_id") ||
-      current.searchParams.getAll("attributes").length !== 1
+      current.searchParams.getAll("attributes").length > 1
     )
-      return ""
-    const value = current.searchParams.get("attributes")
-    return value &&
-      value.length <= 400 &&
-      value
-        .split(",")
-        .every((part) => /^[A-Z][A-Z_0-9]{0,55}:[\p{L}\p{N} .+/()_-]{1,100}$/u.test(part.trim()))
-      ? value
-      : ""
+      return null
+    const selected = options(current.searchParams.get("attributes"))
+    const confirmed = options(variant)
+    if (!selected || !confirmed) return null
+    if ([...confirmed.values()].some((value) => byCatalog.test(value))) return null
+    for (const [key, value] of selected) {
+      if (byCatalog.test(value)) {
+        if (
+          key !== "VOLTAGE" ||
+          value !== product ||
+          current.searchParams.getAll("picker").length !== 1 ||
+          current.searchParams.get("picker") !== "true"
+        )
+          return null
+        const displayed = voltageIn(document)
+        if (displayed === null) return null
+        const literal = displayed || confirmed.get(key)
+        if (!literal || !/^(?:\d{2,3}V|bivolt)$/iu.test(literal)) return null
+        selected.set(key, literal)
+      }
+      if (variant !== undefined && confirmed.get(key) !== selected.get(key)) return null
+    }
+    return serialize(selected)
   }
 
   // Desktop ML renders both the compact and wide navigation. Compare
@@ -98,7 +149,12 @@
     let variant = ""
     if (heads.length) {
       const url = new URL(heads[0].getAttribute("href"), origin)
-      if (url.origin !== origin || !url.pathname.replace(/\/$/, "").endsWith("/p/" + product))
+      if (
+        url.origin !== origin ||
+        url.username ||
+        url.password ||
+        !url.pathname.replace(/\/$/, "").endsWith("/p/" + product)
+      )
         return null
       variant = attributes(url)
       if (variant === null) return null
@@ -175,9 +231,8 @@
     const here = new URL(location.href)
     const path = here.pathname.replace(/\/$/, "")
     const root = "/p/" + product
-    const selected = selectionFor(product)
-    if (!path.endsWith(root) || attributes(here) === null) return null
-    if (attributes(here) && base.variant !== attributes(here)) return null
+    const selected = selectionFor(product, base.variant)
+    if (selected === null) return null
     const states = new Map()
     for (const row of rows) {
       const card = base.cards.get(row.itemId)

@@ -56,15 +56,17 @@
       if (url.searchParams.has("variation_id") || url.searchParams.getAll("attributes").length > 1)
         continue
       const option = url.searchParams.get("attributes") || ""
-      const selected = current.searchParams.get("attributes")
-      if (variant && option.split(",").sort().join(",") !== variant) continue
-      if (selected && option.split(",").sort().join(",") !== selected.split(",").sort().join(","))
-        continue
+      const key = option
+        .split(",")
+        .map((part) => part.trim())
+        .sort()
+        .join(",")
+      if (variant && key !== variant) continue
+      if (globalThis.BranchPurchaseLimits?.selectionFor(product, key) == null) continue
       // Do not propagate referral, session or navigation parameters.
       const dest = new URL(url.pathname, origin)
       if (dest.origin !== origin) continue
       if (option) dest.searchParams.set("attributes", option)
-      const key = option.split(",").sort().join(",")
       if (!targets.has(key) || dest.pathname === current.pathname) targets.set(key, dest.href)
     }
     return targets.size === 1 ? [...targets.values()][0] : null
