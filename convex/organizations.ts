@@ -33,6 +33,41 @@ const roleValidator = v.union(
 type OrganizationRole = Doc<"organizationMembers">["role"]
 type TenantCtx = QueryCtx | MutationCtx
 
+const roleName: Record<OrganizationRole, string> = {
+  owner: "Proprietário",
+  admin: "Administrador",
+  finance: "Financeiro",
+  stock: "Estoque",
+  purchasing: "Compras",
+  operator: "Operador comercial",
+  viewer: "Somente leitura",
+}
+async function logTeamChange(
+  ctx: MutationCtx,
+  authUserId: string,
+  organizationId: Id<"organizations">,
+  action: string,
+  target: { role: OrganizationRole; normalizedEmail?: string; email?: string },
+  next?: OrganizationRole,
+) {
+  const address = target.normalizedEmail || target.email
+  const reason = [
+    address?.slice(0, 254),
+    roleName[target.role],
+    next && next !== target.role ? "→ " + roleName[next] : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  await ctx.db.insert("platformSupportLog", {
+    authUserId,
+    organizationId,
+    action,
+    reason,
+    source: "team",
+    at: Date.now(),
+  })
+}
+
 function slugify(value: string) {
   return value
     .trim()
@@ -249,6 +284,13 @@ export const acceptPendingInvitations = mutation({
         acceptedAt: now,
         updatedAt: now,
       })
+      await logTeamChange(
+        ctx,
+        user.authUserId,
+        invitation.organizationId,
+        "Convite aceito",
+        invitation,
+      )
       acceptedOrganizations.push(invitation.organizationId)
     }
 
@@ -396,6 +438,14 @@ export const addMember = internalMutation({
     if (existing) {
       assertManageableRole(actor.role, existing.role)
       await ensureNotLastOwner(ctx, existing, args.role)
+      await logTeamChange(
+        ctx,
+        actor.authUserId,
+        args.organizationId,
+        "Membro atualizado",
+        existing,
+        args.role,
+      )
       await ctx.db.patch(existing._id, {
         email: args.email ?? existing.email,
         normalizedEmail: normalizedEmail ?? existing.normalizedEmail,
@@ -406,6 +456,7 @@ export const addMember = internalMutation({
       return existing._id
     }
 
+    await logTeamChange(ctx, actor.authUserId, args.organizationId, "Membro adicionado", args)
     return await ctx.db.insert("organizationMembers", {
       organizationId: args.organizationId,
       authUserId: args.authUserId,
@@ -453,6 +504,14 @@ export const inviteMember = mutation({
       .first()
 
     if (existingInvitation) {
+      await logTeamChange(
+        ctx,
+        activeOrg.authUserId,
+        args.organizationId,
+        "Convite atualizado",
+        existingInvitation,
+        args.role,
+      )
       await ctx.db.patch(existingInvitation._id, {
         email: args.email.trim(),
         role: args.role,
@@ -462,6 +521,7 @@ export const inviteMember = mutation({
       return existingInvitation._id
     }
 
+    await logTeamChange(ctx, activeOrg.authUserId, args.organizationId, "Convite criado", args)
     return await ctx.db.insert("organizationInvitations", {
       organizationId: args.organizationId,
       email: args.email.trim(),
@@ -508,6 +568,13 @@ export const cancelInvitation = mutation({
     assertManageableRole(actor.role, invitation.role)
 
     if (invitation.status !== "pending") return invitation._id
+    await logTeamChange(
+      ctx,
+      actor.authUserId,
+      invitation.organizationId,
+      "Convite cancelado",
+      invitation,
+    )
     await ctx.db.patch(invitation._id, { status: "cancelled", updatedAt: Date.now() })
     return invitation._id
   },
@@ -525,6 +592,15 @@ export const updateMemberRole = mutation({
     assertManageableRole(actor.role, membership.role)
     assertManageableRole(actor.role, args.role)
     await ensureNotLastOwner(ctx, membership, args.role)
+    if (membership.role !== args.role)
+      await logTeamChange(
+        ctx,
+        actor.authUserId,
+        membership.organizationId,
+        "Cargo alterado",
+        membership,
+        args.role,
+      )
     await ctx.db.patch(membership._id, { role: args.role, updatedAt: Date.now() })
     return membership._id
   },
@@ -544,6 +620,14 @@ export const disableMember = mutation({
     }
 
     await ensureNotLastOwner(ctx, membership)
+    if (membership.status !== "disabled")
+      await logTeamChange(
+        ctx,
+        actor.authUserId,
+        membership.organizationId,
+        "Membro desativado",
+        membership,
+      )
     await ctx.db.patch(membership._id, { status: "disabled", updatedAt: Date.now() })
     return membership._id
   },

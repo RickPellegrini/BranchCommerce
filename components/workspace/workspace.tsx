@@ -18,7 +18,7 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import extensionManifest from "@/extensions/branch-hunter/manifest.json"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -77,6 +77,23 @@ export function Workspace({
       : "skip",
   )
   const setActive = useMutation(api.organizations.setActive)
+  const visit = useMutation(api.platformConsole.visit)
+  const visitedOrg = current?.organization._id
+  const visitor = current?.membership._id
+  useEffect(() => {
+    if (!visitedOrg || !visitor) return
+    let last = 0
+    function record() {
+      if (document.hidden || !visitedOrg || Date.now() - last < 600000) return
+      last = Date.now()
+      void visit({ organizationId: visitedOrg }).catch(() => {
+        last = 0
+      })
+    }
+    record()
+    document.addEventListener("visibilitychange", record)
+    return () => document.removeEventListener("visibilitychange", record)
+  }, [visit, visitedOrg, visitor])
   const [openMenu, setMenu] = useState(false)
   const [error, setError] = useState("")
   const [switching, setSwitching] = useState(false)

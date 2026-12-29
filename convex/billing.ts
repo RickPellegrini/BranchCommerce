@@ -1,4 +1,6 @@
-import { identify, metrics, profileFor } from "./onboarding"
+import { logSupport } from "./platformOrganizations"
+import { identify, profileFor } from "./onboarding"
+import { platformBillingSummary } from "./platformAccountHelpers"
 import {
   mailCheckout,
   mailPayment,
@@ -516,6 +518,7 @@ export const schedule = mutation({
     await wake(ctx, c._id, startsAt)
     await wake(ctx, c._id, until)
     await audit(ctx, id, "schedule." + startsAt, c.reference, user.authUserId)
+    await logSupport(ctx, user.authUserId, id, "Início da mentoria agendado")
   },
 })
 export const grant = mutation({
@@ -546,6 +549,15 @@ export const grant = mutation({
     })
     if (plan) await wake(ctx, grantId, until)
     await audit(ctx, id, plan ? "grant." + plan : "grant.revoked", undefined, user.authUserId)
+    await logSupport(
+      ctx,
+      user.authUserId,
+      id,
+      plan
+        ? "Acesso temporário concedido · " + (plan === "gestao" ? "Gestão" : "Hunter")
+        : "Acesso temporário revogado",
+      reason.trim(),
+    )
   },
 })
 export const coupon = mutation({
@@ -584,47 +596,62 @@ export const coupon = mutation({
   },
 })
 export const overview = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { company: v.optional(v.string()), couponsOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { company, couponsOnly }) => {
     await requirePlatformAdmin(ctx)
     const env = environment()
+    const scoped = company !== undefined
+    // A malformed or removed company must never fall back to all customers.
+    const target =
+      scoped && company.length < 128 ? ctx.db.normalizeId("organizations", company) : null
+    const org = target ? await ctx.db.get("organizations", target) : null
     const [orgs, receipts, offers] = await Promise.all([
-      ctx.db
-        .query("organizations")
-        .withIndex("by_status", (q) => q.eq("status", "active"))
-        .take(151),
-      ctx.db
-        .query("billingPayments")
-        .withIndex("by_env", (q) => q.eq("env", env))
-        .order("desc")
-        .take(101),
-      ctx.db
-        .query("billingCoupons")
-        .withIndex("by_code", (q) => q.eq("env", env))
-        .take(101),
+      couponsOnly
+        ? []
+        : scoped
+          ? org
+            ? [org]
+            : []
+          : ctx.db
+              .query("organizations")
+              .withIndex("by_status", (q) => q.eq("status", "active"))
+              .take(151),
+      couponsOnly
+        ? []
+        : scoped
+          ? org
+            ? ctx.db
+                .query("billingPayments")
+                .withIndex("by_org", (q) => q.eq("env", env).eq("organizationId", org._id))
+                .order("desc")
+                .take(101)
+            : []
+          : ctx.db
+              .query("billingPayments")
+              .withIndex("by_env", (q) => q.eq("env", env))
+              .order("desc")
+              .take(101),
+      scoped
+        ? []
+        : ctx.db
+            .query("billingCoupons")
+            .withIndex("by_code", (q) => q.eq("env", env))
+            .take(101),
     ])
+    const now = Date.now()
     const companies = await Promise.all(
-      orgs.slice(0, 150).map(async (o) => {
-        const info = await summary(ctx, o._id)
-        const { plan, status, startsAt, until, amountCents, renewing, grantedUntil } = info
-        return {
-          onboarding: await metrics(ctx, o, info),
-          organizationId: o._id,
-          name: o.name,
-          plan,
-          status,
-          startsAt,
-          until,
-          amountCents,
-          renewing,
-          grantedUntil,
-        }
-      }),
+      orgs.slice(0, 150).map(async (o) => ({
+        organizationId: o._id,
+        name: o.name,
+        suspended: o.status !== "active",
+        ...(await platformBillingSummary(ctx, o, now)),
+      })),
     )
     const payments = await Promise.all(
       receipts.slice(0, 100).map(async (p) => ({
         ...receipt(p),
-        name: (await ctx.db.get(p.organizationId))?.name ?? "Empresa removida",
+        at: p.status === "approved" ? (p.approvedAt ?? p.updatedAt) : p.updatedAt,
+        name: org?.name ?? (await ctx.db.get(p.organizationId))?.name ?? "Empresa removida",
       })),
     )
     return {

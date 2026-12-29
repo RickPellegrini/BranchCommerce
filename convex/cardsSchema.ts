@@ -82,7 +82,13 @@ export const cardsTables = {
     .index("by_organization", ["organizationId"])
     .index("by_org_archived", ["organizationId", "archived"])
     .index("by_organization_and_alias", ["organizationId", "alias"])
-    .index("by_organization_and_holder", ["organizationId", "holder"]),
+    .index("by_organization_and_holder", ["organizationId", "holder"])
+    .index("by_organization_and_holder_and_payer_and_archived", [
+      "organizationId",
+      "holder",
+      "payer",
+      "archived",
+    ]),
   cardCycles: defineTable({
     ...card,
     month: v.string(),

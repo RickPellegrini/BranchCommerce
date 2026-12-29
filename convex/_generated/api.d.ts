@@ -49,6 +49,7 @@ import type * as onboardingSchema from "../onboardingSchema.js";
 import type * as organizations from "../organizations.js";
 import type * as payables from "../payables.js";
 import type * as pix from "../pix.js";
+import type * as platformConsole from "../platformConsole.js";
 import type * as platformOrganizations from "../platformOrganizations.js";
 import type * as privateFileMigration from "../privateFileMigration.js";
 import type * as privateFiles from "../privateFiles.js";
@@ -117,6 +118,7 @@ declare const fullApi: ApiFromModules<{
   organizations: typeof organizations;
   payables: typeof payables;
   pix: typeof pix;
+  platformConsole: typeof platformConsole;
   platformOrganizations: typeof platformOrganizations;
   privateFileMigration: typeof privateFileMigration;
   privateFiles: typeof privateFiles;

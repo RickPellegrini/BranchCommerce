@@ -102,7 +102,20 @@ export default defineSchema({
     authUserId: v.string(),
     organizationId: v.id("organizations"),
     at: v.number(),
-  }).index("by_time", ["at"]),
+    action: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    source: v.optional(v.literal("team")),
+  })
+    .index("by_time", ["at"])
+    .index("by_organization_and_at", ["organizationId", "at"]),
+  memberVisits: defineTable({
+    organizationId: v.id("organizations"),
+    memberId: v.id("organizationMembers"),
+    name: v.optional(v.string()),
+    lastAccessAt: v.number(),
+  })
+    .index("by_member", ["memberId"])
+    .index("by_organization", ["organizationId"]),
   organizations: defineTable({
     name: v.string(),
     slug: v.string(),

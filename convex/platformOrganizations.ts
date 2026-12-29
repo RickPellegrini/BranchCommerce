@@ -1,7 +1,8 @@
 import { v } from "convex/values"
 
-import type { Doc } from "./_generated/dataModel"
-import { mutation, query, type QueryCtx } from "./_generated/server"
+import { getBranchOrganizationId } from "./branchOrganization"
+import type { Doc, Id } from "./_generated/dataModel"
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server"
 import {
   eligiblePlatformOwner,
   isPlatformAdminUser,
@@ -59,45 +60,65 @@ export const activateOwner = mutation({
     return true
   },
 })
+export function platformCompany(organization: Doc<"organizations">) {
+  return organization.isPlatform === true || organization._id === getBranchOrganizationId()
+}
+
+export async function logSupport(
+  ctx: MutationCtx,
+  authUserId: string,
+  organizationId: Id<"organizations">,
+  action: string,
+  reason?: string,
+) {
+  await ctx.db.insert("platformSupportLog", {
+    authUserId,
+    organizationId,
+    at: Date.now(),
+    action,
+    reason,
+  })
+}
+
+export async function organizationCosts(ctx: QueryCtx, org: Doc<"organizations">) {
+  const organizationId = org._id
+  const rule = await ctx.db
+    .query("marketplaceCostDefaults")
+    .withIndex("by_org_date", (q) => q.eq("organizationId", organizationId))
+    .order("desc")
+    .first()
+  const account = await ctx.db
+    .query("mercadoLivreAccounts")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+    .first()
+  const rows = await ctx.db
+    .query("productCostVersions")
+    .withIndex("by_org_item_date", (q) => q.eq("organizationId", organizationId))
+    .take(501)
+  return {
+    name: org.name,
+    linked: !!account,
+    rule: rule
+      ? {
+          since: rule.validFrom,
+          pack: rule.packaging,
+          full: rule.packagingFull ?? rule.packaging,
+          tax: rule.taxRate ?? null,
+          flex: rule.flexCost ?? null,
+        }
+      : null,
+    items: new Set(rows.map((r) => r.itemId)).size,
+    partial: rows.length > 500,
+  }
+}
 export const inspectCosts = mutation({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {
     const admin = await requirePlatformAdmin(ctx)
     const org = await ctx.db.get(organizationId)
     if (!org) throw new Error("Empresa não encontrada.")
-    const rule = await ctx.db
-      .query("marketplaceCostDefaults")
-      .withIndex("by_org_date", (q) => q.eq("organizationId", organizationId))
-      .order("desc")
-      .first()
-    const account = await ctx.db
-      .query("mercadoLivreAccounts")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-      .first()
-    const rows = await ctx.db
-      .query("productCostVersions")
-      .withIndex("by_org_item_date", (q) => q.eq("organizationId", organizationId))
-      .take(501)
-    await ctx.db.insert("platformSupportLog", {
-      authUserId: admin.authUserId,
-      organizationId,
-      at: Date.now(),
-    })
-    return {
-      name: org.name,
-      linked: !!account,
-      rule: rule
-        ? {
-            since: rule.validFrom,
-            pack: rule.packaging,
-            full: rule.packagingFull ?? rule.packaging,
-            tax: rule.taxRate ?? null,
-            flex: rule.flexCost ?? null,
-          }
-        : null,
-      items: new Set(rows.map((r) => r.itemId)).size,
-      partial: rows.length > 500,
-    }
+    await logSupport(ctx, admin.authUserId, organizationId, "Diagnóstico de custos consultado")
+    return organizationCosts(ctx, org)
   },
 })
 
@@ -160,38 +181,49 @@ export const createCustomerWithOwnerInvite = mutation({
       updatedAt: now,
     })
 
+    await logSupport(
+      ctx,
+      admin.authUserId,
+      organizationId,
+      "Empresa criada com convite ao proprietário",
+    )
     return { organizationId, invitationId }
   },
 })
 
+// A suspension is a local access decision. It must neither mutate contracts nor
+// resurrect archived accounts. Reject stale confirmations from another tab.
+const changeArgs = { organizationId: v.id("organizations"), reason: v.optional(v.string()) }
+async function changeStatus(
+  ctx: MutationCtx,
+  { organizationId, reason }: { organizationId: Id<"organizations">; reason?: string },
+  status: "active" | "suspended",
+) {
+  const admin = await requirePlatformAdmin(ctx)
+  const org = await ctx.db.get(organizationId)
+  if (!org) throw new Error("Empresa não encontrada.")
+  if (platformCompany(org))
+    throw new Error("Não é possível alterar a situação da empresa da plataforma.")
+  if (org.status !== (status === "active" ? "suspended" : "active"))
+    throw new Error("A situação da empresa mudou. Confira o cadastro.")
+  const note = reason?.trim() ?? ""
+  if (note.length < 5 || note.length > 300)
+    throw new Error("Informe um motivo com 5 a 300 caracteres.")
+  await ctx.db.patch(organizationId, { status, updatedAt: Date.now() })
+  await logSupport(
+    ctx,
+    admin.authUserId,
+    organizationId,
+    status === "active" ? "Empresa reativada" : "Empresa suspensa",
+    note,
+  )
+  return organizationId
+}
 export const suspendOrganization = mutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, args) => {
-    await requirePlatformAdmin(ctx)
-    const organization = await ctx.db.get(args.organizationId)
-    if (!organization) throw new Error("Organizacao nao encontrada.")
-    if (organization.isPlatform)
-      throw new Error("A organizacao da plataforma nao pode ser suspensa.")
-
-    await ctx.db.patch(args.organizationId, {
-      status: "suspended",
-      updatedAt: Date.now(),
-    })
-    return args.organizationId
-  },
+  args: changeArgs,
+  handler: (ctx, args) => changeStatus(ctx, args, "suspended"),
 })
-
 export const reactivateOrganization = mutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, args) => {
-    await requirePlatformAdmin(ctx)
-    const organization = await ctx.db.get(args.organizationId)
-    if (!organization) throw new Error("Organizacao nao encontrada.")
-
-    await ctx.db.patch(args.organizationId, {
-      status: "active",
-      updatedAt: Date.now(),
-    })
-    return args.organizationId
-  },
+  args: changeArgs,
+  handler: (ctx, args) => changeStatus(ctx, args, "active"),
 })

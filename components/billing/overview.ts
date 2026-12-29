@@ -8,6 +8,9 @@ export type EmailReport = BillingOverview["mail"]
 
 export type Company = {
   onboarding?: BillingOverview["companies"][number]["onboarding"]
+  paymentStatus?: BillingOverview["companies"][number]["paymentStatus"]
+  renewalStatus?: BillingOverview["companies"][number]["renewalStatus"]
+  suspended?: boolean
   organizationId: Id<"organizations">
   name: string
   plan: Plan | null
@@ -40,14 +43,25 @@ export function endingSoon(company: Company, now: number) {
 }
 
 export function totals(companies: Company[], now: number) {
-  const paid = companies.filter((c) => c.status === "active" && (!c.until || c.until > now))
-  const recurring = paid.filter((c) => c.renewing && (c.plan === "gestao" || c.plan === "hunter"))
+  const paid = companies.filter(
+    (c) =>
+      !c.suspended &&
+      c.status === "active" &&
+      (!c.until || c.until > now) &&
+      (!c.paymentStatus || c.paymentStatus === "approved"),
+  )
+  const recurring = paid.filter(
+    (c) =>
+      c.renewing &&
+      (!c.renewalStatus || c.renewalStatus === "authorized") &&
+      (c.plan === "gestao" || c.plan === "hunter"),
+  )
   const mrr = recurring.reduce((sum, c) => sum + (c.amountCents ?? 0), 0)
   return {
     mrr,
     arr: mrr * 12,
-    hunter: paid.filter((c) => c.plan === "hunter").length,
-    gestao: paid.filter((c) => c.plan === "gestao").length,
+    hunter: recurring.filter((c) => c.plan === "hunter").length,
+    gestao: recurring.filter((c) => c.plan === "gestao").length,
     mentoring: paid.filter((c) => c.plan === "mentoria").length,
     ending: companies.filter((c) => endingSoon(c, now)).length,
     late: companies.filter((c) => c.status === "late").length,
@@ -93,7 +107,7 @@ export const activationFilters = {
   unknown: "Sem histórico de visitas",
   requested: "Data sugerida para confirmar",
   cancelled: "Contrato cancelado",
-  paid: "Com pagamento aprovado",
+  paid: "Com pagamento aprovado no histórico",
   used: "Pagou e usou",
   complete: "Pagou, usou e concluiu",
 }
