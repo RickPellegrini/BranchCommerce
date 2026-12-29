@@ -8,6 +8,7 @@ import { selectProductCost } from "../lib/mercadolivre/product-costs"
 import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
 import { businessDay } from "../lib/finance/payment-calendar"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
+import { workspaceMlAccount } from "./integrationAccess"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -1627,6 +1628,126 @@ export const saveProductCosts = mutation({
           })
       }
     }
+  },
+})
+
+// Fill only the interval before the first known price. Recheck all versions in
+// the insert transaction so another edit or receipt invalidates a stale preview.
+export const fillMissingPurchaseCosts = mutation({
+  args: {
+    organizationId: v.id("organizations"),
+    entries: v.array(
+      v.object({
+        itemId: v.string(),
+        sku: v.string(),
+        validFrom: v.string(),
+        unitCost: v.number(),
+      }),
+    ),
+  },
+  returns: v.object({ inserted: v.number(), skipped: v.number() }),
+  handler: async (ctx, args) => {
+    const { organizationId } = await requireOrgPermission(
+      ctx,
+      "finance:manage",
+      args.organizationId,
+    )
+    const { entries } = args
+    if (
+      !entries.length ||
+      entries.length > 50 ||
+      new Set(entries.map((e) => e.itemId)).size !== entries.length
+    )
+      throw new ConvexError("Selecione de 1 a 50 anúncios diferentes.")
+    const today = businessDay()
+    for (const { itemId, sku, validFrom, unitCost } of entries) {
+      if (
+        !/^MLB[1-9]\d{0,19}$/.test(itemId) ||
+        !sku.trim() ||
+        sku.length > 128 ||
+        !/^20\d\d-\d\d-\d\d$/.test(validFrom) ||
+        !Number.isFinite(Date.parse(validFrom)) ||
+        new Date(validFrom).toISOString().slice(0, 10) !== validFrom ||
+        validFrom > today ||
+        !Number.isFinite(unitCost) ||
+        unitCost <= 0 ||
+        unitCost > 1e8 ||
+        Math.round(unitCost * 100) / 100 !== unitCost
+      )
+        throw new ConvexError(
+          "Confira o anúncio, o SKU, a data e o custo positivo com até duas casas decimais.",
+        )
+    }
+    const sellerId = (await workspaceMlAccount(ctx, organizationId))?.mlUserId
+    let inserted = 0
+    for (const { itemId, sku, validFrom, unitCost } of entries) {
+      const key = sku.trim().toUpperCase()
+      const [manual, automatic, links] = await Promise.all([
+        ctx.db
+          .query("productCostVersions")
+          .withIndex("by_org_item_date", (q) =>
+            q.eq("organizationId", organizationId).eq("itemId", itemId),
+          )
+          .take(101),
+        ctx.db
+          .query("supplyCostVersions")
+          .withIndex("by_organizationId_and_itemId", (q) =>
+            q.eq("organizationId", organizationId).eq("itemId", itemId),
+          )
+          .take(101),
+        sellerId
+          ? ctx.db
+              .query("fullLinks")
+              .withIndex("by_organizationId_and_sellerId_and_itemId_and_variationId", (q) =>
+                q
+                  .eq("organizationId", organizationId)
+                  .eq("sellerId", sellerId)
+                  .eq("itemId", itemId),
+              )
+              .take(2)
+          : [],
+      ])
+      // Never infer a simple listing from truncated history or a variant.
+      if (
+        manual.length > 100 ||
+        automatic.length > 100 ||
+        manual.some(
+          (r) => r.validFrom <= validFrom || (r.sku && r.sku.trim().toUpperCase() !== key),
+        ) ||
+        automatic.some(
+          (r) =>
+            r.pending ||
+            r.detached ||
+            r.variationId ||
+            r.sku.trim().toUpperCase() !== key ||
+            businessDay(new Date(r.effectiveAt)) <= validFrom,
+        ) ||
+        links.length > 1 ||
+        links[0]?.variationId ||
+        links[0]?.issue
+      )
+        continue
+      if (links[0]) {
+        const product = await ctx.db.get(links[0].productId)
+        if (
+          !product ||
+          product.organizationId !== organizationId ||
+          product.pendingCost ||
+          product.sku.trim().toUpperCase() !== key
+        )
+          continue
+      }
+      await ctx.db.insert("productCostVersions", {
+        organizationId,
+        itemId,
+        sku: sku.trim(),
+        validFrom,
+        unitCost,
+        updatedAt: Date.now(),
+      })
+      inserted++
+    }
+    return { inserted, skipped: entries.length - inserted }
   },
 })
 

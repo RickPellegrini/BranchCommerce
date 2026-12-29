@@ -33,7 +33,14 @@ export function WorkspaceFinance({
   const params = useSearchParams()
   const due = params.get("due") === "1"
   const currentMonth = today().slice(0, 7)
-  const [selectedMonth, setMonth] = useState(currentMonth)
+  const requestedMonth = !home && tab === "dre" ? params.get("month") : null
+  const [selectedMonth, setMonth] = useState(
+    requestedMonth &&
+      /^20\d{2}-(0[1-9]|1[0-2])$/.test(requestedMonth) &&
+      requestedMonth <= currentMonth
+      ? requestedMonth
+      : currentMonth,
+  )
   const maxMonth = tab === "cash" ? "2099-12" : currentMonth
   const month = selectedMonth > maxMonth ? maxMonth : selectedMonth
   const [year, mm] = month.split("-").map(Number)
@@ -176,6 +183,7 @@ export function WorkspaceFinance({
           home={home}
           canConfigure={canConfigure}
           dre={tab === "dre"}
+          showListingCosts={requestedMonth === month && params.get("custos") === "1"}
         />
       )}
       {!home && tab === "cash" && (

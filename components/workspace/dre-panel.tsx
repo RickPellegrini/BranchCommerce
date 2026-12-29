@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery } from "convex/react"
 import {
   CircleCheck,
@@ -24,6 +24,7 @@ import {
   type SalesStatement,
 } from "@/lib/finance/dre-statement"
 import { Button } from "./primitives"
+import { MissingPurchaseCosts } from "./missing-purchase-costs"
 import { money } from "./workspace-finance"
 
 type Scope = { organizationId: Id<"organizations">; month: string }
@@ -148,13 +149,30 @@ export function DrePanel({
   month,
   statement,
   summary,
-}: Scope & { statement: SalesStatement; summary: WorkspaceSalesSummary }) {
+  showListingCosts,
+  onCostsSaved,
+}: Scope & {
+  onCostsSaved?: (notice: string) => void
+  statement: SalesStatement
+  summary: WorkspaceSalesSummary
+  showListingCosts?: boolean
+}) {
   const cash = useCash({ organizationId, month })
   const save = useMutation(api.finance.saveDreSelection)
   const [draft, setDraft] = useState<Draft>()
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState("")
   const [compare, setCompare] = useState(false)
+  const listings = useRef<HTMLDetailsElement>(null)
+  const focusListings =
+    !!showListingCosts && !!cash && !!summary.productCosts?.missingByListing?.length
+  useEffect(() => {
+    const section = listings.current
+    if (!focusListings || !section) return
+    section.open = true
+    section.querySelector("summary")?.focus({ preventScroll: true })
+    section.scrollIntoView?.({ block: "start" })
+  }, [focusListings])
   if (!cash) return <p role="status">Conferindo o caixa…</p>
   const audit = cash.reconciliation
   const selection = draft?.groups ?? audit?.selected ?? []
@@ -305,7 +323,7 @@ export function DrePanel({
         </div>
       )}
       {!!coverage?.missingByListing?.length && (
-        <details className="bc-panel min-w-0">
+        <details className="bc-panel min-w-0 scroll-mt-20" ref={listings}>
           <summary className="cursor-pointer font-semibold">
             Custos de compra a conferir ({coverage.missingByListing.length})
           </summary>
@@ -358,6 +376,17 @@ export function DrePanel({
               </tbody>
             </table>
           </div>
+          {onCostsSaved && summary.complete && summary.financial.complete && (
+            <div>
+              <MissingPurchaseCosts
+                key={organizationId + ":" + month}
+                organizationId={organizationId}
+                month={month}
+                gaps={coverage.missingByListing}
+                onSaved={onCostsSaved}
+              />
+            </div>
+          )}
           <Link href="/mercado-livre?tab=listings" className="mt-3 inline-block text-sm underline">
             Abrir Anúncios
           </Link>

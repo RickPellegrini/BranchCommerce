@@ -1,7 +1,7 @@
 "use client"
-import { settingsHref } from "@/lib/tenant/navigation"
+import { routes, settingsHref } from "@/lib/tenant/navigation"
 import { DrePanel } from "./dre-panel"
-import { salesStatement } from "@/lib/finance/dre-statement"
+import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
 import { HelpHint } from "./help-hint"
 import { Fragment, useEffect, useState } from "react"
 import Link from "next/link"
@@ -16,6 +16,7 @@ import {
   ChartPie,
   Trophy,
   CircleCheck,
+  CircleAlert,
   Wallet,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -36,7 +37,131 @@ type RevenueProps = {
   home: boolean
   canConfigure: boolean
   dre?: boolean
+  showListingCosts?: boolean
 }
+function RevenueNotice({
+  summary,
+  statement,
+  home,
+  canConfigure,
+}: {
+  summary: WorkspaceSalesSummary
+  statement: SalesStatement
+  home: boolean
+  canConfigure: boolean
+}) {
+  const { financial, productCosts: coverage, month } = summary
+  const { missingCosts, conflicts, profit } = statement
+  const gaps = coverage?.missingByListing ?? []
+  // One listing can have many variations. An order may contain more than one listing.
+  const listings = new Set(gaps.map((item) => item.itemId)).size
+  const uncovered = coverage ? coverage.delivered - coverage.covered : 0
+  const sync = !summary.complete || !summary.monetaryComplete || !financial.complete
+  const pending = profit == null
+  if (home && !pending) return null
+  const otherCosts = missingCosts
+    .map((item) => item.label)
+    .filter((label) => !(label === "Mercadorias" && uncovered > 0) && !conflicts.includes(label))
+  const link = routes.finance + "?tab=dre&month=" + month + (listings ? "&custos=1" : "")
+  return (
+    <section
+      className="bc-panel flex flex-wrap items-center justify-between gap-3"
+      aria-label="Conferência do resultado"
+    >
+      <div className="min-w-0 flex-1 basis-72 space-y-1" role="status">
+        <h2 className="flex items-center gap-2 font-semibold">
+          {pending ? (
+            <CircleAlert
+              aria-hidden
+              size={17}
+              className="shrink-0 text-amber-700 dark:text-amber-400"
+            />
+          ) : (
+            <CircleCheck aria-hidden size={17} />
+          )}
+          {pending ? "Resultado em apuração" : "Custos dos produtos"}
+        </h2>
+        {sync && (
+          <p>
+            {financial.unknown > 0
+              ? financial.unknown === 1
+                ? "Falta confirmar o envio de 1 pedido no Mercado Livre."
+                : `Falta confirmar o envio de ${financial.unknown} pedidos no Mercado Livre.`
+              : "A consulta das vendas está incompleta."}{" "}
+            Atualize para conferir os totais.
+          </p>
+        )}
+        {coverage && uncovered > 0 ? (
+          <>
+            <p className="font-medium">
+              {uncovered} de {coverage.delivered} pedidos entregues sem custo de compra confirmado
+              {listings > 0 && (listings === 1 ? " · 1 anúncio" : ` · ${listings} anúncios`)}
+            </p>
+            <p className="bc-subtle">
+              Confira a vigência nos anúncios ativos e pausados. Cada venda usa o custo válido na
+              data do pedido.
+            </p>
+          </>
+        ) : (
+          coverage &&
+          !sync &&
+          (!home || pending) && (
+            <p className="bc-subtle">
+              {coverage.covered} de {coverage.delivered} pedidos entregues com custo de compra
+              confirmado.
+            </p>
+          )
+        )}
+        {!!coverage?.pendingDays?.length && (
+          <p>Valide o preço das compras recebidas para atualizar o custo médio.</p>
+        )}
+        {conflicts.length > 0 && (
+          <p>Confira as diferenças entre os totais mensais e diários de {conflicts.join(", ")}.</p>
+        )}
+        {!sync && otherCosts.length > 0 && (
+          <p className="bc-subtle">A conferir · {otherCosts.join(" · ")}</p>
+        )}
+        {!sync && otherCosts.includes("Outras despesas / Ads") && (
+          <p className="bc-subtle">
+            Em Custos complementares, informe as despesas do mês. Use zero só se não houve despesas.
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-stretch">
+        {(pending || listings > 0) && (
+          <Link className="bc-button bc-button-default bc-button-size-sm" href={link}>
+            {listings ? "Ver anúncios na DRE" : "Conferir DRE"}{" "}
+            <ChevronRight size={15} aria-hidden />
+          </Link>
+        )}
+        {!home && (
+          <Link
+            className="bc-button bc-button-outline bc-button-size-sm"
+            href="/mercado-livre?tab=listings"
+          >
+            Configurar custos em Anúncios
+          </Link>
+        )}
+        {home && (
+          <Link className="bc-button bc-button-outline bc-button-size-sm" href={routes.finance}>
+            Abrir financeiro
+          </Link>
+        )}
+        {canConfigure &&
+          !sync &&
+          (coverage?.packaging == null || coverage.taxes == null || coverage.flex == null) && (
+            <Link
+              className="bc-button bc-button-outline bc-button-size-sm"
+              href={settingsHref("custos")}
+            >
+              Ver custos padrão
+            </Link>
+          )}
+      </div>
+    </section>
+  )
+}
+
 export function WorkspaceRevenue(props: RevenueProps) {
   return (
     <RevenuePeriod
@@ -45,12 +170,20 @@ export function WorkspaceRevenue(props: RevenueProps) {
     />
   )
 }
-function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false }: RevenueProps) {
+function RevenuePeriod({
+  organizationId,
+  month,
+  home,
+  canConfigure,
+  dre = false,
+  showListingCosts,
+}: RevenueProps) {
   const saveCredit = useMutation(api.finance.saveFlexCredit)
   const [creditStatus, setCreditStatus] = useState("")
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
+  const [costReceipt, setCostReceipt] = useState("")
   const [filter, setFilter] = useState("")
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -95,7 +228,7 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
-  const { chartDays, breakdown, known, missingCosts, total, profit, margin } = statement
+  const { chartDays, breakdown, known, total, profit, margin } = statement
   const peak = Math.max(
     1,
     ...chartDays.flatMap((d) => [d.cost ?? d.charges ?? 0, Math.abs(d.profit ?? 0)]),
@@ -147,11 +280,25 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
       <p className="bc-alert error">{error}</p>
     ) : summary && costs ? (
       <div className="bc-stack">
+        {costReceipt && (
+          <p role="status" className="bc-alert">
+            {costReceipt}
+          </p>
+        )}
         <DrePanel
+          onCostsSaved={
+            canConfigure
+              ? (message) => {
+                  setCostReceipt(message)
+                  setAttempt((n) => n + 1)
+                }
+              : undefined
+          }
           organizationId={organizationId}
           month={month}
           statement={statement}
           summary={summary}
+          showListingCosts={showListingCosts}
         />
         <SaleCostPanel organizationId={organizationId} month={month} costs={costs} />
       </div>
@@ -180,31 +327,13 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
           <RefreshCw size={15} /> Atualizar
         </Button>
       </div>
-      {!home && (
-        <div className="bc-panel flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <strong>Custos dos produtos</strong>
-            <p className="bc-subtle">
-              {summary?.productCosts
-                ? `${summary.productCosts.covered} de ${summary.productCosts.delivered} pedidos entregues com custo cadastrado.`
-                : "Cadastre o custo unitário dos produtos para calcular seu resultado."}
-            </p>
-            {summary && missingCosts.length > 0 && (
-              <div className="mt-3 space-y-1 text-sm">
-                <strong>Apuração pendente: {missingCosts.map((d) => d.label).join(", ")}.</strong>
-                <p className="bc-subtle">
-                  Cadastre custos com vigência desde a data real da venda. Registre despesas
-                  adicionais abaixo (zero somente se não houve despesa) e configure embalagens,
-                  impostos e logística em Configurações. Tarifas e frete dependem da confirmação do
-                  Mercado Livre.
-                </p>
-              </div>
-            )}
-          </div>
-          <Link className="bc-button bc-button-default" href="/mercado-livre?tab=listings">
-            Configurar custos em Anúncios <ChevronRight size={15} />
-          </Link>
-        </div>
+      {summary && costs !== undefined && (
+        <RevenueNotice
+          summary={summary}
+          statement={statement}
+          home={home}
+          canConfigure={canConfigure}
+        />
       )}
       {error ? (
         <div className="bc-empty">
@@ -223,18 +352,6 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>
       ) : (
         <div className="space-y-5">
-          {statement.conflicts.length > 0 && (
-            <p className="bc-alert warn" role="status">
-              Revise os totais mensais e os lançamentos diários de {statement.conflicts.join(", ")}.
-              O resultado ficará pendente até a conciliação.
-            </p>
-          )}
-          {!!summary.productCosts?.pendingDays?.length && (
-            <p className="bc-alert warn" role="status">
-              Há vendas com preço de compra pendente. Confira o valor dos recebimentos para
-              atualizar o custo médio e recarregue os resultados.
-            </p>
-          )}
           <div className={home ? "bc-home-result" : "bc-revenue-kpis"}>
             {stats.map((stat, index) => (
               <div
@@ -297,11 +414,6 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
                 </p>
               </section>
             )}
-          {(!summary.complete || !summary.monetaryComplete) && (
-            <p className="bc-alert" role="status">
-              A sincronização não foi concluída. Os totais indisponíveis não foram estimados.
-            </p>
-          )}
           {summary.paid === 0 && (
             <p className="text-sm text-muted-foreground">
               Nenhum pedido pago foi retornado neste mês. Se esperava vendas, confira a conta
@@ -309,28 +421,28 @@ function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false 
             </p>
           )}
           {home ? (
-            <div className="bc-result-hero bc-row bc-between">
-              <div>
-                <h2 className="font-semibold bc-section-heading">
-                  <span className="bc-section-icon">
-                    <CircleCheck size={17} />
-                  </span>
-                  Situação da operação
-                </h2>
-                <p className="bc-subtle">
-                  {profit == null
-                    ? "Apuração pendente: confira os custos e a sincronização no financeiro."
-                    : "Resultado das vendas entregues, com os custos registrados."}
-                </p>
-                <p className="bc-subtle mt-2">
-                  {summary.paid ?? "—"} pedidos pagos · {financial?.verified ?? "—"} entregas
-                  verificadas
-                </p>
+            profit != null && (
+              <div className="bc-result-hero bc-row bc-between">
+                <div>
+                  <h2 className="font-semibold bc-section-heading">
+                    <span className="bc-section-icon">
+                      <CircleCheck size={17} />
+                    </span>
+                    Situação da operação
+                  </h2>
+                  <p className="bc-subtle">
+                    Resultado das vendas entregues, com os custos registrados.
+                  </p>
+                  <p className="bc-subtle mt-2">
+                    {summary.paid ?? "—"} pedidos pagos · {financial?.verified ?? "—"} entregas
+                    verificadas
+                  </p>
+                </div>
+                <Link href="/financeiro" className="bc-button bc-button-outline">
+                  Abrir financeiro <ChevronRight size={16} />
+                </Link>
               </div>
-              <Link href="/financeiro" className="bc-button bc-button-outline">
-                Abrir financeiro <ChevronRight size={16} />
-              </Link>
-            </div>
+            )
           ) : (
             <>
               <div className="bc-overview-grid">

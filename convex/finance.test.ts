@@ -1489,3 +1489,196 @@ describe("Conciliação da DRE", () => {
     })
   })
 })
+
+describe("Complemento de custos históricos da DRE", () => {
+  const first = { itemId: "MLB4201", sku: "A", validFrom: "2024-12-08", unitCost: 29.99 }
+  async function context() {
+    const { user1, user2, db } = await setup()
+    const org = {
+      organizationId: (await user1.query(api.organizations.getCurrent, {}))!.organization._id,
+    }
+    const other = {
+      organizationId: (await user2.query(api.organizations.getCurrent, {}))!.organization._id,
+    }
+    const save = (entries: (typeof first)[]) =>
+      user1.mutation(api.finance.fillMissingPurchaseCosts, { ...org, entries })
+    const history = () => user1.query(api.finance.getProductCostHistory, org)
+    return { user1, user2, db, org, other, save, history }
+  }
+  it("insere apenas antes do primeiro custo e preserva os valores manuais, exceções e referências", async () => {
+    const { db, org, save, history } = await context()
+    const item = { itemId: first.itemId, sku: "a" }
+    await db.run(async (ctx) => {
+      for (const day of ["26", "29"]) {
+        await ctx.db.insert("productCostVersions", {
+          ...org,
+          ...item,
+          validFrom: "2024-12-" + day,
+          unitCost: Number(day),
+          packaging: 1.25,
+          taxRate: 4,
+          flexCost: 11,
+          updatedAt: 23,
+        })
+      }
+      await ctx.db.insert("sharedProductCosts", {
+        ...org,
+        catalogId: "MLB8000",
+        unitCost: 2,
+        updatedAt: 1,
+      })
+    })
+    const before = await history()
+    const baseline = () => db.run((ctx) => ctx.db.query("sharedProductCosts").unique())
+    const ref = await baseline()
+    expect(await save([first])).toEqual({ inserted: 1, skipped: 0 })
+    expect(await history()).toMatchObject([first, ...before!])
+    const all = await history()
+    for (const day of ["08", "10", "26", "27", "29"])
+      expect(await save([{ ...first, unitCost: 50, validFrom: "2024-12-" + day }])).toEqual({
+        inserted: 0,
+        skipped: 1,
+      })
+    expect(await history()).toEqual(all)
+    expect(await baseline()).toEqual(ref)
+  })
+  it("preserva o primeiro registro entre edições concorrentes e não usa o custo de outra empresa", async () => {
+    const { db, user1, user2, org, other, save, history } = await context()
+    const mutation = api.finance.fillMissingPurchaseCosts
+    await expect(user2.mutation(mutation, { ...org, entries: [first] })).rejects.toThrow()
+    await expect(user1.mutation(mutation, { ...other, entries: [first] })).rejects.toThrow()
+    await expect(db.mutation(mutation, { ...org, entries: [first] })).rejects.toThrow()
+    expect(
+      await user2.mutation(mutation, { ...other, entries: [{ ...first, unitCost: 888 }] }),
+    ).toEqual({ inserted: 1, skipped: 0 })
+    const results = await Promise.all([save([first]), save([{ ...first, unitCost: 42 }])])
+    expect(results.map((x) => x.inserted).sort()).toEqual([0, 1])
+    expect(await history()).toMatchObject([
+      { ...first, unitCost: results[0].inserted ? first.unitCost : 42 },
+    ])
+    expect(await user2.query(api.finance.getProductCostHistory, other)).toMatchObject([
+      { ...first, unitCost: 888 },
+    ])
+    const member = await db.run((ctx) =>
+      ctx.db
+        .query("organizationMembers")
+        .withIndex("by_organization", (q) => q.eq("organizationId", org.organizationId))
+        .first(),
+    )
+    await db.run((ctx) => ctx.db.patch(member!._id, { role: "viewer" }))
+    await expect(save([{ ...first, itemId: "MLB7777" }])).rejects.toThrow()
+  })
+  it("respeita a data paulista de recebimentos, variações, vínculos, pendências e divergências de SKU", async () => {
+    const { db, org, save } = await context()
+    const entries = Array.from({ length: 10 }, (_, i) => ({ ...first, itemId: "MLB" + (5300 + i) }))
+    const productId = await db.run(async (ctx) => {
+      const productId = await ctx.db.insert("supplyInventory", {
+        ...org,
+        sku: "A",
+        name: "Teste",
+        variation: "",
+        quantity: 5,
+        blocked: 0,
+        reserved: 0,
+        transit: 0,
+        full: 1,
+        fullBlocked: 0,
+        coverageDays: 30,
+        unitCost: 29,
+        version: 1,
+        updatedAt: 1,
+      })
+      const later = Date.parse("2024-12-09T03:00:00Z")
+      const changes = [
+        { effectiveAt: later - 1 },
+        { effectiveAt: later - 2 * 86400000 },
+        { pending: true },
+        { variationId: "99" },
+        { sku: "B" },
+        { detached: true },
+        {},
+      ]
+      for (const [i, change] of changes.entries()) {
+        await ctx.db.insert("supplyCostVersions", {
+          ...org,
+          itemId: entries[i].itemId,
+          productId,
+          actor: "owner",
+          sku: "A",
+          unitCost: 45,
+          effectiveAt: later,
+          ...change,
+        })
+      }
+      await ctx.db.insert("productCostVersions", {
+        ...org,
+        ...entries[7],
+        sku: "B",
+        validFrom: "2024-12-29",
+        updatedAt: 1,
+      })
+      await ctx.db.insert("mercadoLivreAccounts", {
+        ...org,
+        appUserId: "test",
+        mlUserId: "55",
+        accessToken: "test",
+        refreshToken: "test",
+        expiresIn: 3600,
+        expiresAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      for (const i of [8, 9])
+        await ctx.db.insert("fullLinks", {
+          ...org,
+          sellerId: "55",
+          itemId: entries[i].itemId,
+          productId,
+          variationId: i === 8 ? "12" : "",
+          createdBy: "owner",
+        })
+      return productId
+    })
+    const snapshot = () =>
+      db.run(async (ctx) => ({
+        product: await ctx.db.get(productId),
+        automatic: await ctx.db.query("supplyCostVersions").take(12),
+        links: await ctx.db.query("fullLinks").take(3),
+      }))
+    const before = await snapshot()
+    expect(await save(entries)).toEqual({ inserted: 2, skipped: 8 })
+    const rows = await db.run((ctx) => ctx.db.query("productCostVersions").take(12))
+    expect(
+      rows
+        .filter((x) => x.validFrom === first.validFrom)
+        .map((x) => x.itemId)
+        .sort(),
+    ).toEqual([entries[6].itemId, entries[9].itemId])
+    expect(await snapshot()).toEqual(before)
+  })
+  it("rejeita o lote inteiro se o valor, data, anúncio, SKU ou tamanho forem inválidos", async () => {
+    const { save, history } = await context()
+    const second = { ...first, itemId: "MLB4202" }
+    for (const change of [
+      { itemId: first.itemId },
+      { itemId: "MLX42" },
+      { sku: "   " },
+      { unitCost: 0 },
+      { unitCost: -1 },
+      { unitCost: 0.001 },
+      { unitCost: Infinity },
+      { validFrom: "2024-11-31" },
+      { validFrom: "2099-12-31" },
+    ])
+      await expect(save([first, { ...second, ...change }])).rejects.toThrow()
+    const batch = Array.from({ length: 51 }, (_, i) => ({
+      ...first,
+      itemId: "MLB" + (9100 + i),
+      unitCost: 0.29,
+    }))
+    await expect(save(batch)).rejects.toThrow()
+    await expect(save([])).rejects.toThrow()
+    expect(await history()).toEqual([])
+    expect(await save(batch.slice(0, 50))).toEqual({ inserted: 50, skipped: 0 })
+  })
+})
