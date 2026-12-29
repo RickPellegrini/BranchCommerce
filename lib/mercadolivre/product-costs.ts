@@ -223,9 +223,23 @@ export function summarizeProductCosts(
     }
   }
   const flexValues = new Map<string, number | null>()
+  const beforeCredits: (number | null)[] = []
+  let missingFlexCredits = 0
+  let missingContracts = 0
   for (const [id, rows] of byShipment) {
-    const values = [...new Set(rows.map((r) => details[r.id].flex))]
-    flexValues.set(id, values.length === 1 ? values[0] : null)
+    // One shipment has one contract and one credit, including packs with multiple orders.
+    const contracts = new Set(rows.map((r) => details[r.id].contract))
+    const credits = new Set(rows.map((r) => details[r.id].credit))
+    const methods = new Set(rows.map((r) => financial.orders[r.id]?.logisticType))
+    const method = methods.size === 1 ? financial.orders[rows[0].id]?.logisticType : null
+    const contract = contracts.size === 1 && method ? details[rows[0].id].contract : null
+    const credit = credits.size === 1 ? details[rows[0].id].credit : null
+    const pending = method === "self_service" && credits.size === 1 && credit === null
+    if (pending) missingFlexCredits++
+    if (contract === null && (method === "self_service" || method === "turbo")) missingContracts++
+    const net = contract != null && credit != null ? cents(contract - credit) : null
+    flexValues.set(id, net)
+    beforeCredits.push(pending ? contract : net)
   }
   const totals = (rows: typeof delivered, daily = false) => {
     const ids = [...new Set(rows.flatMap((r) => (r.shipmentId ? [r.shipmentId] : [])))]
@@ -267,6 +281,15 @@ export function summarizeProductCosts(
     packaging: monthly.packaging,
     taxes: monthly.taxes,
     flex: monthly.flex,
+    missingContracts,
+    missingFlexCredits,
+    flexBeforeCredit:
+      financial.complete &&
+      monthly.flex == null &&
+      missingFlexCredits > 0 &&
+      delivered.every((row) => !!row.shipmentId)
+        ? sum(beforeCredits)
+        : null,
     dailyTotals,
     pendingDays: [...pendingDays],
     missingByListing: [...gaps.values()]

@@ -15,7 +15,7 @@ const credit = { ...expense, paymentMethod: "credit", payStatus: "paid" } as con
 const invoice = { _id: "invoice", type: "card" }
 const bills = [invoice, { _id: "tax", type: "tax" }]
 const month = "2024-12"
-function summary() {
+function summary(logisticType = "fulfillment", credit?: number) {
   const sales = summarizeSales(
     month,
     [
@@ -33,13 +33,14 @@ function summary() {
   )
   const financial = summarizeCompleted(
     sales,
-    new Map([["1", { status: "delivered", cost: 10, logisticType: "fulfillment" }]]),
+    new Map([["1", { status: "delivered", cost: 10, logisticType }]]),
   )
   const productCosts = summarizeProductCosts(
     sales,
     financial,
     [{ itemId: "MLB4444", unitCost: 50, validFrom: month + "-01" }],
     [{ validFrom: month + "-01", packaging: 0.5, taxRate: 4, flexCost: 12.9 }],
+    credit == null ? [] : [{ shipmentId: "1", credit }],
   )
   return {
     ...sales,
@@ -296,5 +297,91 @@ describe("Custos parciais dentro de um dia", () => {
       profit: 557,
       conflicts: [],
     })
+  })
+})
+
+describe("Prévia da DRE antes do crédito Flex", () => {
+  const pending = () => ({ ...summary("self_service"), flexCreditsAvailable: true })
+
+  it("mantém a prévia separada do resultado oficial, do gráfico e da conciliação de caixa", () => {
+    const statement = salesStatement(pending(), month, totals)
+    expect(statement).toMatchObject({
+      known: 90,
+      beforeCredit: { total: 102.9, profit: 97.1, margin: 48.55 },
+      missingCosts: [{ label: "Logística própria Flex / Turbo" }],
+      total: null,
+      profit: null,
+      margin: null,
+    })
+    expect(statement.chartDays[3].profit).toBeNull()
+    const cash = {
+      income: 0,
+      expense: 0,
+      result: 0,
+      reconciliation: {
+        ...reconcileDreCash([], categories, []),
+        selected: [],
+        stale: false,
+        revision: 1,
+      },
+    }
+    expect(reconcileStatement(statement, cash)).toMatchObject({
+      estimate: null,
+      operating: null,
+    })
+    expect(statementCsv(month, statement, cash)).toContain('"Resultado das vendas";Pendente;')
+  })
+
+  it("aceita logística de zero na prévia sem transformar o crédito pendente em zero", () => {
+    const data = pending()
+    const productCosts = { ...data.productCosts, flexBeforeCredit: 0 }
+    expect(salesStatement({ ...data, productCosts }, month, totals)).toMatchObject({
+      beforeCredit: { total: 90, profit: 110, margin: 55 },
+      profit: null,
+      total: null,
+    })
+  })
+
+  it("substitui a prévia pelo resultado oficial ao confirmar o crédito", () => {
+    const confirmed = { ...summary("self_service", 3.49), flexCreditsAvailable: true }
+    expect(salesStatement(confirmed, month, totals)).toMatchObject({
+      beforeCredit: null,
+      total: 99.41,
+      profit: 100.59,
+      margin: 50.295,
+      missingCosts: [],
+    })
+  })
+
+  it("exige consulta de créditos disponível, período completo e custo de logística conhecido", () => {
+    const data = pending()
+    for (const input of [
+      summary("self_service"),
+      { ...data, flexCreditsAvailable: false },
+      { ...data, financial: { ...data.financial, complete: false } },
+      { ...data, financial: { ...data.financial, gross: null } },
+      { ...data, productCosts: { ...data.productCosts, flexBeforeCredit: null } },
+    ]) {
+      expect(salesStatement(input, month, totals)).toMatchObject({
+        beforeCredit: null,
+        profit: null,
+      })
+    }
+  })
+
+  it("bloqueia a prévia se faltar outra despesa ou houver recebimento pendente", () => {
+    const data = pending()
+    const { productCosts } = data
+    for (const input of [
+      { ...data, financial: { ...data.financial, freight: null } },
+      { ...data, productCosts: { ...productCosts, packaging: null } },
+      { ...data, productCosts: { ...productCosts, pendingDays: [month + "-04"] } },
+    ]) {
+      expect(salesStatement(input, month, totals)).toMatchObject({
+        beforeCredit: null,
+        profit: null,
+      })
+    }
+    expect(salesStatement(data, month, [])).toMatchObject({ beforeCredit: null, profit: null })
   })
 })

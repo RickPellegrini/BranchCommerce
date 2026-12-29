@@ -154,6 +154,26 @@ export function salesStatement(
       : null
   const margin = profit != null && financial?.gross ? (profit * 100) / financial.gross : null
 
+  // This subtotal is for the dashboard only. Never post an unverified credit to the DRE.
+  const logistics = summary?.productCosts?.flexBeforeCredit
+  let beforeCredit = null
+  if (
+    financial?.complete &&
+    financial.gross != null &&
+    summary?.flexCreditsAvailable === true &&
+    missingCosts.length === 1 &&
+    missingCosts[0].label === "Logística própria Flex / Turbo" &&
+    logistics != null
+  ) {
+    const costCents = toCents(known) + toCents(logistics)
+    const interim = (toCents(financial.gross) - costCents) / 100
+    beforeCredit = {
+      total: costCents / 100,
+      profit: interim,
+      margin: financial.gross ? (interim * 100) / financial.gross : null,
+    }
+  }
+
   const rows = [
     { label: "Receita de pedidos entregues", value: financial?.gross, source: "Mercado Livre" },
     ...breakdown.map((x) => ({
@@ -166,6 +186,7 @@ export function salesStatement(
   ]
   return {
     rows,
+    beforeCredit,
     validDays,
     chartDays,
     conflicts,

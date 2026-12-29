@@ -1,25 +1,30 @@
 "use client"
+import { formatCurrency } from "@/lib/finance/calculations"
 import { useState } from "react"
 import { useMutation } from "convex/react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input } from "./primitives"
+import { ProductAdsSpend } from "./product-ads-spend"
 
 export type SaleCost = { period: string; merchandise: number; taxes: number; other: number }
 export function SaleCostPanel({
   organizationId,
   month,
   costs,
+  automaticTax,
 }: {
   organizationId: Id<"organizations">
   month: string
   costs: SaleCost[]
+  automaticTax?: number | null
 }) {
   const save = useMutation(api.finance.setSaleCosts)
   const [period, setPeriod] = useState(month)
   const [open, setOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [busy, setBusy] = useState(false)
+  const monthly = costs.find((c) => c.period === month)
   const existing = costs.find((c) => c.period === period)
   return (
     <section className="bc-panel">
@@ -35,6 +40,13 @@ export function SaleCostPanel({
           {open ? "Fechar" : "Registrar custos"}
         </Button>
       </div>
+      {monthly && automaticTax != null && monthly.taxes !== automaticTax && (
+        <p className="bc-subtle mt-2">
+          O resultado usa {formatCurrency(automaticTax)} de impostos calculados por venda. O total
+          manual de {formatCurrency(monthly.taxes)} continua salvo e não foi somado.
+        </p>
+      )}
+      <ProductAdsSpend organizationId={organizationId} month={month} />
       {open && (
         <div className="space-y-3 mt-4">
           <label className="bc-field">

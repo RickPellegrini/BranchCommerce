@@ -1,5 +1,6 @@
 "use client"
 import { routes, settingsHref } from "@/lib/tenant/navigation"
+import { FlexCostNotice } from "./flex-cost-notice"
 import { DrePanel } from "./dre-panel"
 import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
 import { HelpHint } from "./help-hint"
@@ -121,6 +122,7 @@ function RevenueNotice({
         {!sync && otherCosts.length > 0 && (
           <p className="bc-subtle">A conferir · {otherCosts.join(" · ")}</p>
         )}
+        {!sync && <FlexCostNotice summary={summary} statement={statement} />}
         {!sync && otherCosts.includes("Outras despesas / Ads") && (
           <p className="bc-subtle">
             Em Custos complementares, informe as despesas do mês. Use zero só se não houve despesas.
@@ -228,7 +230,9 @@ function RevenuePeriod({
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
-  const { chartDays, breakdown, known, total, profit, margin } = statement
+  const { chartDays, breakdown, known, total, profit, margin, beforeCredit } = statement
+  const shownMargin = beforeCredit?.margin ?? margin
+  const shownProfit = beforeCredit?.profit ?? profit
   const peak = Math.max(
     1,
     ...chartDays.flatMap((d) => [d.cost ?? d.charges ?? 0, Math.abs(d.profit ?? 0)]),
@@ -237,9 +241,14 @@ function RevenuePeriod({
   const filteredSales = sales.filter(
     (r) =>
       statusFilter === "all" ||
-      (statusFilter === "delivered"
-        ? financial?.orders[r.id]?.status === "delivered"
-        : financial?.orders[r.id]?.status !== "delivered"),
+      (statusFilter === "flex-credit"
+        ? summary?.flexCreditsAvailable === true &&
+          financial?.orders[r.id]?.status === "delivered" &&
+          financial.orders[r.id].logisticType === "self_service" &&
+          summary.productCosts?.details[r.id]?.credit === null
+        : statusFilter === "delivered"
+          ? financial?.orders[r.id]?.status === "delivered"
+          : financial?.orders[r.id]?.status !== "delivered"),
   )
   const images = useProductImages(
     organizationId,
@@ -255,15 +264,25 @@ function RevenuePeriod({
         ],
   )
   const stats = [
-    { title: "Resultado das vendas", value: money(profit), icon: TrendingUp },
     {
-      title: "Margem das vendas",
-      value: margin == null ? "Indisponível" : margin.toFixed(1).replace(".", ",") + "%",
+      title: beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas",
+      value: money(shownProfit),
       icon: TrendingUp,
     },
     {
-      title: total == null ? "Custos conhecidos (parcial)" : "Custos totais",
-      value: breakdown.some((d) => d.value != null) ? money(total ?? known) : "Indisponível",
+      title: beforeCredit ? "Margem antes do crédito Flex" : "Margem das vendas",
+      value: shownMargin == null ? "Indisponível" : shownMargin.toFixed(1).replace(".", ",") + "%",
+      icon: TrendingUp,
+    },
+    {
+      title: beforeCredit
+        ? "Custos antes do crédito Flex"
+        : total == null
+          ? "Custos conhecidos (parcial)"
+          : "Custos totais",
+      value: breakdown.some((d) => d.value != null)
+        ? money(beforeCredit?.total ?? total ?? known)
+        : "Indisponível",
       icon: Receipt,
     },
     {
@@ -300,7 +319,12 @@ function RevenuePeriod({
           summary={summary}
           showListingCosts={showListingCosts}
         />
-        <SaleCostPanel organizationId={organizationId} month={month} costs={costs} />
+        <SaleCostPanel
+          automaticTax={summary.productCosts?.taxes}
+          organizationId={organizationId}
+          month={month}
+          costs={costs}
+        />
       </div>
     ) : (
       <p>Carregando demonstrativo…</p>
@@ -579,8 +603,10 @@ function RevenuePeriod({
                       </strong>
                     </div>
                     <div className="bc-cost-result">
-                      <span>Resultado das vendas</span>
-                      <strong>{money(profit)}</strong>
+                      <span>
+                        {beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas"}
+                      </span>
+                      <strong>{money(shownProfit)}</strong>
                       <p className="bc-subtle">
                         Não é conciliação de repasses nem DRE. Inclui somente custos informados e
                         valores confirmados pelo Mercado Livre.
@@ -589,7 +615,12 @@ function RevenuePeriod({
                   </div>
                 </section>
               </div>
-              <SaleCostPanel organizationId={organizationId} month={month} costs={costs ?? []} />
+              <SaleCostPanel
+                automaticTax={summary.productCosts?.taxes}
+                organizationId={organizationId}
+                month={month}
+                costs={costs ?? []}
+              />
             </>
           )}
           {!home && (
@@ -751,6 +782,7 @@ function RevenuePeriod({
                   <option value="all">Todos os pagos</option>
                   <option value="delivered">Completos (entregues)</option>
                   <option value="other">Outros / não verificados</option>
+                  <option value="flex-credit">Crédito Flex pendente</option>
                 </select>
                 <span className="bc-subtle">{filteredSales.length} pedidos encontrados</span>
               </div>

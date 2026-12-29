@@ -24,6 +24,7 @@ import {
   type SalesStatement,
 } from "@/lib/finance/dre-statement"
 import { Button } from "./primitives"
+import { FlexCostNotice } from "./flex-cost-notice"
 import { MissingPurchaseCosts } from "./missing-purchase-costs"
 import { money } from "./workspace-finance"
 
@@ -307,6 +308,7 @@ export function DrePanel({
             </p>
           )}
           {pending.length > 0 && <p>{pending.join(" · ")}</p>}
+          <FlexCostNotice summary={summary} statement={statement} />
           {coverage && coverage.covered < coverage.delivered && (
             <p>
               {coverage.delivered - coverage.covered} de {coverage.delivered} pedidos entregues sem

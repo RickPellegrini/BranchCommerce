@@ -217,3 +217,127 @@ it("não inclui a versão manual de outro SKU no piso de custo ou imposto da ven
   })
   expect(result.missingByListing).toMatchObject([{ sku: "A", orderCount: 2, checkLink: true }])
 })
+
+describe("Custo mensal de logística antes do crédito Flex", () => {
+  const sales = summarizeSales(
+    "2026-12",
+    [11, 11, 22, 33, 44, 55].map((shipmentId, index) => ({
+      id: index + 1,
+      status: "paid",
+      shipping: { id: shipmentId },
+      date_created: "2026-12-07T13:00:00-03:00",
+      currency_id: "BRL",
+      total_amount: 100,
+      order_items: [
+        {
+          quantity: 2,
+          unit_price: 50,
+          sale_fee: 5,
+          item: { id: index === 1 ? "MLB456" : "MLB123" },
+        },
+      ],
+    })),
+    true,
+  )
+  const flex = { status: "delivered", cost: 0, logisticType: "self_service" }
+  const facts = new Map([
+    ["11", flex],
+    ["22", flex],
+    ["33", { ...flex, logisticType: "turbo" }],
+    ["44", { ...flex, logisticType: "fulfillment" }],
+    ["55", { ...flex, status: "shipped" }],
+  ])
+  const financial = summarizeCompleted(sales, facts)
+  const listings = [versions[0], { ...versions[0], itemId: "MLB456" }]
+  const rules = [{ validFrom: "2026-12-01", packaging: 0.5, taxRate: 4, flexCost: 12.9 }]
+  const turbo = { shipmentId: "33", contract: 6.15 }
+
+  it("conta o pacote compartilhado uma vez e conserva os créditos confirmados dos demais envios", () => {
+    for (const shipmentId of ["11", "22"]) {
+      const result = summarizeProductCosts(sales, financial, listings, rules, [
+        turbo,
+        { shipmentId, credit: 3.99 },
+      ])
+      // Flex confirmado 8,91 + Flex a conferir 12,90 + Turbo 6,15.
+      expect(result).toMatchObject({
+        delivered: 5,
+        flex: null,
+        flexBeforeCredit: 27.96,
+        missingFlexCredits: 1,
+        missingContracts: 0,
+        dailyTotals: { "2026-12-07": { flex: null } },
+      })
+    }
+    expect(summarizeProductCosts(sales, financial, listings, rules, [turbo])).toMatchObject({
+      flex: null,
+      flexBeforeCredit: 31.95,
+      missingFlexCredits: 2,
+      missingContracts: 0,
+    })
+  })
+
+  it("aceita crédito confirmado de zero e remove a prévia quando todos foram conferidos", () => {
+    const result = summarizeProductCosts(sales, financial, listings, rules, [
+      turbo,
+      { shipmentId: "11", credit: 0 },
+      { shipmentId: "22", credit: 3.99 },
+    ])
+    expect(result).toMatchObject({
+      flex: 27.96,
+      flexBeforeCredit: null,
+      missingFlexCredits: 0,
+      missingContracts: 0,
+      dailyTotals: { "2026-12-07": { flex: 27.96 } },
+    })
+  })
+
+  it("bloqueia a prévia para contratos diferentes no mesmo pacote até o ajuste por envio", () => {
+    const conflicting = [listings[0], { ...listings[1], flexCost: 18 }]
+    const adjustment = { shipmentId: "11", credit: 3.99 }
+    expect(
+      summarizeProductCosts(sales, financial, conflicting, rules, [turbo, adjustment]),
+    ).toMatchObject({
+      flex: null,
+      flexBeforeCredit: null,
+      missingFlexCredits: 1,
+      missingContracts: 1,
+    })
+    expect(
+      summarizeProductCosts(sales, financial, conflicting, rules, [
+        turbo,
+        { ...adjustment, contract: 13.91 },
+      ]),
+    ).toMatchObject({
+      flex: null,
+      flexBeforeCredit: 28.97,
+      missingFlexCredits: 1,
+      missingContracts: 0,
+    })
+  })
+
+  it("bloqueia o cálculo se faltar só o contrato Turbo, sem pedir um crédito Turbo", () => {
+    expect(
+      summarizeProductCosts(sales, financial, listings, null, [
+        { shipmentId: "11", contract: 12.9, credit: 3.99 },
+        { shipmentId: "22", contract: 12.9 },
+      ]),
+    ).toMatchObject({
+      flex: null,
+      flexBeforeCredit: null,
+      missingContracts: 1,
+      missingFlexCredits: 1,
+    })
+  })
+
+  it("conta apenas contratos de entregas distintas e não antecipa um período incompleto", () => {
+    expect(summarizeProductCosts(sales, financial, listings, null, [turbo])).toMatchObject({
+      flex: null,
+      flexBeforeCredit: null,
+      missingContracts: 2,
+    })
+    const partial = { ...sales, complete: false }
+    expect(
+      summarizeProductCosts(partial, summarizeCompleted(partial, facts), listings, rules, [turbo]),
+    ).toMatchObject({ flex: null, flexBeforeCredit: null })
+  })
+})
