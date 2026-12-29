@@ -1,12 +1,14 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
 import Link from "next/link"
 import { useMutation, useQuery } from "convex/react"
 import {
   ArrowRight,
   ArrowUpRight,
   CalendarDays,
+  Clock3,
+  Monitor,
   Check,
   ChevronDown,
   ChevronUp,
@@ -26,6 +28,7 @@ import { Button, Input } from "@/components/workspace/primitives"
 import { routes } from "@/lib/tenant/navigation"
 import {
   dateLabel,
+  dateSuggestions,
   dateWindow,
   journeySteps,
   lessons,
@@ -95,6 +98,15 @@ type ViewProps = {
   | { organizationId: Props["organizationId"]; practice?: never }
   | { organizationId?: never; practice: (id: string) => void }
 )
+const phoneQuery = "(max-width: 767px), (pointer: coarse) and (max-width: 1024px)"
+function subscribeDevice(notify: () => void) {
+  const mq = window.matchMedia?.(phoneQuery)
+  mq?.addEventListener?.("change", notify)
+  return () => mq?.removeEventListener?.("change", notify)
+}
+const mobileSnapshot = () => window.matchMedia?.(phoneQuery).matches ?? false
+const serverSnapshot = () => false
+
 export function JourneyPanel({
   organizationId,
   placement,
@@ -107,7 +119,16 @@ export function JourneyPanel({
   const [review, setReview] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  const steps = journeySteps[data.plan]
+  const [listOpen, setListOpen] = useState(false)
+  const listId = useId()
+  const detailTitle = useRef<HTMLHeadingElement>(null)
+  // Keep unfinished work in this company/plan's component only, never in persistent browser storage.
+  const [draft, setDraft] = useState<Profile | null>(null)
+  const [preferred, setPreferred] = useState<string | null>(null)
+  const mobile = useSyncExternalStore(subscribeDevice, mobileSnapshot, serverSnapshot)
+  const catalog = journeySteps[data.plan]
+  const steps =
+    mobile && data.plan === "hunter" ? [catalog[1], catalog[0], ...catalog.slice(2)] : catalog
   const mentorship = data.plan === "mentoria"
   const done = (s: Step) => (s.id === "meeting" ? !!data.startsAt : data.done.includes(s.id))
   const skipped = (s: Step) => s.optional && data.skipped.includes(s.id) && !done(s)
@@ -127,8 +148,22 @@ export function JourneyPanel({
         steps.find((s) => s.id === "program")
       : null) ??
     steps[0]
+  const extensionOnPhone = mobile && current.id === "extension"
+  const showingConnect = current.id === "connect"
+  const booking = current.id === "meeting" && !data.startsAt
+  const title = booking
+    ? "Vamos marcar a primeira aula?"
+    : extensionOnPhone
+      ? "Continue no computador"
+      : current.title
   const summary = complete ? "Tudo pronto" : count + " de " + steps.length + " etapas"
   const expanded = !data.collapsed && (!complete || review)
+  function navigate(step: string) {
+    setError("")
+    setListOpen(false)
+    select(step)
+    detailTitle.current?.focus()
+  }
   async function save(change: JourneyChange) {
     if (busy) return
     setBusy(true)
@@ -136,7 +171,12 @@ export function JourneyPanel({
     try {
       await onChange(change)
       if (change.collapsed !== undefined) setReview(complete && !change.collapsed)
-      select(null)
+      if (change.profile) setDraft(null)
+      if (change.requestedDate) setPreferred(null)
+      if (change.collapsed === undefined) {
+        select(null)
+        setListOpen(false)
+      }
     } catch {
       setError("Não foi possível salvar. Confira as informações e tente novamente.")
     } finally {
@@ -191,12 +231,13 @@ export function JourneyPanel({
       )}
       {expanded && (
         <>
-          {mentorship && (
+          {mentorship && (!booking || requested) && (
             <div className="journey-booking" role="status">
               <CalendarDays size={17} />
               {data.startsAt ? (
                 <span>
-                  Início em <strong>{dateLabel(data.startsAt)}</strong>
+                  {data.active ? "Mentoria em andamento" : "Início confirmado"} ·{" "}
+                  <strong>{dateLabel(data.startsAt)}</strong>
                   {data.until && (
                     <>
                       {" "}
@@ -216,14 +257,7 @@ export function JourneyPanel({
                     )}
                   </span>
                   {current.id !== "meeting" && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setError("")
-                        select("meeting")
-                      }}
-                    >
+                    <button type="button" disabled={busy} onClick={() => navigate("meeting")}>
                       {requested ? "Alterar solicitação" : "Sugerir data"}
                     </button>
                   )}
@@ -232,54 +266,7 @@ export function JourneyPanel({
             </div>
           )}
           <div className="journey-body">
-            <div className="journey-tasks" role="group" aria-label="Etapas">
-              {steps.map((step, index) => {
-                const active = step.id === current.id
-                const state = done(step)
-                  ? "done"
-                  : skipped(step)
-                    ? "skipped"
-                    : locked(step)
-                      ? "locked"
-                      : "todo"
-                const Icon =
-                  state === "done"
-                    ? Check
-                    : state === "skipped"
-                      ? SkipForward
-                      : locked(step)
-                        ? LockKeyhole
-                        : null
-                return (
-                  <button
-                    type="button"
-                    key={step.id}
-                    data-state={state}
-                    aria-pressed={active}
-                    disabled={busy || locked(step)}
-                    onClick={() => {
-                      setError("")
-                      select(step.id)
-                    }}
-                  >
-                    <span aria-hidden>{Icon ? <Icon size={13} /> : index + 1}</span>
-                    <span>
-                      {step.title}
-                      {state === "done" ? (
-                        <span className="sr-only"> · Concluída</span>
-                      ) : state === "skipped" ? (
-                        <small>Pulada</small>
-                      ) : locked(step) ? (
-                        <small>Após o início</small>
-                      ) : step.id === "meeting" && requested ? (
-                        <small>Solicitada</small>
-                      ) : null}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-            <div key={current.id} className="journey-detail">
+            <div className="journey-detail" data-pane={booking ? "booking" : current.id}>
               <div className="journey-kicker">
                 {done(current) ? (
                   <>
@@ -293,9 +280,36 @@ export function JourneyPanel({
                   "Etapa " + (steps.indexOf(current) + 1)
                 )}
               </div>
-              <h3>{current.title}</h3>
-              {current.id !== "meeting" && <p>{current.detail}</p>}
-              {current.id === "profile" && <ProfileForm data={data} busy={busy} save={save} />}
+              <h3 tabIndex={-1} ref={detailTitle} aria-live="polite">
+                {title}
+              </h3>
+              {showingConnect && done(current) ? (
+                <p>Conta conectada à Branch.</p>
+              ) : extensionOnPhone ? (
+                <>
+                  <p>
+                    Entre na Branch com a mesma conta pelo Chrome no computador e abra o Hunter para
+                    instalar a extensão.
+                  </p>
+                  <details className="journey-guide">
+                    <summary>
+                      <Monitor size={16} /> Como instalar no computador
+                    </summary>
+                    <p>{current.detail}</p>
+                  </details>
+                </>
+              ) : (
+                (current.id !== "meeting" || booking) && <p>{current.detail}</p>
+              )}
+              {showingConnect && data.plan === "hunter" && mobile && !done(current) && (
+                <p className="journey-tip">
+                  <Monitor size={17} /> Conecte a loja pelo celular. A instalação do Hunter é pelo
+                  Chrome no computador.
+                </p>
+              )}
+              {current.id === "profile" && (
+                <ProfileForm data={draft ?? data} setDraft={setDraft} busy={busy} save={save} />
+              )}
               {current.id === "meeting" &&
                 (data.startsAt ? (
                   <p>
@@ -307,6 +321,8 @@ export function JourneyPanel({
                     at={at}
                     key={data.requestedDate}
                     data={data}
+                    preferred={preferred}
+                    onSelect={setPreferred}
                     busy={busy}
                     save={save}
                   />
@@ -338,7 +354,7 @@ export function JourneyPanel({
                   <>
                     {current.link && (
                       <Button size="sm" onClick={() => practice(current.id)}>
-                        {current.link.label}
+                        {extensionOnPhone ? "Simular instalação" : current.link.label}
                       </Button>
                     )}
                     {current.id === "connect" && !done(current) && (
@@ -357,7 +373,15 @@ export function JourneyPanel({
                       </Button>
                     )}
                     {mentorship && ["contact", "materials", "meeting"].includes(current.id) && (
-                      <Button size="sm" onClick={() => practice("contact")}>
+                      <Button
+                        size="sm"
+                        variant={
+                          current.id === "contact" || (current.id === "meeting" && data.startsAt)
+                            ? "default"
+                            : "outline"
+                        }
+                        onClick={() => practice("contact")}
+                      >
                         Simular WhatsApp
                       </Button>
                     )}
@@ -366,6 +390,7 @@ export function JourneyPanel({
                   <>
                     {" "}
                     {current.link &&
+                      !extensionOnPhone &&
                       (current.link.external ? (
                         <Button asChild size="sm">
                           <a href={current.link.href} target="_blank" rel="noopener noreferrer">
@@ -422,7 +447,13 @@ export function JourneyPanel({
                       <Button
                         asChild
                         size="sm"
-                        variant={current.id === "contact" ? "default" : "outline"}
+                        variant={
+                          current.id === "contact" ||
+                          (current.id === "meeting" && data.startsAt) ||
+                          (current.id === "materials" && !material)
+                            ? "default"
+                            : "outline"
+                        }
                       >
                         <a href={contact} target="_blank" rel="noreferrer">
                           {contact.startsWith("mailto:") ? (
@@ -450,7 +481,7 @@ export function JourneyPanel({
                     onClick={() => void save({ step: current.id, action: "done" })}
                   >
                     <Check size={15} />
-                    Marcar como concluída
+                    {extensionOnPhone ? "Já instalei a extensão" : "Marcar como concluída"}
                   </Button>
                 )}
                 {current.optional && !finished(current) && (
@@ -477,20 +508,102 @@ export function JourneyPanel({
                 )}
               </div>
             </div>
+            <button
+              type="button"
+              className="journey-more"
+              aria-expanded={listOpen}
+              aria-controls={listId}
+              onClick={() => setListOpen(!listOpen)}
+            >
+              <ListChecks size={17} />
+              {listOpen ? "Ocultar etapas" : "Ver todas as etapas"} ({steps.length})
+              {draft && current.id !== "profile" && <small>Rascunho</small>}
+              {listOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+            </button>
+            <div
+              id={listId}
+              className="journey-tasks"
+              role="group"
+              aria-label="Etapas"
+              hidden={!listOpen}
+            >
+              {steps.map((step, index) => {
+                const active = step.id === current.id
+                const state = done(step)
+                  ? "done"
+                  : skipped(step)
+                    ? "skipped"
+                    : locked(step)
+                      ? "locked"
+                      : "todo"
+                const Icon =
+                  state === "done"
+                    ? Check
+                    : state === "skipped"
+                      ? SkipForward
+                      : locked(step)
+                        ? LockKeyhole
+                        : null
+                return (
+                  <button
+                    type="button"
+                    key={step.id}
+                    data-state={state}
+                    aria-pressed={active}
+                    disabled={busy || locked(step)}
+                    onClick={() => navigate(step.id)}
+                  >
+                    <span aria-hidden>{Icon ? <Icon size={13} /> : index + 1}</span>
+                    <span>
+                      {step.title}
+                      {step.id === "profile" && draft ? <small>Rascunho</small> : null}
+                      {state === "done" ? (
+                        <span className="sr-only"> · Concluída</span>
+                      ) : state === "skipped" ? (
+                        <small>Pulada</small>
+                      ) : locked(step) ? (
+                        <small>Após o início</small>
+                      ) : step.id === "meeting" && requested ? (
+                        <small>Solicitada</small>
+                      ) : null}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </>
       )}
     </section>
   )
 }
-function ProfileForm({ data, busy, save }: { data: Profile; busy: boolean; save: Save }) {
+function ProfileForm({
+  data,
+  setDraft,
+  busy,
+  save,
+}: {
+  data: Profile
+  setDraft: (profile: Profile) => void
+  busy: boolean
+  save: Save
+}) {
   function updateProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const field = (name: string) => String(form.get(name) ?? "").trim()
+    if (!data.goal.trim()) {
+      event.currentTarget.querySelector("textarea")?.focus()
+      return
+    }
     void save({
-      profile: { experience: field("experience"), goal: field("goal"), budget: field("budget") },
+      profile: {
+        experience: data.experience.trim(),
+        goal: data.goal.trim(),
+        budget: data.budget.trim(),
+      },
     })
+  }
+  function edit(fields: Partial<Profile>) {
+    setDraft({ experience: data.experience, goal: data.goal, budget: data.budget, ...fields })
   }
   return (
     <form className="journey-form" onSubmit={updateProfile}>
@@ -501,7 +614,9 @@ function ProfileForm({ data, busy, save }: { data: Profile; busy: boolean; save:
           maxLength={100}
           required
           pattern=".*\S.*"
-          defaultValue={data.experience}
+          value={data.experience}
+          onChange={(e) => edit({ experience: e.target.value })}
+          disabled={busy}
           placeholder="Ex. Ainda não vendi"
         />
       </label>
@@ -511,7 +626,12 @@ function ProfileForm({ data, busy, save }: { data: Profile; busy: boolean; save:
           name="goal"
           required
           maxLength={500}
-          defaultValue={data.goal}
+          value={data.goal}
+          onChange={(e) => {
+            e.target.setCustomValidity(e.target.value.trim() ? "" : "Informe seu objetivo.")
+            edit({ goal: e.target.value })
+          }}
+          disabled={busy}
           placeholder="Ex. Publicar minha primeira oferta"
         />
       </label>
@@ -520,13 +640,16 @@ function ProfileForm({ data, busy, save }: { data: Profile; busy: boolean; save:
         <Input
           name="budget"
           maxLength={80}
-          defaultValue={data.budget}
+          value={data.budget}
+          onChange={(e) => edit({ budget: e.target.value })}
+          disabled={busy}
           placeholder="Ex. R$ 1.000 para produtos"
         />
       </label>
       <Button size="sm" disabled={busy}>
         {busy ? "Salvando…" : "Salvar respostas"}
       </Button>
+      <small>Você pode trocar de etapa nesta página. Salve antes de sair.</small>
     </form>
   )
 }
@@ -535,33 +658,76 @@ function MeetingForm({
   busy,
   save,
   at,
+  preferred,
+  onSelect,
 }: {
   at?: number
   data: JourneyData
   busy: boolean
   save: Save
+  preferred: string | null
+  onSelect: (date: string) => void
 }) {
   const [range] = useState(() => dateWindow(at ?? Date.now()))
+  const [anchor, setAnchor] = useState(preferred || data.requestedDate)
+  const days = dateSuggestions(range, anchor)
+  const value =
+    preferred ??
+    (data.requestedDate >= range.min && data.requestedDate <= range.max
+      ? data.requestedDate
+      : range.min)
   return (
     <form
-      className="journey-form"
+      className="journey-form journey-schedule"
       onSubmit={(e) => {
         e.preventDefault()
-        const requestedDate = String(new FormData(e.currentTarget).get("date"))
-        void save({ requestedDate })
+        if (value === data.requestedDate || value < range.min || value > range.max) return
+        void save({ requestedDate: value })
       }}
     >
-      <p>
-        Escolha um dia de preferência nos próximos 180 dias, no horário de Brasília. A equipe vai
-        confirmar a data e combinar o horário.
-      </p>
-      <label>
-        Data de preferência
-        <Input type="date" name="date" required {...range} defaultValue={data.requestedDate} />
-      </label>
-      <Button size="sm" disabled={busy}>
+      <div className="journey-picker">
+        <strong>Dia de preferência</strong>
+        <label>
+          Outra data
+          <Input
+            type="date"
+            name="date"
+            aria-label="Data de preferência"
+            required
+            {...range}
+            disabled={busy}
+            value={value}
+            onChange={(event) => {
+              onSelect(event.target.value)
+              setAnchor(event.target.value)
+            }}
+          />
+        </label>
+      </div>
+      <div className="journey-dates" role="group" aria-label="Sugestões de datas">
+        {days.map((day) => (
+          <button
+            key={day.value}
+            type="button"
+            aria-label={day.label}
+            aria-pressed={day.value === value}
+            disabled={busy}
+            onClick={() => onSelect(day.value)}
+          >
+            <span>{day.weekday}</span>
+            <strong>{day.day}</strong>
+            <span>{day.month}</span>
+          </button>
+        ))}
+      </div>
+      <Button size="sm" disabled={busy || value === data.requestedDate || !value}>
+        <CalendarDays size={16} />
         {busy ? "Salvando…" : data.requestedDate ? "Atualizar solicitação" : "Solicitar data"}
       </Button>
+      <p className="journey-tip">
+        <Clock3 size={16} /> Os 3 meses de Hunter, Gestão e materiais começam na data de início
+        confirmada pela equipe.
+      </p>
     </form>
   )
 }

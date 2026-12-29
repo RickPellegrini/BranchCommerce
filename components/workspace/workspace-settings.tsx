@@ -7,7 +7,9 @@ import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, Section, PageHeader } from "./primitives"
 import { planIntent, clearIntent } from "@/components/onboarding/intent"
-import { CompanyLogoSettings, compressLogo, CompanyAvatar } from "./company-logo"
+import { CompanyLogoSettings } from "./company-logo"
+import { AccessProgress } from "@/components/onboarding/access-progress"
+import { planNames, type Plan } from "@/components/billing/shared"
 import { MarketplaceCostSettings } from "./marketplace-cost-settings"
 import { IntegrationCard } from "./integration-card"
 import { OpsPreferences } from "./ops-workspace"
@@ -470,12 +472,14 @@ export function Onboarding() {
   const { user } = useUser()
   const clerk = useClerk()
   const list = useQuery(api.organizations.listMine, {})
+  const [selected] = useState(() => planIntent())
   const confirm = useAction(api.verifiedIdentity.confirm)
   const create = useMutation(api.organizations.createOwned)
   const active = useMutation(api.organizations.setActive)
   return (
     <SignupForm
       list={list}
+      selected={selected}
       firstName={user?.firstName ?? ""}
       verified={user?.primaryEmailAddress?.verification?.status === "verified"}
       onVerify={() => clerk.openUserProfile()}
@@ -483,11 +487,10 @@ export function Onboarding() {
         await active({ organizationId })
         window.location.reload()
       }}
-      onCreate={async ({ name, person, experience }, logoDataUrl) => {
+      onCreate={async ({ name, person, experience }) => {
         if (!(await confirm({}))) throw new Error("email-verification")
         await create({
           name,
-          logoDataUrl,
           profile: { name: person, experience, selected: planIntent() },
         })
         clearIntent()
@@ -499,8 +502,10 @@ export function Onboarding() {
 
 export function PracticeSignup({
   onCreated,
+  selected,
   initialName,
 }: {
+  selected?: Plan
   onCreated: (data: SignupData) => void
   initialName: string
 }) {
@@ -509,6 +514,7 @@ export function PracticeSignup({
       practice
       list={[]}
       initialName={initialName}
+      selected={selected}
       firstName="Ana"
       verified
       onCreate={(data) => onCreated(data)}
@@ -523,6 +529,7 @@ function SignupForm({
   onVerify,
   onSelect,
   onCreate,
+  selected,
   practice = false,
   initialName = "",
 }: {
@@ -531,37 +538,26 @@ function SignupForm({
   verified: boolean
   onVerify?: () => void
   onSelect?: (organizationId: Id<"organizations">) => Promise<void>
-  onCreate: (data: SignupData, logoDataUrl?: string) => void | Promise<void>
+  selected?: Plan
+  onCreate: (data: SignupData) => void | Promise<void>
   practice?: boolean
   initialName?: string
 }) {
   const [person, setPerson] = useState<string | null>(null)
   const [experience, setExperience] = useState(practice ? "Vou começar do zero" : "")
-  const [logo, setLogo] = useState<string>()
+  const guided = practice || process.env.NEXT_PUBLIC_BRANCH_BILLING_ENABLED === "true"
   const display = person ?? firstName
   const [name, setName] = useState(initialName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
 
-  async function upload(file?: File) {
-    if (!file) return
-    setError("")
-    setBusy(true)
-    try {
-      setLogo(await compressLogo(file))
-    } catch {
-      setError("Escolha uma imagem PNG, JPG ou WebP de até 5 MB.")
-    } finally {
-      setBusy(false)
-    }
-  }
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || !verified || !name.trim() || !display.trim() || !experience) return
     setBusy(true)
     setError("")
     try {
-      await onCreate({ name: name.trim(), person: display.trim(), experience }, logo)
+      await onCreate({ name: name.trim(), person: display.trim(), experience })
       if (practice) setBusy(false)
     } catch (e) {
       setError(
@@ -577,40 +573,29 @@ function SignupForm({
   return (
     <main className="bc-onboarding bc-signup">
       <section className="bc-panel">
-        <div className="bc-brand">
-          <span className="bc-brand-mark">b.</span> branch.
+        <div className="bc-signup-banner">
+          <div className="bc-brand">
+            <span className="bc-brand-mark">b.</span> branch.
+          </div>
+          {guided && selected && list?.length === 0 && (
+            <span className="bc-signup-plan">{planNames[selected]}</span>
+          )}
         </div>
-        <PageHeader
-          title={list?.length ? "Escolha a empresa" : "Vamos preparar sua loja"}
-          description={
-            list?.length
-              ? "Selecione onde deseja trabalhar."
-              : "O cadastro é gratuito. Você pode começar sem CNPJ e conectar o Mercado Livre depois."
-          }
-        />
+        {guided && list?.length === 0 && <AccessProgress stage="signup" />}
+        {list === undefined ? (
+          <p role="status">Buscando suas empresas…</p>
+        ) : (
+          <PageHeader
+            title={list?.length ? "Escolha a empresa" : "Vamos preparar sua loja"}
+            description={
+              list?.length
+                ? "Selecione onde deseja trabalhar."
+                : "O cadastro é gratuito. Você pode começar sem CNPJ e conectar o Mercado Livre depois."
+            }
+          />
+        )}
         {list?.length === 0 && (
           <form className="bc-stack" onSubmit={submit}>
-            <div className="bc-row">
-              <CompanyAvatar logo={logo} name={name} large />
-              <label className="bc-button bc-button-outline cursor-pointer focus-within:ring-2">
-                Logo opcional
-                <input
-                  className="sr-only"
-                  type="file"
-                  disabled={busy}
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => {
-                    void upload(e.target.files?.[0])
-                    e.target.value = ""
-                  }}
-                />
-              </label>
-              {logo && (
-                <Button type="button" variant="outline" onClick={() => setLogo(undefined)}>
-                  Remover
-                </Button>
-              )}
-            </div>
             <label className="bc-field">
               Como podemos chamar você?
               <Input
@@ -629,6 +614,7 @@ function SignupForm({
                 maxLength={120}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                autoComplete="organization"
                 placeholder="Sua empresa"
               />
             </label>
@@ -656,8 +642,21 @@ function SignupForm({
                 </button>
               </p>
             )}
+            {guided && (
+              <p className="bc-signup-next">
+                <ShieldCheck size={18} aria-hidden />
+                {selected
+                  ? "Confira o plano e o valor antes de pagar."
+                  : "Na próxima etapa você escolhe um plano."}
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="bc-alert error">
+                {error}
+              </p>
+            )}
             <Button disabled={busy || !verified || !name.trim() || !display.trim() || !experience}>
-              {busy ? "Aguarde…" : "Criar empresa e ver planos"}
+              {busy ? "Aguarde…" : guided ? "Criar empresa e ver planos" : "Criar empresa"}
             </Button>
             <p className="bc-subtle text-center">
               {practice ? (
@@ -687,7 +686,11 @@ function SignupForm({
             {row.organization.name}
           </Button>
         ))}
-        {error && <p className="bc-alert error mt-3">{error}</p>}
+        {!!list?.length && error && (
+          <p role="alert" className="bc-alert error mt-3">
+            {error}
+          </p>
+        )}
       </section>
     </main>
   )

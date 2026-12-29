@@ -14,17 +14,21 @@
   background: #193526;
   color: #fff;
 }
-.pc-toolbar h1 {
-  font-weight: 680;
-  font-size: clamp(1.3rem, 3vw, 1.8rem);
-  letter-spacing: -0.036em;
-  line-height: 1.16;
-  margin: 22px 0 6px;
+.pc-toolbar .pc-frame {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "title tabs tools exit";
+  align-items: center;
+  gap: 12px clamp(12px, 1.65vw, 24px);
+  padding-block: 14px;
+}
+.pc-title {
+  grid-area: title;
 }
 .pc-toolbar p {
   color: #d4e0d7;
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.35;
 }
 .pc-toolbar a,
 .pc-badge,
@@ -36,6 +40,9 @@
   font-weight: 600;
 }
 .pc-toolbar a {
+  grid-area: exit;
+  justify-self: end;
+  min-height: 40px;
   color: #ebf3ec;
 }
 .pc-toolbar a:hover {
@@ -43,33 +50,43 @@
 }
 .pc-badge {
   color: #c6f59b;
+  font-size: 15px;
+  line-height: 1.35;
 }
 .pc-line,
-.pc-heading,
+.pc-tools,
 .pc-conditions {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
 }
 .pc-tools {
-  margin-top: 22px;
+  grid-area: tools;
+  justify-content: flex-end;
+}
+.pc-tools p {
+  flex: 1;
+  text-align: right;
 }
 .pc-tabs {
+  grid-area: tabs;
   display: flex;
-  gap: 4px;
+  gap: 2px;
   border: 1px solid #52705d;
-  border-radius: 10px;
-  padding: 4px;
+  border-radius: 11px;
+  padding: 3px;
   background: #10271b;
 }
 .pc-tabs button {
-  border-radius: 6px;
-  min-height: 35px;
+  flex: 1;
+  border-radius: 7px;
+  min-height: 38px;
   cursor: pointer;
+  font-size: 13px;
   font-weight: 600;
-  padding: 6px 16px;
+  padding: 6px 13px;
   color: #eaf4ea;
 }
 .pc-tabs button[aria-pressed="true"],
@@ -82,6 +99,9 @@
   border-color: #72927e;
   color: white;
 }
+.pc-tools [aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
 .pc-tools .bc-button:hover,
 .pc-tabs button:hover {
   background: #e7f4de;
@@ -90,52 +110,11 @@
 .pc-tools .bc-button {
   min-height: 40px;
 }
-.pc-stage {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 0 0 21px;
-  padding: 0;
-  list-style: none;
+.pc-toolbar :is(a, button):focus-visible {
+  outline: 2px solid #ccffa0;
+  outline-offset: 2px;
 }
-.pc-stage li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  color: var(--bc-muted);
-  font-size: 13px;
-  font-weight: 570;
-}
-.pc-stage li:last-child {
-  flex: none;
-}
-.pc-stage li:not(:last-child)::after {
-  content: "";
-  background: var(--bc-line);
-  height: 1px;
-  flex: 1;
-}
-.pc-stage li span {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--bc-panel);
-  border: 1px solid var(--bc-line);
-}
-.pc-stage [aria-current="step"],
-.pc-stage [data-done="true"] {
-  color: var(--bc-accent);
-  font-weight: 700;
-}
-.pc-stage [aria-current="step"] span,
-.pc-stage [data-done="true"] span {
-  background: var(--bc-accent);
-  color: var(--bc-bg);
-}
-.pc-frame .bc-signup {
+.bc-practice .pc-frame .bc-signup {
   min-height: auto;
   padding: 6px 0;
 }
@@ -144,24 +123,40 @@
 }
 .pc-frame > .bc-stack .bc-panel {
   max-width: none;
-  padding: 22px;
 }
-.pc-console {
-  scroll-margin-top: 14px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 11px;
+.pc-frame.bc-content,
+.pc-next,
+.pc-result {
+  scroll-margin-block: 12px;
+}
+.pc-console,
+.pc-next {
   background: var(--bc-soft);
   border: 1px solid var(--bc-line);
-  padding: 16px 20px;
-  border-radius: 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+.pc-console[hidden] {
+  display: none;
+}
+.pc-console:not(.pc-line) {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
 }
 .pc-console p,
-.pc-result p,
-.pc-heading span {
+.pc-next p,
+.pc-result p {
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.45;
   color: var(--bc-muted);
+}
+.pc-next .bc-button,
+.pc-console .bc-button {
+  min-height: 38px;
+}
+.pc-next strong {
+  color: var(--bc-text);
 }
 .pc-heading h2 {
   font-size: 21px;
@@ -223,54 +218,63 @@
 .pc-result li {
   margin: 8px 0;
 }
-@media (max-width: 680px) {
+@media (min-width: 741px) and (max-width: 1020px) {
+  .pc-toolbar .pc-frame {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "title tabs exit" "tools tools tools";
+    gap: 8px 18px;
+  }
+  .pc-tools p {
+    text-align: left;
+  }
+}
+@media (max-width: 740px) {
   .pc-frame,
   .pc-frame.bc-content {
-    padding: 18px 14px;
+    padding: 14px;
   }
-  .pc-toolbar .bc-row,
-  .pc-tabs {
-    width: 100%;
+  .pc-toolbar .pc-frame {
+    grid-template-areas: "title exit" "tabs tabs" "tools tools";
+    grid-template-columns: 1fr auto;
+    padding-block: 10px;
+    gap: 8px;
   }
   .pc-tabs button {
-    flex: 1;
-    padding: 6px;
+    min-height: 40px;
+    padding: 5px;
+  }
+  .pc-tools p {
+    text-align: left;
   }
   .pc-tools .bc-button {
-    flex: auto;
     padding: 8px;
   }
-  .pc-stage {
-    gap: 5px;
-    justify-content: space-between;
-  }
-  .pc-stage li,
-  .pc-stage li:last-child {
-    flex: 1;
-    text-align: center;
-    flex-direction: column;
-    font-size: 11px;
-    gap: 5px;
-    align-self: flex-start;
-  }
-  .pc-stage li:not(:last-child)::after {
-    display: none;
+  .pc-tools .bc-button:not([aria-expanded]) {
+    flex: auto;
   }
   .pc-line,
   .pc-conditions,
   .pc-frame .bc-row {
     gap: 8px;
   }
-  .pc-frame > .bc-stack .bc-panel,
-  .pc-console {
-    padding: 15px;
+  .pc-conditions .bc-row,
+  .pc-next .bc-row {
+    width: 100%;
+  }
+  .pc-next .bc-button,
+  .pc-conditions .bc-button {
+    min-height: 42px;
+    flex: 1 0 115px;
+  }
+  .pc-console,
+  .pc-next {
+    padding: 10px;
   }
   .pc-frame .bc-button {
     white-space: normal;
     height: auto;
   }
-  .pc-toolbar a,
-  .pc-badge {
+  .pc-toolbar a {
     font-size: 12px;
   }
 }

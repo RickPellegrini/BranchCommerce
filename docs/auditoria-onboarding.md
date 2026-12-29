@@ -26,11 +26,12 @@ O link de entrada orienta a escolha do cliente. Alterar a preferência de Hunter
 
 ## Como testar com a própria conta
 
-1. Em **Administração → Assinaturas → Testar onboarding**, selecione o plano. O seletor inicia uma nova simulação.
-2. Use os dados de exemplo e avance pelo cadastro ou clique em **Entrar como pago**. Também é possível escolher um cartão de plano diferente do inicialmente destacado.
-3. No fluxo completo, teste uma recusa e depois uma aprovação. O cupom fictício `TESTE10` só serve para demonstrar o desconto de 10% na mentoria dentro do simulador.
-4. Para os planos mensais, abra o guia, simule a conexão e confira os efeitos do atraso, da renovação, do cancelamento e do fim do período.
-5. Na mentoria, preencha o perfil, sugira uma data, clique em **Confirmar data como equipe** e em **Avançar até a primeira aula**. Confira o roteiro e os materiais de exemplo.
-6. Abra **Ver exemplos de e-mails** para revisar o texto. Use **Reiniciar**, recarregue a aba ou saia do simulador para limpar o cenário. O estado fica apenas na memória da página.
+1. Em **Administração → Assinaturas → Testar onboarding**, selecione Hunter, Gestão ou Mentoria. Clique em **Entrar como pago** para ir direto ao primeiro uso ou siga pelo cadastro com os dados fictícios.
+2. No cadastro, confira nome, empresa e experiência. Avance para o plano em destaque e abra **Comparar planos** para ver as alternativas. Para simular um desconto de 10% na Mentoria, abra **Tenho um cupom** e use `TESTE10`.
+3. Confira a etapa **Pagamento**. Simule uma análise e depois uma aprovação. Em outro cenário, recuse o pagamento e simule a regularização. Os botões que reproduzem a resposta do Mercado Pago ficam acima da tela do cliente.
+4. No **Hunter**, confira a orientação de instalação no celular e no computador. Na **Gestão**, simule a conexão da conta de vendedor, avance até **Ver anúncios** e confira **Ver todas as etapas**.
+5. Na **Mentoria**, escolha uma sugestão de data ou informe outra. Antes de enviar, alterne entre **Sugerir data** e **Conte sobre o seu negócio** e confira se a data e o texto continuam preenchidos. Clique em **Solicitar data**, salve as respostas e use **Confirmar data como equipe** e **Avançar até a primeira aula**. Confira o roteiro e os materiais de exemplo.
+6. Abra **Controles do teste** para ver exemplos de e-mails e simular os eventos disponíveis para cada plano, como atraso, renovação ou estorno. Para cancelar a renovação de um plano mensal, use **Minha assinatura → Gerenciar renovação**.
+7. Para limpar o cenário, use **Controles do teste → Reiniciar → Descartar e recomeçar**. Ao trocar de plano com o teste em andamento, confirme o descarte ou escolha **Manter teste**. Recarregar a página ou sair do simulador também apaga o cenário. A simulação fica apenas na memória da página.
 
 Na primeira venda real, confira empresa, plano, valor e período no painel administrativo e compare com o pagamento recebido. O acompanhamento de e-mails permanece separado.

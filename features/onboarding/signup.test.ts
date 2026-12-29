@@ -8,6 +8,7 @@ import { Onboarding, PracticeSignup } from "@/components/workspace/workspace-set
 import { AuthShell } from "@/components/workspace/auth-shell"
 import { Subscription } from "@/components/billing/subscription"
 import { rememberPlan, clearIntent, planIntent } from "@/components/onboarding/intent"
+import { AccessProgress } from "@/components/onboarding/access-progress"
 import { ProgressListener } from "@/components/onboarding/progress-listener"
 const state = vi.hoisted(() => ({
   verified: true,
@@ -73,6 +74,7 @@ vi.mock("convex/react", () => ({
   },
 }))
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_BRANCH_BILLING_ENABLED", "true")
   state.verified = true
   state.plan = "gestao"
   state.checkout.mockRejectedValue(Error("local"))
@@ -85,6 +87,7 @@ afterEach(() => {
   cleanup()
   clearIntent()
   vi.clearAllMocks()
+  vi.unstubAllEnvs()
   vi.useRealTimers()
   window.history.replaceState(null, "", "/")
 })
@@ -162,6 +165,8 @@ it("mostra o plano do link sem cobrar e usa exclusivamente o plano escolhido no 
     "Mentoria Seller Growth",
   )
   expect(state.checkout).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText(/Comparar planos/))
+  expect(state.checkout).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button", { name: "Assinar Gestão" }))
   expect(await screen.findByText(/Não foi possível abrir o Mercado Pago/)).toBeTruthy()
   expect(state.checkout).toHaveBeenCalledExactlyOnceWith({ organizationId, plan: "gestao" })
@@ -195,7 +200,6 @@ it("usa o perfil sem pedir cartão ou CNPJ e trata erros sem revelar dados", asy
   expect(state.create).toHaveBeenCalledWith({
     name: "Loja",
     profile: { name: "Ana", experience: "Vou começar do zero", selected: "mentoria" },
-    logoDataUrl: undefined,
   })
   expect(document.body.textContent).not.toContain("private")
 })
@@ -279,4 +283,40 @@ it("simula o cadastro no mesmo formulário sem Clerk, Convex ou alteração da p
   expect(state.create).not.toHaveBeenCalled()
   expect(window.location.pathname).toBe("/admin/simulador")
   expect(planIntent()).toBe("hunter")
+})
+
+it.each([
+  ["signup", "Cadastro", 0],
+  ["plan", "Plano", 1],
+  ["payment", "Pagamento", 2],
+  ["start", "Primeiro uso", 3],
+] as const)("indica uma etapa atual e progresso não interativo em %s", (stage, label, done) => {
+  render(createElement(AccessProgress, { stage }))
+  const steps = screen.getByRole("list", { name: "Etapas do primeiro acesso" })
+  expect(steps.querySelectorAll("li")).toHaveLength(4)
+  expect(steps.querySelectorAll('[aria-current="step"]')).toHaveLength(1)
+  expect(steps.querySelector('[aria-current="step"]')?.textContent).toBe(label)
+  expect(steps.querySelectorAll('[data-done="true"]')).toHaveLength(done)
+  expect(steps.querySelector("button,a")).toBeNull()
+})
+
+it("orienta quem chega pelo link enquanto mantém a personalização do logo em Configurações", () => {
+  vi.stubEnv("NEXT_PUBLIC_BRANCH_BILLING_ENABLED", "true")
+  go("/sign-up?plano=mentoria")
+  rememberPlan()
+  go("/dashboard")
+  render(createElement(Onboarding))
+  expect(screen.getByText("Mentoria Seller Growth")).toBeTruthy()
+  expect(screen.getByText("Cadastro").getAttribute("aria-current")).toBe("step")
+  expect(document.querySelector('input[type="file"]')).toBeNull()
+  expect(screen.getByText(/antes de pagar/)).toBeTruthy()
+  expect(state.checkout).not.toHaveBeenCalled()
+})
+it("não sugere contratação quando a cobrança está desativada", () => {
+  vi.stubEnv("NEXT_PUBLIC_BRANCH_BILLING_ENABLED", "false")
+  go("/dashboard?plan=hunter")
+  render(createElement(Onboarding))
+  expect(screen.queryByRole("list", { name: "Etapas do primeiro acesso" })).toBeNull()
+  expect(screen.queryByText("Branch Hunter")).toBeNull()
+  expect(screen.getByRole("button", { name: "Criar empresa" })).toBeTruthy()
 })

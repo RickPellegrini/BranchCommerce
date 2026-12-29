@@ -275,6 +275,9 @@ describe("Checkout", () => {
       hunter: true,
     })
     shop()
+    const manage = screen.getByText("Gerenciar renovação")
+    expect(manage.closest("details")?.open).toBe(false)
+    fireEvent.click(manage)
     const stop = screen.getByText("Cancelar renovação")
     fireEvent.click(stop)
     expect(hooks.cancel).not.toHaveBeenCalled()
@@ -439,10 +442,124 @@ it("destaca o plano vindo do cadastro e mostra as duas telas locais sem abrir ch
   hooks.mine.selected = "mentoria"
   shop()
   expect(screen.getByText("Sua escolha").closest("section")?.textContent).toContain("Seller Growth")
-  fireEvent.click(screen.getByText(/Comparar recursos/))
+  const compare = screen.getByText("Comparar planos")
+  expect(compare.closest("details")?.open).toBe(false)
+  expect(screen.getByText("Assinar Hunter").closest("details")).toBe(compare.closest("details"))
+  expect(screen.getByText("Comprar mentoria").closest("details")).toBeNull()
+  fireEvent.click(compare)
+  expect(compare.closest("details")?.open).toBe(true)
   expect(screen.getByAltText(/Ampliar calculadora/).getAttribute("src")).toBe(
     "/onboarding/hunter.png",
   )
   expect(screen.getByAltText(/Ampliar painel/).getAttribute("src")).toBe("/onboarding/gestao.png")
   expect(hooks.checkout).not.toHaveBeenCalled()
+})
+
+describe("Primeiro acesso e comunicação da cobrança", () => {
+  const step = () =>
+    document.querySelector('.bc-access-progress [aria-current="step"]')?.textContent
+  it.each([
+    ["hunter", "Assinar Hunter"],
+    ["gestao", "Assinar Gestão"],
+    ["mentoria", "Comprar mentoria"],
+  ])("exibe %s primeiro, com as condições antes do botão", (key, label) => {
+    hooks.mine.selected = key
+    shop()
+    const card = document.querySelector(".bc-billing-plan")!
+    const conditions = card.querySelector(".bc-plan-hint")!
+    const cta = screen.getByRole("button", { name: label })
+    expect(card.contains(cta)).toBe(true)
+    expect(conditions.compareDocumentPosition(cta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    if (key === "mentoria") {
+      expect(conditions.textContent).toMatch(/data combinada.*sem renovação/)
+      fireEvent.click(screen.getByText("Tenho um cupom"))
+      expect(screen.getByLabelText(/Cupom da mentoria/).closest("details")?.open).toBe(true)
+    } else {
+      expect(conditions.textContent).toMatch(/mesmo e-mail.*Chrome do computador/)
+      expect(card.textContent).toContain("Renovação mensal automática")
+    }
+    expect(step()).toBe("Plano")
+    expect(hooks.checkout).not.toHaveBeenCalled()
+  })
+  it("permite contratar outra opção só depois de comparar e clicar no plano", async () => {
+    hooks.mine.selected = "mentoria"
+    shop()
+    fireEvent.click(screen.getByText("Comparar planos"))
+    expect(hooks.checkout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Assinar Gestão" }))
+    await screen.findByRole("alert")
+    expect(hooks.checkout).toHaveBeenCalledExactlyOnceWith({ organizationId, plan: "gestao" })
+  })
+  it("separa espera, aprovação e renovação sem reiniciar o guia", () => {
+    const receipt = { paymentId: "exemplo", status: "approved", at: Date.now(), amountCents: 1990 }
+    Object.assign(hooks.mine, { blocked: true, status: "pending", plan: "hunter", renewing: true })
+    const view = shop()
+    const refresh = () =>
+      view.rerender(createElement(Subscription, { organizationId, name: company.name }))
+    expect(step()).toBe("Pagamento")
+    expect(screen.getByText(/Se já pagou/).closest("section")?.dataset.tone).toBe("waiting")
+    expect(screen.queryByRole("link")).toBeNull()
+    Object.assign(hooks.mine, { status: "active", hunter: true, payments: [receipt] })
+    refresh()
+    expect(step()).toBe("Primeiro uso")
+    expect(screen.getByRole("link", { name: "Abrir Hunter" }).getAttribute("href")).toBe(
+      "/branch-hunter",
+    )
+    expect(screen.getByText("Histórico de pagamentos").closest("details")?.open).toBe(false)
+    hooks.mine.payments = [{ ...receipt, paymentId: "nova" }, receipt]
+    refresh()
+    expect(step()).toBeUndefined()
+    expect(screen.getAllByText("Aprovado")).toHaveLength(2)
+  })
+  it("mantém a nova compra pendente mesmo quando há uma recusa anterior no histórico", () => {
+    Object.assign(hooks.mine, {
+      blocked: true,
+      status: "pending",
+      plan: "mentoria",
+      payments: [{ paymentId: "anterior", status: "rejected", at: Date.now(), amountCents: 75000 }],
+    })
+    shop()
+    expect(step()).toBe("Pagamento")
+    expect(screen.getByText(/Se já pagou/).closest("section")?.dataset.tone).toBe("waiting")
+    expect(screen.queryByText("Último pagamento recusado")).toBeNull()
+    expect(screen.getByText("Recusado").closest("details")).toBeTruthy()
+    expect(screen.queryByText("Comprar mentoria")).toBeNull()
+  })
+  it("realça a recusa sem criar uma segunda assinatura nem liberar acesso", () => {
+    Object.assign(hooks.mine, {
+      blocked: true,
+      status: "late",
+      plan: "gestao",
+      renewing: true,
+      payments: [{ paymentId: "recusa", status: "rejected", at: Date.now(), amountCents: 5990 }],
+    })
+    shop()
+    expect(step()).toBe("Pagamento")
+    expect(screen.getByText("Último pagamento recusado").closest("section")?.dataset.tone).toBe(
+      "error",
+    )
+    expect(screen.queryByRole("link")).toBeNull()
+    expect(screen.queryByText("Assinar Gestão")).toBeNull()
+  })
+  it("mantém o agendamento acima dos dados da compra de mentoria", () => {
+    Object.assign(hooks.mine, {
+      blocked: true,
+      status: "scheduled",
+      plan: "mentoria",
+      amountCents: 75000,
+    })
+    render(
+      createElement(
+        Subscription,
+        { organizationId, name: company.name },
+        createElement("div", null, "Agenda do aluno"),
+      ),
+    )
+    expect(step()).toBe("Primeiro uso")
+    const agenda = screen.getByText("Agenda do aluno")
+    const details = screen.getByText("Resumo da compra")
+    expect(agenda.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(details.closest("details")?.open).toBe(false)
+    expect(screen.queryByRole("link")).toBeNull()
+  })
 })

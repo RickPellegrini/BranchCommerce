@@ -429,10 +429,20 @@
     letter-spacing: -1px;
   }
   .bc-auth-hero p {
-    display: none;
+    font-size: 14px;
+    margin-top: 8px;
+    line-height: 1.45;
   }
   .bc-auth-hero .bc-brand {
-    margin-bottom: 24px;
+    margin-bottom: 12px;
+    padding: 0;
+  }
+  .bc-auth-hero > span {
+    display: none;
+  }
+  .bc-auth-form {
+    padding: 22px 12px;
+    min-width: 0;
   }
 }
 
@@ -1646,28 +1656,101 @@ button.bc-market-stat[aria-pressed="true"] {
     min-height: 40px;
   }
 }
+
+.bc-onboarding.bc-signup {
+  --signup-pad: clamp(16px, 5vw, 32px);
+  grid-template-columns: minmax(0, 1fr);
+}
+.dark .bc-onboarding {
+  --bc-button-ink: #172712;
+}
 .bc-signup .bc-panel,
 .bc-signup form,
 .bc-signup .bc-field,
 .bc-signup .bc-input {
   min-width: 0;
 }
+.bc-onboarding.bc-signup > .bc-panel {
+  border-radius: 20px;
+  padding: 0 var(--signup-pad) 22px;
+  box-shadow: 0 14px 36px -26px #183f2a45;
+  overflow-wrap: anywhere;
+}
+.bc-signup-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-radius: 19px 19px 0 0;
+  margin: 0 calc(0px - var(--signup-pad)) 22px;
+  padding: 16px var(--signup-pad);
+  background:
+    repeating-radial-gradient(ellipse 96px 84px at 92% -70%, transparent 0 8px, #c3ed9815 8.5px 9px)
+      right top / 210px 100% no-repeat,
+    #183c2b;
+}
+.bc-signup-banner .bc-brand {
+  color: white;
+  padding: 0;
+  gap: 9px;
+  letter-spacing: -1px;
+  font-size: 21px;
+}
+.bc-signup-plan {
+  font-size: 13px;
+  font-weight: 630;
+  color: #dcf8c8;
+  text-align: right;
+  text-wrap: balance;
+}
+.bc-signup .bc-access-progress {
+  margin-bottom: 21px;
+}
+.bc-signup form.bc-stack {
+  gap: 14px;
+}
 .bc-signup .bc-field .bc-input {
   width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
 }
 .bc-signup .bc-button {
   white-space: normal;
+  min-height: 46px;
+  border-radius: 10px;
 }
-.bc-signup .bc-row {
-  flex-wrap: wrap;
+.bc-signup form .bc-subtle {
+  text-align: center;
+  margin: 0;
+  font-size: 13px;
+}
+.bc-signup-next {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bc-soft);
+  font-size: 13px;
+}
+.bc-signup-next svg {
+  flex: none;
+  color: var(--bc-accent);
 }
 @media (max-width: 540px) {
   .bc-onboarding.bc-signup {
     padding: 12px;
-    grid-template-columns: minmax(0, 1fr);
+    min-height: 100svh;
   }
-  .bc-onboarding.bc-signup .bc-panel {
-    padding: 21px 17px;
+  .bc-signup-banner {
+    padding-block: 12px;
+    margin-bottom: 16px;
+  }
+  .bc-signup .bc-field .bc-input {
+    font-size: 16px;
+  }
+  .bc-signup .bc-page-heading {
+    margin-bottom: 16px;
   }
 }
 .bc-settings > * {

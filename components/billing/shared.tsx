@@ -1,4 +1,4 @@
-import { Receipt } from "lucide-react"
+import { ChevronDown, Receipt } from "lucide-react"
 import { Section } from "@/components/workspace/primitives"
 
 export const planNames = {
@@ -57,17 +57,36 @@ export function PaymentHistory({
   admin?: boolean
 }) {
   if (!payments.length) return null
+  if (!admin)
+    return (
+      <details className="bc-panel bc-plan-fold bc-plan-payments">
+        <summary>
+          <Receipt size={17} aria-hidden />
+          Histórico de pagamentos
+          <ChevronDown size={17} aria-hidden />
+        </summary>
+        <ul className="bc-table">
+          {payments.map((p) => (
+            <li key={p.paymentId}>
+              <span>
+                <strong>{day(p.at)}</strong>
+                <small>Pagamento {p.paymentId}</small>
+              </span>
+              <Status value={p.status} />
+              <strong className="bc-receipt-price">{money(p.amountCents)}</strong>
+            </li>
+          ))}
+        </ul>
+      </details>
+    )
   return (
-    <Section
-      title={admin ? "Pagamentos recentes" : "Histórico de pagamentos"}
-      icon={<Receipt size={17} />}
-    >
+    <Section title="Pagamentos recentes" icon={<Receipt size={17} />}>
       <div className="bc-table-wrap">
         <table className="bc-table">
           <thead>
             <tr>
               <th>Data</th>
-              {admin && <th>Empresa</th>}
+              <th>Empresa</th>
               <th>Pagamento</th>
               <th>Situação</th>
               <th className="text-right">Valor</th>
@@ -77,7 +96,7 @@ export function PaymentHistory({
             {payments.map((p) => (
               <tr key={p.paymentId}>
                 <td>{day(p.at)}</td>
-                {admin && <td>{p.name}</td>}
+                <td>{p.name}</td>
                 <td>{p.paymentId}</td>
                 <td>
                   <Status value={p.status} />

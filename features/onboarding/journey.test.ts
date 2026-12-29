@@ -7,6 +7,7 @@ import type { Id } from "@/convex/_generated/dataModel"
 import { Journey } from "@/components/onboarding/journey"
 import {
   dateWindow,
+  dateSuggestions,
   journeySteps,
   materialLink,
   mentorContact,
@@ -48,6 +49,12 @@ const show = (placement: ComponentProps<typeof Journey>["placement"] = "home") =
 const button = (name: string | RegExp) => screen.getByRole("button", { name })
 const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href")
 const click = (name: string | RegExp) => fireEvent.click(button(name))
+const openSteps = () => click(/Ver todas as etapas/)
+const choose = (name: RegExp) => {
+  if (!screen.queryByRole("group", { name: "Etapas" })) openSteps()
+  click(name)
+  expect(screen.queryByRole("group", { name: "Etapas" })).toBeNull()
+}
 const saved = async (change: Record<string, unknown>) => {
   await waitFor(() => expect(screen.getByRole("region").getAttribute("aria-busy")).toBe("false"))
   expect(api.update).toHaveBeenLastCalledWith({ organizationId, ...change })
@@ -58,6 +65,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   vi.resetAllMocks()
 })
 
@@ -80,10 +88,32 @@ describe("Primeiros passos por empresa e plano", () => {
     expect(href("Baixar extensão")).toMatch(/^\/api\/branch-hunter\/download\?v=/)
     click("Marcar como concluída")
     await saved({ step: "extension", action: "done" })
-    click(/Conecte sua conta/)
+    choose(/Conecte sua conta/)
     expect(href("Conectar Mercado Livre")).toBe("/api/ml/connect?organizationId=org-abc")
     expect(screen.queryByText("Marcar como concluída")).toBeNull()
     expect(screen.queryByText("Pular etapa")).toBeNull()
+  })
+  it("prioriza a conexão no telefone e explica como retomar a instalação no computador", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }))
+    const view = render(show("hunter"))
+    expect(href("Conectar Mercado Livre")).toBe("/api/ml/connect?organizationId=org-abc")
+    expect(screen.queryByRole("link", { name: "Baixar extensão" })).toBeNull()
+    expect(screen.getByText(/Conecte a loja pelo celular/)).toBeTruthy()
+    api.mine.mockReturnValue({ ...hunter, done: ["connect"] })
+    view.rerender(show("hunter"))
+    expect(screen.getByRole("heading", { name: "Continue no computador" })).toBeTruthy()
+    expect(screen.queryByRole("link", { name: "Baixar extensão" })).toBeNull()
+    expect(button("Já instalei a extensão")).toBeTruthy()
+  })
+  it("mostra a tarefa atual antes da lista e abre Anúncios direto na revisão de custos", () => {
+    api.mine.mockReturnValue({ ...dashboard, done: ["connect", "sync"] })
+    render(show())
+    expect(screen.queryByRole("group", { name: "Etapas" })).toBeNull()
+    expect(button(/Ver todas as etapas/).getAttribute("aria-expanded")).toBe("false")
+    expect(href("Ver anúncios")).toBe("/mercado-livre?tab=listings")
+    choose(/estoque inicial/)
+    expect(document.activeElement?.textContent).toBe("Confira o estoque inicial")
+    expect(api.update).not.toHaveBeenCalled()
   })
   it("permite pular e retomar custos, conta a etapa uma vez e mantém a simulação", async () => {
     const data = { ...hunter, done: ["extension", "connect"] }
@@ -96,7 +126,7 @@ describe("Primeiros passos por empresa e plano", () => {
     expect(screen.getByText("75%")).toBeTruthy()
     expect(screen.getByRole("heading", { name: "Faça sua primeira simulação" })).toBeTruthy()
     expect(href("Abrir Mercado Livre")).toBe("https://www.mercadolivre.com.br/")
-    click(/Informe o custo/)
+    choose(/Informe o custo/)
     click("Retomar etapa")
     await saved({ step: "costs", action: "undo" })
   })
@@ -107,13 +137,13 @@ describe("Primeiros passos por empresa e plano", () => {
     expect(href("Abrir Mercado Livre na Branch")).toBe("/mercado-livre")
     click("Marcar como concluída")
     await saved({ step: "sync", action: "done" })
-    click(/estoque inicial/)
+    choose(/estoque inicial/)
     expect(href("Conferir estoque")).toBe("/estoque")
-    click(/contas e cartões/)
+    choose(/contas e cartões/)
     expect(href("Abrir cartões e faturas")).toBe("/cartoes")
     const start = vi.fn()
     window.addEventListener("branch:start-tour", start, { once: true })
-    click(/Conheça o painel/)
+    choose(/Conheça o painel/)
     click("Iniciar tour")
     expect(start).toHaveBeenCalledOnce()
   })
@@ -133,7 +163,7 @@ describe("Primeiros passos por empresa e plano", () => {
     view.rerender(show("settings"))
     click("Rever guia")
     await saved({ collapsed: false })
-    click(/Conheça o painel/)
+    choose(/Conheça o painel/)
     expect(href("Iniciar tour")).toBe("/dashboard?tour=1")
   })
   it("não vaza detalhes do servidor e permite tentar novamente", async () => {
@@ -152,6 +182,7 @@ describe("Mentoria Seller Growth", () => {
   it("recebe os objetivos e a experiência mesmo sem capital informado", async () => {
     api.mine.mockReturnValue(student)
     render(show("subscription"))
+    choose(/Conte sobre/)
     const field = screen.getByLabelText(/Experiência/)
     expect(field.getAttribute("maxlength")).toBe("100")
     expect(screen.getByLabelText(/gostaria/).getAttribute("maxlength")).toBe("500")
@@ -160,6 +191,57 @@ describe("Mentoria Seller Growth", () => {
     fireEvent.change(screen.getByLabelText(/gostaria/), { target: { value: " Primeira venda " } })
     click("Salvar respostas")
     await saved({ profile: { experience: "Iniciando", goal: "Primeira venda", budget: "" } })
+  })
+  it("abre no agendamento, mantém a data e o rascunho ao alternar etapas e descarta ao trocar de empresa", () => {
+    api.mine.mockReturnValue(student)
+    const view = render(show("subscription"))
+    expect(screen.getByRole("heading", { name: "Vamos marcar a primeira aula?" })).toBeTruthy()
+    const { min, max } = dateWindow(Date.now())
+    const dateInput = () => screen.getByLabelText(/Data de preferência/) as HTMLInputElement
+    expect(dateInput().value).toBe(min)
+    fireEvent.change(dateInput(), { target: { value: max } })
+    choose(/Conte sobre/)
+    fireEvent.change(screen.getByLabelText(/gostaria/), {
+      target: { value: "Vender pelo catálogo" },
+    })
+    fireEvent.change(screen.getByLabelText(/Capital/), { target: { value: "R$ 1.200" } })
+    click("Sugerir data")
+    expect(dateInput().value).toBe(max)
+    choose(/Conte sobre/)
+    expect(screen.getByDisplayValue("Vender pelo catálogo")).toBeTruthy()
+    expect(screen.getByDisplayValue("R$ 1.200")).toBeTruthy()
+    view.rerender(
+      createElement(Journey, {
+        organizationId: "org-nova" as Id<"organizations">,
+        placement: "subscription",
+      }),
+    )
+    expect(dateInput().value).toBe(min)
+    choose(/Conte sobre/)
+    expect(screen.queryByDisplayValue("Vender pelo catálogo")).toBeNull()
+    expect(screen.queryByDisplayValue("R$ 1.200")).toBeNull()
+    expect(api.update).not.toHaveBeenCalled()
+  })
+  it("sugere cinco dias dentro do período, inclusive na virada do ano, e só solicita após a confirmação", async () => {
+    const range = { min: "2026-12-29", max: "2027-06-26" }
+    expect(dateSuggestions(range, "").map((d) => d.value)).toEqual([
+      "2026-12-29",
+      "2026-12-30",
+      "2026-12-31",
+      "2027-01-01",
+      "2027-01-02",
+    ])
+    expect(dateSuggestions(range, range.max).at(-1)?.value).toBe(range.max)
+    api.mine.mockReturnValue(student)
+    render(show("subscription"))
+    const dates = dateSuggestions(dateWindow(Date.now()), "")
+    expect(button(dates[0].label).getAttribute("aria-pressed")).toBe("true")
+    click(dates[4].label)
+    expect(button(dates[4].label).getAttribute("aria-pressed")).toBe("true")
+    expect(screen.getByDisplayValue(dates[4].value)).toBeTruthy()
+    expect(api.update).not.toHaveBeenCalled()
+    click("Solicitar data")
+    await saved({ requestedDate: dates[4].value })
   })
   it("usa amanhã a 180 dias no fuso de São Paulo, inclusive na virada do ano", () => {
     expect(dateWindow(Date.parse("2027-01-01T02:59:00Z"))).toEqual({
@@ -199,19 +281,20 @@ describe("Mentoria Seller Growth", () => {
     view.rerender(show("subscription"))
     expect(screen.getByText("2 de 6 etapas")).toBeTruthy()
     expect(screen.getByRole("status").textContent).toContain("02/01/2027")
-    click(/Combine o primeiro encontro/)
+    choose(/Combine o primeiro encontro/)
     expect(screen.queryByLabelText(/Data de preferência/)).toBeNull()
     expect(screen.queryByText("Alterar solicitação")).toBeNull()
   })
   it("mostra a programação e o contato antes do início, mantendo materiais e ferramentas protegidos", () => {
     api.mine.mockReturnValue({ ...student, materialUrl: "https://example.com/arquivo" })
     render(show("subscription"))
+    openSteps()
     expect(button(/Acesse os materiais/).hasAttribute("disabled")).toBe(true)
     expect(button(/Prepare as ferramentas/).hasAttribute("disabled")).toBe(true)
     expect(screen.queryByText("Abrir materiais")).toBeNull()
-    click(/Fale com a equipe/)
+    choose(/Fale com a equipe/)
     expect(href("Enviar e-mail")).toMatch(/^mailto:/)
-    click(/Conheça as seis aulas/)
+    choose(/Conheça as seis aulas/)
     expect(screen.getAllByRole("listitem")).toHaveLength(6)
     expect(screen.getByText(/Mês 3 · Aula 5/)).toBeTruthy()
     expect(screen.getByText(/Fornecedores e importação/)).toBeTruthy()
@@ -224,7 +307,7 @@ describe("Mentoria Seller Growth", () => {
       materialUrl: "https://example.com/arquivo",
     })
     render(show())
-    click(/Acesse os materiais/)
+    choose(/Acesse os materiais/)
     expect(href("Abrir materiais")).toBe("https://example.com/arquivo")
     expect(href("Abrir WhatsApp")).toMatch(/^https:\/\/wa.me\/5511999999999\?text=/)
   })
@@ -234,7 +317,7 @@ describe("Mentoria Seller Growth", () => {
     expect(mentorContact("5511999999999/example.com")).toMatch(/^mailto:/)
     api.mine.mockReturnValue({ ...student, active: true, materialUrl: "javascript:void(0)" })
     render(show())
-    click(/Acesse os materiais/)
+    choose(/Acesse os materiais/)
     expect(screen.queryByText("Abrir materiais")).toBeNull()
     expect(screen.getByText("Guia para a primeira aula")).toBeTruthy()
     expect(href("Enviar e-mail")).toMatch(/^mailto:/)

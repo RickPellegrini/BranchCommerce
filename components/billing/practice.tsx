@@ -3,10 +3,20 @@
 import Link from "next/link"
 import { useQuery } from "convex/react"
 import { useState, useContext, useRef, type ReactNode } from "react"
-import { ArrowLeft, Check, FlaskConical, Mail, Play, RotateCcw, X } from "lucide-react"
+import {
+  ArrowLeft,
+  ChevronDown,
+  FlaskConical,
+  Mail,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+  X,
+} from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import { isTeamMail, mailCopy, type MailKind } from "@/convex/onboardingMailCopy"
 import { PracticeSignup } from "@/components/workspace/workspace-settings"
+import { AccessProgress } from "@/components/onboarding/access-progress"
 import { JourneyPanel } from "@/components/onboarding/journey"
 import { visibleGuides } from "@/components/onboarding/guide-catalog"
 import { Button } from "@/components/workspace/primitives"
@@ -25,17 +35,24 @@ export function PracticeGate() {
 
 const options = { hunter: "Hunter", gestao: "Gestão", mentoria: "Mentoria" } as const
 const plans = Object.keys(options) as Plan[]
-const stepNames = ["Cadastro", "Plano", "Pagamento", "Primeiros passos"]
 
 export function Practice() {
   const [baseTime] = useState(() => Date.now())
   const local = useState(() => initialPractice("hunter", baseTime))
   const [s, setState] = useContext(PracticeMemory) ?? local
-  const consoleHeader = useRef<HTMLElement>(null)
-  const bringIntoView = () =>
-    window.requestAnimationFrame?.(() =>
-      consoleHeader.current?.scrollIntoView?.({ block: "start" }),
-    )
+  const [expanded, setExpanded] = useState(false)
+  const [discard, setDiscard] = useState<Plan | null>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const reveal = (selector?: string) =>
+    window.requestAnimationFrame?.(() => {
+      const target = selector
+        ? content.current?.querySelector<HTMLElement>(selector)
+        : content.current
+      if (!target) return
+      // Avoid moving an already visible customer screen behind the toolbar.
+      if (!selector && target.getBoundingClientRect().top >= 0) return
+      target.scrollIntoView?.({ block: selector ? "nearest" : "start" })
+    })
   const [coupon, setCoupon] = useState("")
   const [preview, setPreview] = useState("")
   const [run, setRun] = useState(0)
@@ -43,26 +60,45 @@ export function Practice() {
   const plan = b.selected ?? "hunter"
   const pending = b.status === "pending" || b.status === "review"
   const started = s.screen !== "signup"
-  const stage = !started ? 0 : pending ? 2 : b.hunter || b.status === "scheduled" ? 3 : 1
+  const waitingForTeam = b.status === "scheduled" && !b.startsAt && s.journey.requestedDate
   type Action = Parameters<typeof practiceStep>[1]
   function send(action: Action) {
     setState((previous) => practiceStep(previous, action))
-    if (action.type !== "update") setPreview("")
-    if (action.type !== "update" || action.change.requestedDate) bringIntoView()
+    setDiscard(null)
+    setExpanded(false)
+    if (action.type !== "update") {
+      setPreview("")
+      reveal()
+    } else if (action.change.requestedDate) {
+      reveal(".pc-next")
+    }
   }
   function restart(key: Plan, paid = false) {
     setRun((n) => n + 1)
     setState(paid ? paidPractice(key, baseTime) : initialPractice(key, baseTime))
     setPreview("")
     setCoupon("")
-    if (paid) bringIntoView()
+    setDiscard(null)
+    setExpanded(false)
+    if (paid) reveal()
+  }
+  function selectPlan(key: Plan) {
+    if (started) {
+      setDiscard(key === plan ? null : key)
+      setExpanded(false)
+      return
+    }
+    // Keep the form mounted so switching the highlighted plan preserves typed drafts.
+    setState((previous) => ({ ...previous, billing: { ...previous.billing, selected: key } }))
   }
   function simulate(id: string) {
     if (id === "connect") {
       send({ type: "update", change: { step: "connect", action: "done" } })
     }
     setPreview(id)
-    bringIntoView()
+    setExpanded(false)
+    setDiscard(null)
+    reveal(".pc-result")
   }
   const access = b.gestao
     ? "Hunter + Gestão"
@@ -101,109 +137,106 @@ export function Practice() {
   )
   return (
     <div className="bc-onboarding bc-practice">
-      <div className="pc-toolbar">
+      <header className="pc-toolbar">
         <div className="pc-frame">
-          <div className="pc-line">
-            <span className="pc-badge">
+          <div className="pc-title">
+            <h1 className="pc-badge">
               <FlaskConical size={17} />
               Simulação interna
-            </span>
-            <Link href="/admin/assinaturas" prefetch={false}>
-              <ArrowLeft size={15} />
-              Sair do simulador
-            </Link>
+            </h1>
+            <p>Sem cobranças ou envios</p>
           </div>
-          <h1>Teste a experiência do cliente</h1>
-          <p>Use dados fictícios. Nada é cobrado ou enviado. Recarregar a página apaga o teste.</p>
-          <div className="pc-line pc-tools">
-            <div className="pc-tabs" role="group" aria-label="Recomeçar com outro plano">
-              {plans.map((key) => (
-                <button
-                  key={key}
-                  aria-pressed={key === plan}
+          <div className="pc-tabs" role="group" aria-label="Plano da simulação">
+            {plans.map((key) => (
+              <button key={key} aria-pressed={key === plan} onClick={() => selectPlan(key)}>
+                {options[key]}
+              </button>
+            ))}
+          </div>
+          <div className="pc-tools">
+            {!started ? (
+              <>
+                <Button variant="outline" size="sm" onClick={() => restart(plan)}>
+                  <RotateCcw size={15} />
+                  Reiniciar
+                </Button>
+                <Button size="sm" onClick={() => restart(plan, true)}>
+                  <Play size={15} />
+                  Entrar como pago
+                </Button>
+              </>
+            ) : (
+              <>
+                <p role="status">Acesso simulado · {access}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-expanded={expanded}
+                  aria-controls="pc-secondary"
                   onClick={() => {
-                    if (key !== plan) restart(key)
+                    setDiscard(null)
+                    setExpanded((previous) => !previous)
                   }}
                 >
-                  {options[key]}
-                </button>
-              ))}
-            </div>
-            <div className="bc-row">
-              <Button variant="outline" size="sm" onClick={() => restart(plan)}>
-                <RotateCcw size={15} />
-                Reiniciar
-              </Button>
-              <Button size="sm" onClick={() => restart(plan, true)}>
-                <Play size={15} />
-                Entrar como pago
-              </Button>
-            </div>
+                  <SlidersHorizontal size={14} />
+                  Controles do teste
+                  <ChevronDown size={14} />
+                </Button>
+              </>
+            )}
           </div>
+          <Link href="/admin/assinaturas" prefetch={false}>
+            <ArrowLeft size={15} />
+            Sair do simulador
+          </Link>
         </div>
-      </div>
-      <div className="bc-content pc-frame">
-        <ol className="pc-stage">
-          {stepNames.map((text, i) => (
-            <li key={text} aria-current={stage === i ? "step" : undefined} data-done={i < stage}>
-              <span>{i < stage ? <Check size={14} /> : i + 1}</span>
-              {text}
-            </li>
-          ))}
-        </ol>
+      </header>
+      <div className="bc-content pc-frame" ref={content}>
         {!started ? (
           <PracticeSignup
             key={run}
+            selected={plan}
             initialName={s.company.name}
             onCreated={(company) => send({ type: "created", company })}
           />
         ) : (
           <div className="bc-stack" key={run}>
-            <section ref={consoleHeader} className="pc-console" aria-label="Controles da simulação">
-              <div className="pc-line">
-                <div>
-                  <strong>
-                    {s.company.name} · {planNames[plan]}
-                  </strong>
-                  <p role="status">Acesso simulado · {access}</p>
+            {discard && (
+              <section className="pc-line pc-console" aria-label="Confirmar reinício">
+                <p role="alert">Recomeçar com {options[discard]} apaga o progresso deste teste.</p>
+                <div className="bc-row">
+                  <Button size="sm" onClick={() => setDiscard(null)}>
+                    Manter teste
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => restart(discard)}>
+                    Descartar e recomeçar
+                  </Button>
                 </div>
-                {pending ? (
-                  controls([
-                    ["approve", "Aprovar pagamento"],
-                    ["reject", "Recusar pagamento"],
-                    ...(b.status === "pending"
-                      ? [["review", "Colocar em análise"] as ["review", string]]
-                      : []),
-                  ])
-                ) : b.status === "late" ? (
-                  controls([["approve", "Simular regularização"]])
-                ) : b.status === "scheduled" ? (
-                  b.startsAt ? (
-                    controls([["begin", "Avançar até a primeira aula"]])
-                  ) : s.journey.requestedDate ? (
-                    controls([["schedule", "Confirmar data como equipe"]])
-                  ) : (
-                    <span>Solicite uma data na etapa 2 abaixo.</span>
-                  )
-                ) : b.hunter ? (
-                  controls(
-                    s.screen === "journey"
-                      ? [["subscription", "Minha assinatura"]]
-                      : [["open", "Ver primeiros passos"]],
-                  )
-                ) : (
-                  <span>Selecione um plano abaixo para testar o pagamento.</span>
-                )}
+              </section>
+            )}
+            <section
+              id="pc-secondary"
+              hidden={!expanded}
+              className="pc-console"
+              aria-label="Controles da simulação"
+            >
+              <div className="pc-line">
+                <strong>
+                  {s.company.name} · {planNames[plan]}
+                </strong>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setDiscard(plan)
+                    setExpanded(false)
+                  }}
+                >
+                  <RotateCcw size={15} />
+                  Reiniciar
+                </Button>
               </div>
-              {pending && (
-                <p>
-                  Compra de <strong>{money(b.amountCents ?? 0)}</strong> · Selecione a resposta do
-                  pagamento fictício.
-                </p>
-              )}
-              {b.status === "scheduled" && s.journey.requestedDate && !b.startsAt && (
-                <p>Data solicitada · {s.journey.requestedDate.split("-").reverse().join("/")}</p>
-              )}
+              <p>Use dados fictícios. Recarregar a página apaga o teste.</p>
               {b.hunter && (
                 <div className="pc-conditions">
                   {b.renewing &&
@@ -219,6 +252,42 @@ export function Practice() {
               )}
               <MailPreview state={s} />
             </section>
+            {(pending ||
+              b.status === "late" ||
+              waitingForTeam ||
+              (b.status === "scheduled" && b.startsAt != null)) && (
+              <section className="pc-line pc-next" aria-label="Próxima ação da simulação">
+                {pending ? (
+                  <>
+                    <p>
+                      Compra de <strong>{money(b.amountCents ?? 0)}</strong> · Simule a resposta do
+                      Mercado Pago
+                    </p>
+                    {controls([
+                      ["approve", "Aprovar pagamento"],
+                      ["reject", "Recusar pagamento"],
+                      ...(b.status === "pending"
+                        ? [["review", "Colocar em análise"] as ["review", string]]
+                        : []),
+                    ])}
+                  </>
+                ) : b.status === "late" ? (
+                  controls([["approve", "Simular regularização"]])
+                ) : waitingForTeam ? (
+                  <>
+                    <p>
+                      Data solicitada · {s.journey.requestedDate.split("-").reverse().join("/")}
+                    </p>
+                    {controls([["schedule", "Confirmar data como equipe"]])}
+                  </>
+                ) : (
+                  <>
+                    <p>Início simulado em {b.startsAt && day(b.startsAt)}</p>
+                    {controls([["begin", "Avançar até a primeira aula"]])}
+                  </>
+                )}
+              </section>
+            )}
             {preview && (
               <StepPreview
                 id={preview}
@@ -232,11 +301,16 @@ export function Practice() {
             )}
             {s.screen === "journey" ? (
               <>
-                <div className="pc-heading">
+                <AccessProgress stage="start" />
+                <div className="pc-line pc-heading">
                   <h2>{b.gestao ? "Início" : "Branch Hunter"}</h2>
-                  <span>
-                    {s.company.person} · {day(s.now)}
-                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => send({ type: "subscription" })}
+                  >
+                    Minha assinatura
+                  </Button>
                 </div>
                 {panel}
                 <details className="pc-example bc-panel">

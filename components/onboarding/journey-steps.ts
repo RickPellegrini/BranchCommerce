@@ -31,7 +31,7 @@ const connect: Step = {
   id: "connect",
   title: "Conecte sua conta de vendedor",
   detail:
-    "Entre no Mercado Livre com a conta desta empresa e autorize a conexão. A etapa será concluída quando a Branch reconhecer o vínculo.",
+    "Confira se você está na conta de vendedor desta loja e autorize a conexão. A etapa termina assim que a Branch reconhecer a conta.",
 }
 export const journeySteps: Record<JourneyPlan, Step[]> = {
   hunter: [
@@ -63,20 +63,20 @@ export const journeySteps: Record<JourneyPlan, Step[]> = {
       link: { label: "Abrir Mercado Livre na Branch", href: routes.mercadolivre },
     },
     {
+      id: "costs",
+      title: "Cadastre o custo dos produtos",
+      detail:
+        "Abra Anúncios e informe quanto você pagou por um produto. Esse valor entra no cálculo do lucro das vendas.",
+      optional: true,
+      link: { label: "Ver anúncios", href: routes.mercadolivre + "?tab=listings" },
+    },
+    {
       id: "tax",
       title: "Revise seus custos padrão",
       detail:
         "Em Configurações, procure Mercado Livre · custos padrão. Informe o custo da embalagem e a alíquota aplicável ao seu regime tributário. Confira com a contabilidade antes de salvar.",
       optional: true,
       link: { label: "Abrir configurações", href: routes.settings },
-    },
-    {
-      id: "costs",
-      title: "Cadastre o custo dos produtos",
-      detail:
-        "Abra a aba Anúncios. Informe o custo de aquisição de cada SKU para apurar o lucro das vendas.",
-      optional: true,
-      link: { label: "Ver anúncios", href: routes.mercadolivre },
     },
     {
       id: "stock",
@@ -104,16 +104,16 @@ export const journeySteps: Record<JourneyPlan, Step[]> = {
   ],
   mentoria: [
     {
+      id: "meeting",
+      title: "Combine o primeiro encontro",
+      detail:
+        "Sugira um dia nos próximos 180 dias. A equipe confirma a data e combina o horário de Brasília com você.",
+    },
+    {
       id: "profile",
       title: "Conte sobre o seu negócio",
       detail:
         "Suas respostas ajudam a equipe a preparar o primeiro encontro. Você pode começar mesmo sem uma conta de vendedor.",
-    },
-    {
-      id: "meeting",
-      title: "Combine o primeiro encontro",
-      detail:
-        "Escolha um dia de preferência. A equipe vai confirmar a data e combinar o horário com você.",
     },
     {
       id: "contact",
@@ -180,6 +180,31 @@ export function dateWindow(now: number) {
   const dayAfter = (days: number) =>
     new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
   return { min: dayAfter(1), max: dayAfter(180) }
+}
+
+// ISO calendar days only. Anchor at UTC noon so devices outside Brazil show the same date.
+export function dateSuggestions(range: ReturnType<typeof dateWindow>, selected: string) {
+  const day = 86400000
+  const timestamp = (iso: string) => Date.parse(iso + "T12:00:00Z")
+  const lo = timestamp(range.min)
+  const hi = timestamp(range.max)
+  const at = timestamp(selected)
+  const first =
+    Number.isFinite(at) && at >= lo && at <= hi
+      ? Math.max(lo, Math.min(at - 2 * day, hi - 4 * day))
+      : lo
+  return Array.from({ length: 5 }, (_, i) => {
+    const date = new Date(first + i * day)
+    const format = (options: Intl.DateTimeFormatOptions) =>
+      date.toLocaleDateString("pt-BR", { timeZone: "UTC", ...options }).replace(/\.$/, "")
+    return {
+      value: date.toISOString().slice(0, 10),
+      label: format({ dateStyle: "full" }),
+      weekday: format({ weekday: "short" }),
+      day: String(date.getUTCDate()).padStart(2, "0"),
+      month: format({ month: "short" }),
+    }
+  })
 }
 
 export function mentorContact(number: string | null) {

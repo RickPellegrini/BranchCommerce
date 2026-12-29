@@ -24,10 +24,7 @@ export function AuthShell({ children }: { children: ReactNode }) {
         </div>
         <div>
           <h1>Seu negócio, em um só lugar.</h1>
-          <p>
-            Crie sua conta, cadastre a empresa e escolha seu plano. O cadastro é gratuito. Você só
-            paga ao confirmar a compra no Mercado Pago.
-          </p>
+          <p>O cadastro é gratuito. Você só paga quando confirma a compra no Mercado Pago.</p>
         </div>
         <span>BranchCommerce</span>
       </section>
