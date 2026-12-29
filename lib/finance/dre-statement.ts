@@ -157,7 +157,7 @@ export function salesStatement(
       : null
   const margin = profit != null && financial?.gross ? (profit * 100) / financial.gross : null
 
-  // This subtotal is for the dashboard only. Never post an unverified credit to the DRE.
+  // For on-screen previews only. Never post unverified freight to the closed statement.
   const logistics = summary?.productCosts?.flexBeforeCredit
   let beforeCredit = null
   if (
@@ -232,7 +232,13 @@ export function reconcileStatement(statement: SalesStatement, cash: Cash, draft?
       ? (Math.round(statement.profit * 100) + adjustment) / 100
       : null
   const operating = reviewed && !draft ? estimate : null
-  return { included, adjustment: adjustment / 100, reviewed, operating, estimate }
+  // Only combine the freight preview with an already reviewed and saved selection.
+  // The export and monthly comparison continue to read operating.
+  const partialOperating =
+    statement.beforeCredit && reviewed && !draft && included.length === selected.size
+      ? (toCents(statement.beforeCredit.profit) + adjustment) / 100
+      : null
+  return { included, adjustment: adjustment / 100, reviewed, operating, estimate, partialOperating }
 }
 
 function cell(x: string) {

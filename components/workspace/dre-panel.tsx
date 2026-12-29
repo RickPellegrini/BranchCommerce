@@ -195,11 +195,12 @@ export function DrePanel({
   const audit = cash.reconciliation
   const selection = draft?.groups ?? audit?.selected ?? []
   const conflict = !!draft && (draft.revision !== audit?.revision || draft.basis !== audit?.basis)
-  const { operating, estimate, reviewed, adjustment } = reconcileStatement(
+  const { operating, estimate, reviewed, adjustment, partialOperating } = reconcileStatement(
     statement,
     cash,
     draft?.groups,
   )
+  const displayedOperating = operating ?? partialOperating
   const preview = statement.beforeCredit
   const result = preview ?? statement
   const cost =
@@ -218,7 +219,7 @@ export function DrePanel({
   const cashAction = !reviewed || !!draft
   const metrics = [
     {
-      label: preview ? "Resultado parcial" : "Resultado das vendas",
+      label: preview ? "Vendas · resultado parcial" : "Resultado das vendas",
       value: result.profit == null ? "Em apuração" : money(result.profit),
       negative: (result.profit ?? 0) < 0,
       Icon: TrendingUp,
@@ -517,7 +518,9 @@ export function DrePanel({
           </tbody>
           <tfoot>
             <tr>
-              <th scope="row">{preview ? "Resultado parcial" : "Resultado das vendas"}</th>
+              <th scope="row">
+                {preview ? "Resultado parcial das vendas" : "Resultado das vendas"}
+              </th>
               <td className="dre-origin">Receita menos custos</td>
               <td data-negative={(result.profit ?? 0) < 0}>
                 {result.profit == null ? "Em apuração" : money(result.profit)}
@@ -532,14 +535,20 @@ export function DrePanel({
             )}
             {(!reviewed || !!draft || !!selection.length) && (
               <tr>
-                <th scope="row">Resultado gerencial</th>
-                <td className="dre-origin">Vendas e ajustes do caixa</td>
-                <td data-negative={(operating ?? 0) < 0}>
+                <th scope="row">
+                  {partialOperating == null ? "Resultado gerencial" : "Resultado gerencial parcial"}
+                </th>
+                <td className="dre-origin">
+                  {partialOperating == null
+                    ? "Vendas e ajustes do caixa"
+                    : "Inclui os ajustes do caixa · frete a confirmar"}
+                </td>
+                <td data-negative={(displayedOperating ?? 0) < 0}>
                   {cashAction
                     ? "Revisar caixa"
-                    : operating == null
+                    : displayedOperating == null
                       ? "Em apuração"
-                      : money(operating)}
+                      : money(displayedOperating)}
                 </td>
               </tr>
             )}

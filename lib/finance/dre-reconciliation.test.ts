@@ -482,6 +482,33 @@ describe("Prévia da DRE antes do crédito Flex", () => {
     expect(statementCsv(month, statement, cash)).toContain('"Resultado das vendas";Pendente;')
   })
 
+  it("mostra os ajustes confirmados enquanto falta o repasse, sem fechar o CSV", () => {
+    const statement = salesStatement(pending(), month, totals)
+    const audit = reconcileDreCash([{ ...expense, amount: 250 }], categories, [])
+    const reconciliation = { ...audit, selected: [audit.groups[0].id], revision: 1, stale: false }
+    const cash = { income: 0, expense: 250, result: -250, reconciliation }
+    expect(reconcileStatement(statement, cash)).toMatchObject({
+      partialOperating: -152.9,
+      operating: null,
+      estimate: null,
+    })
+    expect(statementCsv(month, statement, cash)).toContain('"Resultado gerencial";Pendente;')
+    expect(reconcileStatement(statement, cash, []).partialOperating).toBeNull()
+    for (const invalid of [
+      { stale: true },
+      { revision: 0 },
+      { needsReview: true },
+      { selected: ["fora"] },
+    ]) {
+      expect(
+        reconcileStatement(statement, {
+          ...cash,
+          reconciliation: { ...reconciliation, ...invalid },
+        }).partialOperating,
+      ).toBeNull()
+    }
+  })
+
   it("aceita logística de zero na prévia sem transformar o crédito pendente em zero", () => {
     const data = pending()
     const productCosts = { ...data.productCosts, flexBeforeCredit: 0 }
