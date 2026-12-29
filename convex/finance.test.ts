@@ -1656,6 +1656,66 @@ describe("Complemento de custos históricos da DRE", () => {
     ).toEqual([entries[6].itemId, entries[9].itemId])
     expect(await snapshot()).toEqual(before)
   })
+  it("completa a venda de um saldo inicial sem preço e deixa estoque, recibos e outros anúncios intactos", async () => {
+    const { db, org, save, history } = await context()
+    const itemId = "MLB50001"
+    const entries = [
+      { ...first, itemId, sku: "a" },
+      { ...first, itemId: "MLB50002", sku: "b" },
+    ]
+    await db.run(async (ctx) => {
+      await ctx.db.insert("mercadoLivreAccounts", {
+        ...org,
+        appUserId: "test",
+        mlUserId: "55",
+        accessToken: "test",
+        refreshToken: "test",
+        expiresIn: 3600,
+        expiresAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      for (const [i, entry] of entries.entries()) {
+        const productId = await ctx.db.insert("supplyInventory", {
+          ...org,
+          sku: entry.sku.toUpperCase(),
+          name: "Produto",
+          variation: "",
+          quantity: 1,
+          blocked: 0,
+          reserved: 0,
+          transit: 0,
+          full: 0,
+          fullBlocked: 0,
+          coverageDays: 30,
+          version: 1,
+          updatedAt: 1,
+          pendingCost: true,
+          ...(i === 1 ? { pendingFrom: Date.parse("2024-12-10T03:00:00Z") } : {}),
+        })
+        for (const code of i === 0 ? [itemId, "MLB50003"] : [entry.itemId])
+          await ctx.db.insert("fullLinks", {
+            ...org,
+            sellerId: "55",
+            itemId: code,
+            productId,
+            variationId: "",
+            createdBy: "owner",
+          })
+      }
+    })
+    const state = () =>
+      db.run(async (ctx) => ({
+        inventory: await ctx.db.query("supplyInventory").take(5),
+        automatic: await ctx.db.query("supplyCostVersions").take(5),
+        links: await ctx.db.query("fullLinks").take(5),
+      }))
+    const before = await state()
+    expect(await save(entries)).toEqual({ inserted: 1, skipped: 1 })
+    expect(await save(entries)).toEqual({ inserted: 0, skipped: 2 })
+    expect(await history()).toMatchObject([entries[0]])
+    expect(await state()).toEqual(before)
+  })
   it("rejeita o lote inteiro se o valor, data, anúncio, SKU ou tamanho forem inválidos", async () => {
     const { save, history } = await context()
     const second = { ...first, itemId: "MLB4202" }

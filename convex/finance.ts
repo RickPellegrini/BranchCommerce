@@ -1732,7 +1732,13 @@ export const fillMissingPurchaseCosts = mutation({
         if (
           !product ||
           product.organizationId !== organizationId ||
-          product.pendingCost ||
+          // A stock count without an opening cost has no purchase price to
+          // supersede. An unpriced receipt must still be resolved in Purchases.
+          product.pendingFrom !== undefined ||
+          (product.pendingCost &&
+            (product.unitCost !== undefined ||
+              product.lastReceiptId !== undefined ||
+              automatic.length > 0)) ||
           product.sku.trim().toUpperCase() !== key
         )
           continue
