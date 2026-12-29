@@ -1,4 +1,6 @@
 "use client"
+import { usePathname } from "next/navigation"
+import { PracticeSession } from "@/components/billing/practice-memory"
 import { useAuth } from "@clerk/nextjs"
 import { useAction, useConvexAuth } from "convex/react"
 import { useEffect, useState, type ReactNode } from "react"
@@ -6,10 +8,16 @@ import { api } from "@/convex/_generated/api"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
+  const path = usePathname()
   const { userId } = useAuth()
   const { isAuthenticated } = useConvexAuth()
   if (!userId || !isAuthenticated) return <ConnectionStatus />
-  return <VerifiedSession key={userId}>{children}</VerifiedSession>
+  const secured = <VerifiedSession key={userId}>{children}</VerifiedSession>
+  return path === "/admin/simulador" ? (
+    <PracticeSession key={userId}>{secured}</PracticeSession>
+  ) : (
+    secured
+  )
 }
 
 // Convex still verifies both the primary address and the bound account on

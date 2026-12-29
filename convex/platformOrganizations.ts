@@ -38,6 +38,13 @@ async function listOrganizationsByStatus(ctx: QueryCtx, status: Doc<"organizatio
     .take(100)
 }
 
+// Read-only guard for the simulator. Never creates a binding or loads tenant data.
+export const canPractice = query({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => isPlatformAdminUser(ctx, await requireEmailContext(ctx)),
+})
+
 export const activateOwner = mutation({
   args: {},
   handler: async (ctx) => {

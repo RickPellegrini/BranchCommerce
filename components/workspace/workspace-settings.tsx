@@ -464,14 +464,85 @@ export function WorkspaceSettings({
     </div>
   )
 }
+type SignupData = { name: string; person: string; experience: string }
+
 export function Onboarding() {
   const { user } = useUser()
   const clerk = useClerk()
+  const list = useQuery(api.organizations.listMine, {})
+  const confirm = useAction(api.verifiedIdentity.confirm)
+  const create = useMutation(api.organizations.createOwned)
+  const active = useMutation(api.organizations.setActive)
+  return (
+    <SignupForm
+      list={list}
+      firstName={user?.firstName ?? ""}
+      verified={user?.primaryEmailAddress?.verification?.status === "verified"}
+      onVerify={() => clerk.openUserProfile()}
+      onSelect={async (organizationId) => {
+        await active({ organizationId })
+        window.location.reload()
+      }}
+      onCreate={async ({ name, person, experience }, logoDataUrl) => {
+        if (!(await confirm({}))) throw new Error("email-verification")
+        await create({
+          name,
+          logoDataUrl,
+          profile: { name: person, experience, selected: planIntent() },
+        })
+        clearIntent()
+        window.location.reload()
+      }}
+    />
+  )
+}
+
+export function PracticeSignup({
+  onCreated,
+  initialName,
+}: {
+  onCreated: (data: SignupData) => void
+  initialName: string
+}) {
+  return (
+    <SignupForm
+      practice
+      list={[]}
+      initialName={initialName}
+      firstName="Ana"
+      verified
+      onCreate={(data) => onCreated(data)}
+    />
+  )
+}
+
+function SignupForm({
+  list,
+  firstName,
+  verified,
+  onVerify,
+  onSelect,
+  onCreate,
+  practice = false,
+  initialName = "",
+}: {
+  list: { organization: { _id: Id<"organizations">; name: string } }[] | undefined
+  firstName: string
+  verified: boolean
+  onVerify?: () => void
+  onSelect?: (organizationId: Id<"organizations">) => Promise<void>
+  onCreate: (data: SignupData, logoDataUrl?: string) => void | Promise<void>
+  practice?: boolean
+  initialName?: string
+}) {
   const [person, setPerson] = useState<string | null>(null)
-  const [experience, setExperience] = useState("")
+  const [experience, setExperience] = useState(practice ? "Vou começar do zero" : "")
   const [logo, setLogo] = useState<string>()
-  const display = person ?? user?.firstName ?? ""
-  const verified = user?.primaryEmailAddress?.verification?.status === "verified"
+  const display = person ?? firstName
+  const [name, setName] = useState(initialName)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
   async function upload(file?: File) {
     if (!file) return
     setError("")
@@ -484,27 +555,14 @@ export function Onboarding() {
       setBusy(false)
     }
   }
-  const list = useQuery(api.organizations.listMine, {})
-  const confirm = useAction(api.verifiedIdentity.confirm)
-  const create = useMutation(api.organizations.createOwned)
-  const active = useMutation(api.organizations.setActive)
-  const [name, setName] = useState(""),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("")
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || !verified || !name.trim() || !display.trim() || !experience) return
     setBusy(true)
     setError("")
     try {
-      if (!(await confirm({}))) throw new Error("email-verification")
-      await create({
-        name: name.trim(),
-        logoDataUrl: logo,
-        profile: { name: display.trim(), experience, selected: planIntent() },
-      })
-      clearIntent()
-      window.location.reload()
+      await onCreate({ name: name.trim(), person: display.trim(), experience }, logo)
+      if (practice) setBusy(false)
     } catch (e) {
       setError(
         e instanceof Error && e.message === "email-verification"
@@ -593,7 +651,7 @@ export function Onboarding() {
             {!verified && (
               <p className="bc-alert" role="alert">
                 Confirme seu e-mail para continuar.{" "}
-                <button type="button" className="underline" onClick={() => clerk.openUserProfile()}>
+                <button type="button" className="underline" onClick={onVerify}>
                   Verificar e-mail
                 </button>
               </p>
@@ -602,10 +660,16 @@ export function Onboarding() {
               {busy ? "Aguarde…" : "Criar empresa e ver planos"}
             </Button>
             <p className="bc-subtle text-center">
-              Sem cartão nesta etapa ·{" "}
-              <a className="underline" href="/privacidade" target="_blank" rel="noreferrer">
-                Privacidade
-              </a>
+              {practice ? (
+                "Simulação local. Nenhuma empresa será criada."
+              ) : (
+                <>
+                  Sem cartão nesta etapa ·{" "}
+                  <a className="underline" href="/privacidade" target="_blank" rel="noreferrer">
+                    Privacidade
+                  </a>
+                </>
+              )}
             </p>
           </form>
         )}
@@ -615,9 +679,9 @@ export function Onboarding() {
             variant="outline"
             className="mt-3 w-full"
             onClick={() =>
-              void active({ organizationId: row.organization._id })
-                .then(() => window.location.reload())
-                .catch(() => setError("Não foi possível selecionar a empresa."))
+              void onSelect?.(row.organization._id).catch(() =>
+                setError("Não foi possível selecionar a empresa."),
+              )
             }
           >
             {row.organization.name}

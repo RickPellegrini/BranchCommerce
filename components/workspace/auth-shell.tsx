@@ -1,12 +1,23 @@
 "use client"
 import { rememberPlan } from "@/components/onboarding/intent"
-import { useEffect, type ReactNode } from "react"
-export function AuthShell({ children }: { children: ReactNode }) {
+import { useSearchParams } from "next/navigation"
+import { Suspense, useEffect, type ReactNode } from "react"
+
+function CapturePlan() {
+  const params = useSearchParams()
+
   useEffect(() => {
-    rememberPlan()
-  }, [])
+    rememberPlan(params)
+  }, [params])
+  return null
+}
+
+export function AuthShell({ children }: { children: ReactNode }) {
   return (
     <main className="bc-auth">
+      <Suspense fallback={null}>
+        <CapturePlan />
+      </Suspense>
       <section className="bc-auth-hero">
         <div className="bc-brand">
           <span className="bc-brand-mark">b.</span>branch.

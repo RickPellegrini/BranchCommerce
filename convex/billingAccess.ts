@@ -1,10 +1,11 @@
 import type { Id, Doc } from "./_generated/dataModel"
 import type { QueryCtx, MutationCtx } from "./_generated/server"
 import { getBranchOrganizationId } from "./branchOrganization"
+import { prices, plusMonths } from "../lib/billing/terms"
+export { prices, plusMonths }
 type Ctx = QueryCtx | MutationCtx
 export type OrgId = Id<"organizations">
 export type Plan = Doc<"billingContracts">["plan"]
-export const prices = { hunter: 1990, gestao: 5990, mentoria: 75000 } as const
 export const day = 86400000
 export const environment = () =>
   process.env.MP_BILLING_ENV === "live" ? ("live" as const) : ("test" as const)
@@ -12,6 +13,13 @@ export const environment = () =>
 export function mode(org: OrgId) {
   if (getBranchOrganizationId() === org) return "internal"
   const flag = process.env.BRANCH_BILLING_MODE
+  // On the live deployment a missing switch must not unlock the paid product.
+  if (
+    !flag &&
+    (process.env.MP_BILLING_ENV === "live" ||
+      process.env.CONVEX_CLOUD_URL === "https://adorable-cheetah-84.convex.cloud")
+  )
+    return "invalid"
   if (!flag || flag === "off") return "disabled"
   if (
     flag === "pilot" &&
@@ -29,18 +37,6 @@ export function mode(org: OrgId) {
   return "invalid"
 }
 
-// Calendar anniversaries at the same local time in São Paulo (UTC−3).
-export function plusMonths(ms: number, months: number) {
-  const offset = 10800000
-  const d = new Date(ms - offset)
-  const date = d.getUTCDate()
-  d.setUTCDate(1)
-  d.setUTCMonth(d.getUTCMonth() + months)
-  const end = new Date(d)
-  end.setUTCMonth(end.getUTCMonth() + 1, 0)
-  d.setUTCDate(Math.min(date, end.getUTCDate()))
-  return d.getTime() + offset
-}
 export async function latest(ctx: Ctx, org: OrgId) {
   return ctx.db
     .query("billingContracts")

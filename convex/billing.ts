@@ -630,6 +630,11 @@ export const overview = query({
     return {
       companies,
       mail: await mailReport(ctx),
+      checks: {
+        enforced: process.env.BRANCH_BILLING_MODE === "enforced" && env === "live",
+        gateway: env === "live" && gatewayReady(),
+        trial: process.env.BRANCH_ONBOARDING_TRIAL_ENABLED === "true",
+      },
       payments,
       coupons: offers.slice(0, 100).map(({ code, percent, until }) => ({ code, percent, until })),
       partial: orgs.length > 150 || offers.length > 100 || receipts.length > 100,

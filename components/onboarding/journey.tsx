@@ -41,7 +41,7 @@ type Props = {
   placement: "home" | "hunter" | "subscription" | "settings"
 }
 type Profile = { experience: string; goal: string; budget: string }
-type Data = Profile & {
+export type JourneyData = Profile & {
   plan: JourneyPlan
   name: string
   requestedDate: string
@@ -54,18 +54,19 @@ type Data = Profile & {
   materialUrl: string | null
   whatsapp: string | null
 }
-type Update = {
+export type JourneyChange = {
   step?: string
   action?: "done" | "skip" | "undo"
   collapsed?: boolean
   profile?: Profile
   requestedDate?: string
 }
-type Save = (change: Update) => Promise<void>
+type Save = (change: JourneyChange) => Promise<void>
 const planLabel = { hunter: "Branch Hunter", gestao: "Branch Gestão", mentoria: "Seller Growth" }
 
 export function Journey({ organizationId, placement }: Props) {
   const data = useQuery(api.onboarding.mine, { organizationId })
+  const update = useMutation(api.onboarding.update)
   if (
     !data ||
     (placement === "subscription" && data.plan !== "mentoria") ||
@@ -73,7 +74,10 @@ export function Journey({ organizationId, placement }: Props) {
   )
     return null
   return (
-    <Progress
+    <JourneyPanel
+      onChange={async (change) => {
+        await update({ organizationId, ...change })
+      }}
       key={organizationId + ":" + data.plan}
       organizationId={organizationId}
       data={data}
@@ -82,8 +86,23 @@ export function Journey({ organizationId, placement }: Props) {
   )
 }
 
-function Progress({ organizationId, placement, data }: Props & { data: Data }) {
-  const update = useMutation(api.onboarding.update)
+type ViewProps = {
+  at?: number
+  data: JourneyData
+  placement: Props["placement"]
+  onChange: (change: JourneyChange) => Promise<void>
+} & (
+  | { organizationId: Props["organizationId"]; practice?: never }
+  | { organizationId?: never; practice: (id: string) => void }
+)
+export function JourneyPanel({
+  organizationId,
+  placement,
+  data,
+  onChange,
+  practice,
+  at,
+}: ViewProps) {
   const [selected, select] = useState<string | null>(null)
   const [review, setReview] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -110,12 +129,12 @@ function Progress({ organizationId, placement, data }: Props & { data: Data }) {
     steps[0]
   const summary = complete ? "Tudo pronto" : count + " de " + steps.length + " etapas"
   const expanded = !data.collapsed && (!complete || review)
-  async function save(change: Update) {
+  async function save(change: JourneyChange) {
     if (busy) return
     setBusy(true)
     setError("")
     try {
-      await update({ organizationId, ...change })
+      await onChange(change)
       if (change.collapsed !== undefined) setReview(complete && !change.collapsed)
       select(null)
     } catch {
@@ -284,7 +303,13 @@ function Progress({ organizationId, placement, data }: Props & { data: Data }) {
                     horário.
                   </p>
                 ) : (
-                  <MeetingForm key={data.requestedDate} data={data} busy={busy} save={save} />
+                  <MeetingForm
+                    at={at}
+                    key={data.requestedDate}
+                    data={data}
+                    busy={busy}
+                    save={save}
+                  />
                 ))}
               {current.id === "program" && <Program />}
               {current.id === "materials" && (
@@ -309,77 +334,112 @@ function Progress({ organizationId, placement, data }: Props & { data: Data }) {
                 </>
               )}
               <div className="journey-actions">
-                {current.link &&
-                  (current.link.external ? (
-                    <Button asChild size="sm">
-                      <a href={current.link.href} target="_blank" rel="noopener noreferrer">
-                        {current.id === "extension" ? (
-                          <Download size={15} />
-                        ) : (
-                          <ArrowUpRight size={15} />
-                        )}
+                {practice ? (
+                  <>
+                    {current.link && (
+                      <Button size="sm" onClick={() => practice(current.id)}>
                         {current.link.label}
-                      </a>
-                    </Button>
-                  ) : (
-                    <Button asChild size="sm">
-                      <Link href={current.link.href}>
-                        {current.link.label}
-                        <ArrowRight size={15} />
-                      </Link>
-                    </Button>
-                  ))}
-                {current.id === "connect" && !done(current) && (
-                  <Button asChild size="sm">
-                    <a
-                      href={"/api/ml/connect?organizationId=" + encodeURIComponent(organizationId)}
-                    >
-                      <Store size={15} />
-                      Conectar Mercado Livre
-                    </a>
-                  </Button>
-                )}
-                {current.id === "tour" &&
-                  (placement === "home" ? (
-                    <Button
-                      size="sm"
-                      type="button"
-                      onClick={() => window.dispatchEvent(new CustomEvent("branch:start-tour"))}
-                    >
-                      Iniciar tour
-                    </Button>
-                  ) : (
-                    <Button size="sm" asChild>
-                      <Link href={routes.home + "?tour=1"}>Iniciar tour</Link>
-                    </Button>
-                  ))}
-                {current.id === "materials" && material && (
-                  <Button size="sm" asChild>
-                    <a href={material} target="_blank" rel="noreferrer">
-                      Abrir materiais <ArrowUpRight size={15} />
-                    </a>
-                  </Button>
-                )}
-                {mentorship && ["contact", "materials", "meeting"].includes(current.id) && (
-                  <Button
-                    asChild
-                    size="sm"
-                    variant={current.id === "contact" ? "default" : "outline"}
-                  >
-                    <a href={contact} target="_blank" rel="noreferrer">
-                      {contact.startsWith("mailto:") ? (
-                        <>
-                          <Mail size={15} />
-                          Enviar e-mail
-                        </>
+                      </Button>
+                    )}
+                    {current.id === "connect" && !done(current) && (
+                      <Button size="sm" onClick={() => practice("connect")}>
+                        Conectar Mercado Livre
+                      </Button>
+                    )}
+                    {current.id === "tour" && (
+                      <Button size="sm" onClick={() => practice("tour")}>
+                        Iniciar tour
+                      </Button>
+                    )}
+                    {current.id === "materials" && (
+                      <Button size="sm" onClick={() => practice("materials")}>
+                        Abrir materiais de exemplo
+                      </Button>
+                    )}
+                    {mentorship && ["contact", "materials", "meeting"].includes(current.id) && (
+                      <Button size="sm" onClick={() => practice("contact")}>
+                        Simular WhatsApp
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {" "}
+                    {current.link &&
+                      (current.link.external ? (
+                        <Button asChild size="sm">
+                          <a href={current.link.href} target="_blank" rel="noopener noreferrer">
+                            {current.id === "extension" ? (
+                              <Download size={15} />
+                            ) : (
+                              <ArrowUpRight size={15} />
+                            )}
+                            {current.link.label}
+                          </a>
+                        </Button>
                       ) : (
-                        <>
-                          <MessageCircle size={15} />
-                          Abrir WhatsApp
-                        </>
-                      )}
-                    </a>
-                  </Button>
+                        <Button asChild size="sm">
+                          <Link href={current.link.href}>
+                            {current.link.label}
+                            <ArrowRight size={15} />
+                          </Link>
+                        </Button>
+                      ))}
+                    {current.id === "connect" && !done(current) && (
+                      <Button asChild size="sm">
+                        <a
+                          href={
+                            "/api/ml/connect?organizationId=" + encodeURIComponent(organizationId)
+                          }
+                        >
+                          <Store size={15} />
+                          Conectar Mercado Livre
+                        </a>
+                      </Button>
+                    )}
+                    {current.id === "tour" &&
+                      (placement === "home" ? (
+                        <Button
+                          size="sm"
+                          type="button"
+                          onClick={() => window.dispatchEvent(new CustomEvent("branch:start-tour"))}
+                        >
+                          Iniciar tour
+                        </Button>
+                      ) : (
+                        <Button size="sm" asChild>
+                          <Link href={routes.home + "?tour=1"}>Iniciar tour</Link>
+                        </Button>
+                      ))}
+                    {current.id === "materials" && material && (
+                      <Button size="sm" asChild>
+                        <a href={material} target="_blank" rel="noreferrer">
+                          Abrir materiais <ArrowUpRight size={15} />
+                        </a>
+                      </Button>
+                    )}
+                    {mentorship && ["contact", "materials", "meeting"].includes(current.id) && (
+                      <Button
+                        asChild
+                        size="sm"
+                        variant={current.id === "contact" ? "default" : "outline"}
+                      >
+                        <a href={contact} target="_blank" rel="noreferrer">
+                          {contact.startsWith("mailto:") ? (
+                            <>
+                              <Mail size={15} />
+                              Enviar e-mail
+                            </>
+                          ) : (
+                            <>
+                              <MessageCircle size={15} />
+                              Abrir WhatsApp
+                            </>
+                          )}
+                        </a>
+                      </Button>
+                    )}
+                  </>
                 )}
                 {!["profile", "meeting", "connect"].includes(current.id) && !done(current) && (
                   <Button
@@ -470,8 +530,18 @@ function ProfileForm({ data, busy, save }: { data: Profile; busy: boolean; save:
     </form>
   )
 }
-function MeetingForm({ data, busy, save }: { data: Data; busy: boolean; save: Save }) {
-  const [range] = useState(() => dateWindow(Date.now()))
+function MeetingForm({
+  data,
+  busy,
+  save,
+  at,
+}: {
+  at?: number
+  data: JourneyData
+  busy: boolean
+  save: Save
+}) {
+  const [range] = useState(() => dateWindow(at ?? Date.now()))
   return (
     <form
       className="journey-form"

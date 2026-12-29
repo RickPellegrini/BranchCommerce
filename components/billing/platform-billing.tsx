@@ -78,11 +78,35 @@ function Overview() {
           title="Assinaturas da plataforma"
           description="Cobranças da Branch por empresa. Todos os prazos usam o horário de Brasília."
           action={
-            <Button asChild variant="outline">
-              <Link href="/admin/organizacoes">Empresas</Link>
-            </Button>
+            <div className="bc-row">
+              <Button asChild>
+                <Link href="/admin/simulador">Testar onboarding</Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link href="/admin/organizacoes">Empresas</Link>
+              </Button>
+            </div>
           }
         />
+        {data.checks && (
+          <div className="bc-row" aria-label="Configuração de assinaturas">
+            <span className={data.checks.enforced ? "bc-tag good" : "bc-tag bad"}>
+              {data.checks.enforced
+                ? "Controle de acesso por plano ativo"
+                : "Confira o controle de acesso das empresas externas"}
+            </span>
+            <span className={data.checks.gateway ? "bc-tag good" : "bc-tag warn"}>
+              {data.checks.gateway
+                ? "Mercado Pago configurado em produção"
+                : "Confira a configuração de produção do Mercado Pago"}
+            </span>
+            <span className="bc-tag">
+              {data.checks.trial
+                ? "Avaliação gratuita habilitada"
+                : "Avaliação gratuita desativada"}
+            </span>
+          </div>
+        )}
         {data.partial && (
           <p className="bc-alert" role="status">
             Visão parcial. Os indicadores consideram apenas as empresas carregadas. Este painel

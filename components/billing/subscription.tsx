@@ -2,6 +2,8 @@
 import Link from "next/link"
 import { useUser } from "@clerk/nextjs"
 
+import type { FunctionReturnType } from "convex/server"
+import { prices } from "@/lib/billing/terms"
 import { planIntent } from "@/components/onboarding/intent"
 import { useAction, useQuery, useMutation } from "convex/react"
 import { useEffect, useRef, useState } from "react"
@@ -24,7 +26,7 @@ const plans = [
   {
     key: "hunter",
     icon: Calculator,
-    price: 1990,
+    price: prices.hunter,
     benefits: [
       "Calculadora na página do Mercado Livre",
       "Análise de preços e custos",
@@ -34,7 +36,7 @@ const plans = [
   {
     key: "gestao",
     icon: ChartNoAxesCombined,
-    price: 5990,
+    price: prices.gestao,
     benefits: [
       "Tudo do Hunter",
       "Painel de vendas e resultados",
@@ -44,7 +46,7 @@ const plans = [
   {
     key: "mentoria",
     icon: GraduationCap,
-    price: 75000,
+    price: prices.mentoria,
     benefits: [
       "Hunter e Gestão por 3 meses a partir do início combinado",
       "6 aulas individuais de 50 minutos e suporte pelo WhatsApp",
@@ -93,30 +95,8 @@ export function Subscription({
   }, [organizationId])
   if (!data) return <p role="status">Verificando a assinatura de {name}…</p>
   if (!data.canManage) return <p>Somente o proprietário pode gerenciar o plano da empresa.</p>
-  const { status, plan, startsAt, amountCents, renewing, ready, until } = data
-  const selected = fromLink ?? data.selected
-  const highlight = selected ?? "gestao"
-  const isMentoring = plan === "mentoria"
-  const choose = !data.blocked && !renewing && ["none", "expired", "cancelled"].includes(status)
-  const pendingUrl =
-    status === "pending" && ready && verified ? checkoutLink(data.checkoutUrl) : null
-  const paidThrough = status === "cancelled" && data.blocked
-  const explanation =
-    status === "scheduled"
-      ? startsAt
-        ? "O acesso da mentoria começa na data combinada."
-        : "Pagamento aprovado. Combine com a equipe da Branch a data de início dos seus três meses."
-      : status === "pending"
-        ? "Se já pagou, não repita a compra. Você pode fechar esta página e voltar em Minha assinatura."
-        : status === "cancelled"
-          ? paidThrough
-            ? "A renovação foi cancelada. Você poderá escolher outro plano quando o acesso terminar."
-            : "A contratação foi cancelada."
-          : status === "active" && isMentoring
-            ? "A mentoria termina sem renovação automática. Depois, você pode assinar o Hunter ou o Gestão."
-            : status === "active" && renewing
-              ? "Para trocar de plano, cancele a renovação. Escolha o próximo plano ao fim do período já pago."
-              : messages[status]
+  const { renewing, ready, plan } = data
+  const choose = canChoose(data)
   async function start(key: Plan) {
     if (busy || !choose || !ready || !verified) return
     setError("")
@@ -187,6 +167,92 @@ export function Subscription({
       setBusy(null)
     }
   }
+
+  return (
+    <SubscriptionPanel
+      {...{
+        name,
+        data,
+        verified,
+        isLoaded,
+        busy,
+        notice,
+        error,
+        coupon,
+        setCoupon,
+        start,
+        stop,
+        evaluate,
+        children,
+      }}
+      selected={fromLink ?? data.selected}
+    />
+  )
+}
+export type SubscriptionData = FunctionReturnType<typeof api.billing.mine>
+function canChoose(data: SubscriptionData) {
+  return !data.blocked && !data.renewing && ["none", "expired", "cancelled"].includes(data.status)
+}
+
+type PanelProps = {
+  name: string
+  data: SubscriptionData
+  selected?: Plan | null
+  verified: boolean
+  isLoaded?: boolean
+  busy: Plan | "cancel" | "trial" | null
+  notice?: string
+  error?: string
+  coupon: string
+  setCoupon: (code: string) => void
+  start: (key: Plan) => void
+  stop: () => void
+  evaluate: () => void
+  children?: React.ReactNode
+  practiceOpen?: () => void
+}
+
+// This view has no account, payment or database hooks. Its parent owns every action.
+export function SubscriptionPanel({
+  name,
+  data,
+  selected,
+  verified,
+  isLoaded,
+  busy,
+  notice,
+  error,
+  coupon,
+  setCoupon,
+  start,
+  stop,
+  evaluate,
+  children,
+  practiceOpen,
+}: PanelProps) {
+  const { status, plan, startsAt, amountCents, renewing, ready, until } = data
+  const highlight = selected ?? "gestao"
+  const isMentoring = plan === "mentoria"
+  const choose = canChoose(data)
+  const pendingUrl =
+    status === "pending" && ready && verified ? checkoutLink(data.checkoutUrl) : null
+  const paidThrough = status === "cancelled" && data.blocked
+  const explanation =
+    status === "scheduled"
+      ? startsAt
+        ? "O acesso da mentoria começa na data combinada."
+        : "Pagamento aprovado. Combine com a equipe da Branch a data de início dos seus três meses."
+      : status === "pending"
+        ? "Se já pagou, não repita a compra. Você pode fechar esta página e voltar em Minha assinatura."
+        : status === "cancelled"
+          ? paidThrough
+            ? "A renovação foi cancelada. Você poderá escolher outro plano quando o acesso terminar."
+            : "A contratação foi cancelada."
+          : status === "active" && isMentoring
+            ? "A mentoria termina sem renovação automática. Depois, você pode assinar o Hunter ou o Gestão."
+            : status === "active" && renewing
+              ? "Para trocar de plano, cancele a renovação. Escolha o próximo plano ao fim do período já pago."
+              : messages[status]
   return (
     <div className="bc-billing bc-stack">
       <PageHeader
@@ -262,14 +328,19 @@ export function Subscription({
           </div>
           {(pendingUrl || renewing || data.hunter) && (
             <div className="bc-row">
-              {data.hunter && (
-                <Button asChild>
-                  <Link href={data.gestao ? "/dashboard" : "/branch-hunter"}>
+              {data.hunter &&
+                (practiceOpen ? (
+                  <Button onClick={practiceOpen}>
                     {data.gestao ? "Abrir painel" : "Abrir Hunter"}
-                  </Link>
-                </Button>
-              )}
-              {pendingUrl && !busy && (
+                  </Button>
+                ) : (
+                  <Button asChild>
+                    <Link href={data.gestao ? "/dashboard" : "/branch-hunter"}>
+                      {data.gestao ? "Abrir painel" : "Abrir Hunter"}
+                    </Link>
+                  </Button>
+                ))}
+              {!practiceOpen && pendingUrl && !busy && (
                 <Button asChild>
                   <a href={pendingUrl} referrerPolicy="no-referrer">
                     Continuar no Mercado Pago <ArrowUpRight size={16} />
@@ -347,7 +418,9 @@ export function Subscription({
                 <div className="mt-auto grid gap-3">
                   {key === "mentoria" && (
                     <label className="bc-field">
-                      Cupom da mentoria (opcional)
+                      {practiceOpen
+                        ? "Cupom de exemplo (use TESTE10)"
+                        : "Cupom da mentoria (opcional)"}
                       <Input
                         autoComplete="off"
                         disabled={!!busy || !ready}

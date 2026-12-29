@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { createElement } from "react"
+import { useContext, createElement } from "react"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, afterEach, expect, it, vi } from "vitest"
+import { PracticeMemory } from "@/components/billing/practice-memory"
+import { paidPractice } from "@/components/billing/practice-model"
 import AdminLayout from "@/app/admin/layout"
 import { TenantBootstrap } from "@/components/organizations/tenant-bootstrap"
 
@@ -85,4 +87,48 @@ it("só aceita convites depois de confirmar o titular da sessão atual", async (
   view.rerender(createElement(TenantBootstrap))
   await act(async () => {})
   expect(auth.accept).toHaveBeenCalledTimes(1)
+})
+
+it("mantém a simulação na pausa, mas descarta o estado ao trocar a conta ou sair da rota", async () => {
+  auth.path = "/admin/simulador"
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false)
+  function Session() {
+    const memory = useContext(PracticeMemory)
+    if (!memory) return "Fora"
+    const [state, save] = memory
+    return createElement(
+      "button",
+      { onClick: () => save(paidPractice("gestao", Date.now())) },
+      state.billing.status,
+    )
+  }
+  const tree = () => createElement(AdminLayout, null, createElement(Session))
+  const view = render(tree())
+  await act(async () => {})
+  fireEvent.click(screen.getByText("none"))
+  expect(screen.getByText("active")).toBeTruthy()
+  hidden.mockReturnValue(true)
+  fireEvent(document, new Event("visibilitychange"))
+  await act(() => vi.advanceTimersByTimeAsync(11000))
+  expect(screen.queryByText("active")).toBeNull()
+  hidden.mockReturnValue(false)
+  await act(async () => {
+    fireEvent(document, new Event("visibilitychange"))
+  })
+  expect(screen.getByText("active")).toBeTruthy()
+  auth.id = "another"
+  await act(async () => {
+    view.rerender(tree())
+  })
+  fireEvent.click(screen.getByText("none"))
+  auth.path = "/admin/assinaturas"
+  await act(async () => {
+    view.rerender(tree())
+  })
+  expect(screen.getByText("Fora")).toBeTruthy()
+  auth.path = "/admin/simulador"
+  await act(async () => {
+    view.rerender(tree())
+  })
+  expect(screen.getByText("none")).toBeTruthy()
 })
