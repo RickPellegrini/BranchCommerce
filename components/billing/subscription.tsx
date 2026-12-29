@@ -2,7 +2,8 @@
 import Link from "next/link"
 import { useUser } from "@clerk/nextjs"
 
-import { useAction, useQuery } from "convex/react"
+import { planIntent } from "@/components/onboarding/intent"
+import { useAction, useQuery, useMutation } from "convex/react"
 import { useEffect, useRef, useState } from "react"
 import {
   ArrowUpRight,
@@ -46,7 +47,7 @@ const plans = [
     price: 75000,
     benefits: [
       "Hunter e Gestão por 3 meses a partir do início combinado",
-      "Encontros individuais e suporte pelo WhatsApp",
+      "6 aulas individuais de 50 minutos e suporte pelo WhatsApp",
       "Planilha de fornecedores e indicação de parceiros",
     ],
   },
@@ -65,16 +66,20 @@ const messages: Record<string, string> = {
 export function Subscription({
   organizationId,
   name,
+  children,
 }: {
   organizationId: Id<"organizations">
   name: string
+  children?: React.ReactNode
 }) {
   const { user } = useUser()
   const verified = user?.primaryEmailAddress?.verification?.status === "verified"
   const data = useQuery(api.billing.mine, { organizationId })
   const checkout = useAction(api.billing.checkout)
   const cancel = useAction(api.billing.cancel)
-  const [busy, setBusy] = useState<Plan | "cancel" | null>(null)
+  const trial = useMutation(api.billing.startTrial)
+  const [busy, setBusy] = useState<Plan | "cancel" | "trial" | null>(null)
+  const [fromLink] = useState(() => planIntent())
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [coupon, setCoupon] = useState("")
@@ -88,6 +93,8 @@ export function Subscription({
   if (!data) return <p role="status">Verificando a assinatura de {name}…</p>
   if (!data.canManage) return <p>Somente o proprietário pode gerenciar o plano da empresa.</p>
   const { status, plan, startsAt, amountCents, renewing, ready, until } = data
+  const selected = fromLink ?? data.selected
+  const highlight = selected ?? "gestao"
   const isMentoring = plan === "mentoria"
   const choose = !data.blocked && !renewing && ["none", "expired", "cancelled"].includes(status)
   const pendingUrl =
@@ -99,7 +106,7 @@ export function Subscription({
         ? "O acesso da mentoria começa na data combinada."
         : "Pagamento aprovado. Combine com a equipe da Branch a data de início dos seus três meses."
       : status === "pending"
-        ? "A confirmação vem do Mercado Pago. Se você já pagou, aguarde a atualização desta página."
+        ? "Se já pagou, não repita a compra. Você pode fechar esta página e voltar em Minha assinatura."
         : status === "cancelled"
           ? paidThrough
             ? "A renovação foi cancelada. Você poderá escolher outro plano quando o acesso terminar."
@@ -135,6 +142,18 @@ export function Subscription({
       }
     }
   }
+  async function evaluate() {
+    if (!verified || busy || !choose || !data?.trialAvailable) return
+    setBusy("trial")
+    setError("")
+    try {
+      await trial({ organizationId })
+    } catch {
+      setError("A avaliação não está disponível. Confira o plano da sua empresa.")
+    } finally {
+      setBusy(null)
+    }
+  }
   async function stop() {
     if (busy || !renewing || !ready) return
     if (
@@ -160,8 +179,12 @@ export function Subscription({
   return (
     <div className="bc-billing bc-stack">
       <PageHeader
-        title="Minha assinatura"
-        description={`Plano da empresa ${name}. As permissões de cada pessoa continuam valendo.`}
+        title={choose ? "Escolha seu plano" : "Minha assinatura"}
+        description={
+          choose
+            ? `O cadastro de ${name} é gratuito. Escolha o que você quer fazer agora.`
+            : `Plano da empresa ${name}. As permissões de cada pessoa continuam valendo.`
+        }
       />
       {error && (
         <p role="alert" className="bc-alert error">
@@ -175,6 +198,28 @@ export function Subscription({
       )}
       {status !== "none" && (
         <section className="bc-panel bc-billing-summary bc-stack">
+          {status === "active" && plan && (
+            <div role="status" className="bc-plan-success">
+              <Check size={20} />
+              <div>
+                <strong>
+                  {planNames[plan]} {isMentoring ? "liberada" : "liberado"}
+                </strong>
+                <p>
+                  {plan === "hunter"
+                    ? "Abra o Hunter no computador e instale a extensão no Chrome."
+                    : isMentoring
+                      ? "Confira o roteiro das aulas e combine os próximos passos com a equipe."
+                      : "Abra o painel e conecte sua conta de vendedor do Mercado Livre."}
+                </p>
+              </div>
+            </div>
+          )}
+          {status === "pending" && (
+            <p className="bc-plan-success" role="status">
+              Aguardando confirmação do Mercado Pago. Esta tela será atualizada automaticamente.
+            </p>
+          )}
           <div className="bc-row bc-between">
             <div className="bc-row">
               <h2>{plan ? planNames[plan] : "Acesso da empresa"}</h2>
@@ -244,7 +289,20 @@ export function Subscription({
         <>
           <div className="bc-billing-grid">
             {plans.map(({ key, price, icon: Icon, benefits }) => (
-              <section key={key} className="bc-panel bc-billing-plan">
+              <section
+                key={key}
+                className="bc-panel bc-billing-plan"
+                data-highlight={highlight === key}
+              >
+                <span className="bc-plan-label">
+                  {selected === key
+                    ? "Sua escolha"
+                    : key === "gestao"
+                      ? "Gestão da loja"
+                      : key === "hunter"
+                        ? "Para avaliar produtos"
+                        : "Acompanhamento individual"}
+                </span>
                 <div className="bc-row">
                   <span className="bc-billing-icon">
                     <Icon size={20} />
@@ -283,7 +341,7 @@ export function Subscription({
                   )}
                   <Button
                     disabled={!!busy || !ready || !verified}
-                    variant={key === "gestao" ? "default" : "outline"}
+                    variant={key === highlight ? "default" : "outline"}
                     onClick={() => void start(key)}
                   >
                     {busy === key
@@ -299,6 +357,82 @@ export function Subscription({
               </section>
             ))}
           </div>
+          {data.trialAvailable && (
+            <section className="bc-panel bc-stack">
+              <h2>Experimente o Gestão por 7 dias</h2>
+              <p>
+                Inclui o Hunter. Sem cartão ou renovação automática. Ao terminar, você poderá
+                escolher um plano.
+              </p>
+              <Button
+                disabled={!verified || !!busy}
+                variant="outline"
+                onClick={() => void evaluate()}
+              >
+                Iniciar avaliação gratuita
+              </Button>
+            </section>
+          )}
+          <details className="bc-panel bc-plan-examples">
+            <summary>Comparar recursos e ver as telas</summary>
+            <div className="bc-table-wrap">
+              <table className="bc-table">
+                <thead>
+                  <tr>
+                    <th>Recurso</th>
+                    <th>Hunter</th>
+                    <th>Gestão</th>
+                    <th>Mentoria</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    ["Calculadora e catálogo", "Sim", "Sim", "3 meses"],
+                    ["Vendas, estoque e financeiro", "—", "Sim", "3 meses"],
+                    ["Aulas, grupo individual e materiais", "—", "—", "3 meses"],
+                    ["Cobrança", "Mensal", "Mensal", "Única"],
+                  ].map(([feature, ...values]) => (
+                    <tr key={feature}>
+                      <th scope="row">{feature}</th>
+                      {values.map((value, i) => (
+                        <td key={i}>{value}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="bc-plan-screens">
+              <figure>
+                <figcaption>Hunter · Simulação em um anúncio</figcaption>
+                <a href="/onboarding/hunter.png" target="_blank" rel="noreferrer">
+                  <img
+                    src="/onboarding/hunter.png"
+                    width={980}
+                    height={1408}
+                    loading="lazy"
+                    alt="Ampliar calculadora de exemplo com frete, custos e margem"
+                  />
+                </a>
+              </figure>
+              <figure>
+                <figcaption>Gestão · Resultados e custos</figcaption>
+                <a href="/onboarding/gestao.png" target="_blank" rel="noreferrer">
+                  <img
+                    src="/onboarding/gestao.png"
+                    width={1872}
+                    height={1340}
+                    loading="lazy"
+                    alt="Ampliar painel de exemplo com evolução das vendas e despesas"
+                  />
+                </a>
+              </figure>
+            </div>
+            <p className="bc-subtle">
+              Telas com dados de exemplo. Selecione a imagem para ampliar. A mentoria inclui as duas
+              ferramentas por três meses após o início combinado.
+            </p>
+          </details>
           <div className="bc-row">
             <ShieldCheck aria-hidden size={18} />
             <strong>Pagamento no Mercado Pago</strong>
@@ -309,6 +443,7 @@ export function Subscription({
           </p>
         </>
       )}
+      {isMentoring && (status === "scheduled" || status === "active") && children}
       <PaymentHistory payments={data.payments} />
     </div>
   )

@@ -44,7 +44,7 @@ vi.mock("@/components/workspace/full-workspace", () => ({ FullWorkspace: () => n
 vi.mock("@/components/workspace/fiscal-workspace", () => ({ FiscalWorkspace: () => null }))
 vi.mock("convex/react", () => ({
   useConvexAuth: () => ({ isAuthenticated: true }),
-  useMutation: () => vi.fn(),
+  useMutation: () => vi.fn().mockResolvedValue(undefined),
   useQuery: (ref: Parameters<typeof getFunctionName>[0], args: unknown) => {
     if (args === "skip") return undefined
     const key = getFunctionName(ref)
@@ -57,6 +57,7 @@ vi.mock("convex/react", () => ({
         access: { enforced: true, hunter: state.hunter, gestao: state.gestao },
       }
     if (key === "organizations:listMine") return [{ organization }]
+    if (key === "onboarding:mine") return null
     if (!state.gestao) throw Error(`Unexpected request ${key}`)
     return null
   },
@@ -81,7 +82,11 @@ it("redireciona a interface de um link financeiro restrito para o Hunter sem mon
   expect(document.body.textContent).not.toContain("Contas internas")
   expect(document.body.textContent).not.toContain("Fila de operações")
   expect(screen.queryByText("Estoque")).toBeNull()
-  expect(state.queries).toEqual(["organizations:getCurrent", "organizations:listMine"])
+  expect([...new Set(state.queries)]).toEqual([
+    "organizations:getCurrent",
+    "organizations:listMine",
+    "onboarding:mine",
+  ])
 })
 
 it("remove dados e links de gestão em tempo real quando a empresa perde o acesso", () => {

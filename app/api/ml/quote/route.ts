@@ -1,3 +1,4 @@
+import { after } from "next/server"
 import { canUseHunter } from "@/lib/branch-hunter/access"
 import { calculateShipping } from "@/lib/mercadolivre/calculator-shipping"
 import {
@@ -163,7 +164,7 @@ export async function GET(request: Request) {
   try {
     const userId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
-    const current = await client.query(api.organizations.getCurrent, {})
+    const current = await client.query(api.organizations.getCurrent, { hunterStep: "simulation" })
     if (!current || current.organization._id !== organizationId)
       return jsonError("Empresa não selecionada.", 403)
     if (!canUseHunter(current, true))
@@ -221,6 +222,18 @@ export async function GET(request: Request) {
     )
     if (!fee && !shipping.shippingEstimate)
       return jsonError("Não foi possível consultar a tarifa. Confira a conexão.", 502)
+    if ("hunterSetup" in current && current.hunterSetup) {
+      after(async () => {
+        // A session switch after the response may invalidate this update. The next success retries.
+        await client
+          .mutation(api.onboarding.update, {
+            organizationId: current.organization._id,
+            step: "simulation",
+            action: "done",
+          })
+          .catch(() => {})
+      })
+    }
     return jsonOk({
       organizationId,
       saleFee: fee?.sale_fee_amount ?? null,

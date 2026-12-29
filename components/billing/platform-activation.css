@@ -1,0 +1,118 @@
+.pa-overview,
+.pa-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 24px;
+}
+.pa-stages,
+.pa-breakdown,
+.pa-progress,
+.pa-details {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+.pa-stages li {
+  display: grid;
+  grid-template-columns: 1fr auto 66px;
+  align-items: center;
+  gap: 4px 10px;
+}
+.pa-stages li > .bc-subtle {
+  text-align: right;
+}
+.pa-stages progress,
+.pa-progress progress {
+  accent-color: var(--bc-accent);
+  height: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  grid-column: 1/-1;
+}
+.pa-stages progress::-webkit-progress-bar,
+.pa-progress progress::-webkit-progress-bar {
+  background: var(--bc-soft);
+}
+.pa-stages progress::-webkit-progress-value,
+.pa-progress progress::-webkit-progress-value {
+  background: var(--bc-accent);
+}
+.pa-breakdown,
+.pa-details {
+  padding: 15px;
+  background: var(--bc-soft);
+  color: var(--bc-text);
+  border-radius: 12px;
+}
+.pa-breakdown > div,
+.pa-progress > span:first-child,
+.pa-mail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pa-breakdown strong {
+  font-size: 20px;
+  color: var(--bc-accent);
+  min-width: 34px;
+  text-align: center;
+}
+.pa-source {
+  margin: 12px 0 16px;
+}
+.pa-source summary {
+  padding-block: 6px;
+}
+.pa-source p {
+  margin-bottom: 8px;
+}
+.pa-plans {
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+.pa-mail {
+  padding-top: 14px;
+  border-top: 1px solid var(--bc-line);
+  flex-wrap: wrap;
+}
+.pa-progress {
+  justify-items: start;
+  gap: 4px;
+}
+.pa-progress progress {
+  width: 72px;
+}
+.pa-details {
+  gap: 4px;
+}
+/* O painel administrativo usa a largura da tabela, não o limite dos formulários de entrada. */
+.bc-onboarding.pa-admin {
+  padding: 0;
+  display: block;
+}
+.bc-onboarding.pa-admin .bc-panel {
+  max-width: none;
+  padding: clamp(14px, 2vw, 24px);
+}
+.pa-admin .bc-row:has(> input[type="search"]) .bc-input {
+  flex: 1;
+  min-width: min(230px, 100%);
+}
+.pa-stages li > .bc-subtle {
+  margin-top: 0;
+}
+.pa-progress > .bc-subtle {
+  margin-top: 0;
+  font-size: 12px;
+}
+@media (max-width: 520px) {
+  .pa-admin .bc-row:has(> input[type="search"]) select {
+    width: 100%;
+  }
+  .pa-stages li {
+    grid-template-columns: minmax(0, 1fr) auto 55px;
+  }
+}

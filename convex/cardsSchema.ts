@@ -80,6 +80,7 @@ export const cardsTables = {
     updatedAt: v.number(),
   })
     .index("by_organization", ["organizationId"])
+    .index("by_org_archived", ["organizationId", "archived"])
     .index("by_organization_and_alias", ["organizationId", "alias"])
     .index("by_organization_and_holder", ["organizationId", "holder"]),
   cardCycles: defineTable({

@@ -1,5 +1,10 @@
-import type { ReactNode } from "react"
+"use client"
+import { rememberPlan } from "@/components/onboarding/intent"
+import { useEffect, type ReactNode } from "react"
 export function AuthShell({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    rememberPlan()
+  }, [])
   return (
     <main className="bc-auth">
       <section className="bc-auth-hero">
@@ -8,7 +13,10 @@ export function AuthShell({ children }: { children: ReactNode }) {
         </div>
         <div>
           <h1>Seu negócio, em um só lugar.</h1>
-          <p>Gerencie suas vendas, finanças e documentos em um espaço privado para sua empresa.</p>
+          <p>
+            Crie sua conta, cadastre a empresa e escolha seu plano. O cadastro é gratuito. Você só
+            paga ao confirmar a compra no Mercado Pago.
+          </p>
         </div>
         <span>BranchCommerce</span>
       </section>

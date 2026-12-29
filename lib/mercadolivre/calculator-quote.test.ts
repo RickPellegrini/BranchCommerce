@@ -4,10 +4,15 @@ const mocked = vi.hoisted(() => ({
   fetchMlApi: vi.fn(),
   getValidMlConnection: vi.fn(),
   getCurrent: vi.fn(),
+  mark: vi.fn(),
+}))
+vi.mock("next/server", async (load) => ({
+  ...(await load<typeof import("next/server")>()),
+  after: (fn: () => void) => fn(),
 }))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "user" }))
 vi.mock("@/lib/auth/convex-http", () => ({
-  getConvexHttpClient: async () => ({ query: mocked.getCurrent }),
+  getConvexHttpClient: async () => ({ query: mocked.getCurrent, mutation: mocked.mark }),
 }))
 vi.mock("@/lib/mercadolivre/storage", () => mocked)
 import { GET } from "@/app/api/ml/quote/route"
@@ -32,12 +37,18 @@ const url = (extra: Record<string, string> = {}) =>
 describe("calculator official quote", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocked.mark.mockResolvedValue(null)
     mocked.getCurrent.mockResolvedValue({
+      hunterSetup: true,
       access: { hunter: true, gestao: false, enforced: true },
       membership: { role: "owner" },
       organization: { _id: "company" },
     })
     mocked.getValidMlConnection.mockResolvedValue({ mlUserId: "123", accessToken: "token" })
+  })
+  it("does not record a simulation when the organization changed", async () => {
+    expect((await GET(url({ organizationId: "other" }))).status).toBe(403)
+    expect(mocked.mark).not.toHaveBeenCalled()
   })
   it("uses the connected seller shipping quote and returned billable weight", async () => {
     mocked.fetchMlApi
@@ -49,6 +60,11 @@ describe("calculator official quote", () => {
       ])
     const response = await GET(url())
     expect(response.status).toBe(200)
+    expect(mocked.mark).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      organizationId: "company",
+      step: "simulation",
+      action: "done",
+    })
     expect((await response.json()).data).toMatchObject({
       saleFee: 46.2,
       shippingCost: 27.05,
@@ -76,7 +92,9 @@ describe("calculator official quote", () => {
 describe("cotações da calculadora no anúncio", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocked.mark.mockResolvedValue(null)
     mocked.getCurrent.mockResolvedValue({
+      hunterSetup: true,
       access: { hunter: true, gestao: false, enforced: true },
       membership: { role: "owner" },
       organization: { _id: "company" },
@@ -171,7 +189,9 @@ describe("cotações da calculadora no anúncio", () => {
 describe("referência de frete grátis ao comprador", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocked.mark.mockResolvedValue(null)
     mocked.getCurrent.mockResolvedValue({
+      hunterSetup: true,
       access: { hunter: true, gestao: false, enforced: true },
       membership: { role: "owner" },
       organization: { _id: "company" },
@@ -209,7 +229,9 @@ describe("referência de frete grátis ao comprador", () => {
 describe("Frete automático de referência", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocked.mark.mockResolvedValue(null)
     mocked.getCurrent.mockResolvedValue({
+      hunterSetup: true,
       access: { hunter: true, gestao: false, enforced: true },
       membership: { role: "owner" },
       organization: { _id: "company" },

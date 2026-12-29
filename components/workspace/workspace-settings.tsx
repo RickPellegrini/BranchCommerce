@@ -1,12 +1,13 @@
 "use client"
 import { useMutation, useQuery } from "convex/react"
-import { useUser } from "@clerk/nextjs"
+import { useUser, useClerk } from "@clerk/nextjs"
 import { UserPlus, Users, Building2, Mail, ShieldCheck, MessageCircle, Copy } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button, Input, Section, PageHeader } from "./primitives"
-import { CompanyLogoSettings } from "./company-logo"
+import { planIntent, clearIntent } from "@/components/onboarding/intent"
+import { CompanyLogoSettings, compressLogo, CompanyAvatar } from "./company-logo"
 import { MarketplaceCostSettings } from "./marketplace-cost-settings"
 import { IntegrationCard } from "./integration-card"
 import { OpsPreferences } from "./ops-workspace"
@@ -77,7 +78,7 @@ export function WorkspaceSettings({
   )
   const [openGroup, setOpenGroup] = useState<string | null>(null)
   return (
-    <div className="bc-stack">
+    <div className="bc-stack bc-settings">
       <PageHeader
         title="Configurações"
         description="Gerencie a empresa, suas integrações e o acesso da equipe."
@@ -464,6 +465,25 @@ export function WorkspaceSettings({
   )
 }
 export function Onboarding() {
+  const { user } = useUser()
+  const clerk = useClerk()
+  const [person, setPerson] = useState<string | null>(null)
+  const [experience, setExperience] = useState("")
+  const [logo, setLogo] = useState<string>()
+  const display = person ?? user?.firstName ?? ""
+  const verified = user?.primaryEmailAddress?.verification?.status === "verified"
+  async function upload(file?: File) {
+    if (!file) return
+    setError("")
+    setBusy(true)
+    try {
+      setLogo(await compressLogo(file))
+    } catch {
+      setError("Escolha uma imagem PNG, JPG ou WebP de até 5 MB.")
+    } finally {
+      setBusy(false)
+    }
+  }
   const list = useQuery(api.organizations.listMine, {})
   const create = useMutation(api.organizations.createOwned)
   const active = useMutation(api.organizations.setActive)
@@ -474,25 +494,74 @@ export function Onboarding() {
     e.preventDefault()
     setBusy(true)
     try {
-      await create({ name: name.trim() })
+      if (!verified || !display.trim() || !experience) {
+        setBusy(false)
+        return
+      }
+      await create({
+        name: name.trim(),
+        logoDataUrl: logo,
+        profile: { name: display.trim(), experience, selected: planIntent() },
+      })
+      clearIntent()
       window.location.reload()
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível criar a empresa.")
+      setError(
+        e instanceof Error && /Slug/.test(e.message)
+          ? "Esse nome já está em uso. Acrescente algo que identifique sua loja."
+          : "Não foi possível criar a empresa. Confira os dados e tente novamente.",
+      )
       setBusy(false)
     }
   }
   return (
-    <main className="bc-onboarding">
+    <main className="bc-onboarding bc-signup">
       <section className="bc-panel">
         <div className="bc-brand">
           <span className="bc-brand-mark">b.</span> branch.
         </div>
         <PageHeader
-          title="Crie seu espaço de trabalho"
-          description="Configure a empresa para acessar os seus dados e conectar o Mercado Livre."
+          title={list?.length ? "Escolha a empresa" : "Vamos preparar sua loja"}
+          description={
+            list?.length
+              ? "Selecione onde deseja trabalhar."
+              : "O cadastro é gratuito. Você pode começar sem CNPJ e conectar o Mercado Livre depois."
+          }
         />
         {list?.length === 0 && (
           <form className="bc-stack" onSubmit={submit}>
+            <div className="bc-row">
+              <CompanyAvatar logo={logo} name={name} large />
+              <label className="bc-button bc-button-outline cursor-pointer focus-within:ring-2">
+                Logo opcional
+                <input
+                  className="sr-only"
+                  type="file"
+                  disabled={busy}
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => {
+                    void upload(e.target.files?.[0])
+                    e.target.value = ""
+                  }}
+                />
+              </label>
+              {logo && (
+                <Button type="button" variant="outline" onClick={() => setLogo(undefined)}>
+                  Remover
+                </Button>
+              )}
+            </div>
+            <label className="bc-field">
+              Como podemos chamar você?
+              <Input
+                required
+                maxLength={100}
+                autoComplete="given-name"
+                value={display}
+                placeholder="Seu nome"
+                onChange={(e) => setPerson(e.target.value)}
+              />
+            </label>
             <label className="bc-field">
               Nome da empresa
               <Input
@@ -503,7 +572,39 @@ export function Onboarding() {
                 placeholder="Sua empresa"
               />
             </label>
-            <Button disabled={busy || !name.trim()}>{busy ? "Criando…" : "Criar empresa"}</Button>
+            <label className="bc-field">
+              Sua experiência no Mercado Livre
+              <select
+                className="bc-input"
+                required
+                value={experience}
+                onChange={(e) => setExperience(e.target.value)}
+              >
+                <option value="" disabled>
+                  Selecione uma opção
+                </option>
+                <option>Vou começar do zero</option>
+                <option>Já fiz minhas primeiras vendas</option>
+                <option>Vendo com frequência</option>
+              </select>
+            </label>
+            {!verified && (
+              <p className="bc-alert" role="alert">
+                Confirme seu e-mail para continuar.{" "}
+                <button type="button" className="underline" onClick={() => clerk.openUserProfile()}>
+                  Verificar e-mail
+                </button>
+              </p>
+            )}
+            <Button disabled={busy || !verified || !name.trim() || !display.trim() || !experience}>
+              {busy ? "Aguarde…" : "Criar empresa e ver planos"}
+            </Button>
+            <p className="bc-subtle text-center">
+              Sem cartão nesta etapa ·{" "}
+              <a className="underline" href="/privacidade" target="_blank" rel="noreferrer">
+                Privacidade
+              </a>
+            </p>
           </form>
         )}
         {list?.map((row) => (

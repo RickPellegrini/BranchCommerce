@@ -1646,3 +1646,35 @@ button.bc-market-stat[aria-pressed="true"] {
     min-height: 40px;
   }
 }
+.bc-signup .bc-panel,
+.bc-signup form,
+.bc-signup .bc-field,
+.bc-signup .bc-input {
+  min-width: 0;
+}
+.bc-signup .bc-field .bc-input {
+  width: 100%;
+}
+.bc-signup .bc-button {
+  white-space: normal;
+}
+.bc-signup .bc-row {
+  flex-wrap: wrap;
+}
+@media (max-width: 540px) {
+  .bc-onboarding.bc-signup {
+    padding: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bc-onboarding.bc-signup .bc-panel {
+    padding: 21px 17px;
+  }
+}
+.bc-settings > * {
+  min-width: 0;
+}
+.bc-content:has(.bc-journey .journey-actions a[href^="/api/ml/connect"])
+  .bc-settings
+  a[href^="/api/ml/connect"] {
+  display: none;
+}

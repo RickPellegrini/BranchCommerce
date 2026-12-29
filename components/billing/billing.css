@@ -81,3 +81,58 @@
     width: 100%;
   }
 }
+.bc-billing-plan[data-highlight="true"] {
+  border-color: var(--bc-accent);
+  box-shadow: 0 0 0 1px var(--bc-accent);
+}
+.bc-plan-label {
+  color: var(--bc-muted);
+  font-size: 12px;
+  font-weight: 650;
+  align-self: flex-start;
+  border-radius: 20px;
+  background: var(--bc-bg);
+  padding: 5px 10px;
+}
+.bc-billing-plan[data-highlight="true"] .bc-plan-label {
+  background: var(--bc-accent);
+  color: var(--bc-panel);
+}
+.bc-plan-success {
+  display: flex;
+  gap: 12px;
+  background: var(--bc-soft);
+  padding: 14px;
+  border-radius: 12px;
+}
+.bc-plan-success svg {
+  flex-shrink: 0;
+  color: var(--bc-accent);
+}
+.bc-plan-examples .bc-table-wrap {
+  margin-block: 18px;
+}
+.bc-plan-screens {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 18px;
+  margin-bottom: 16px;
+}
+.bc-plan-screens figcaption {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.bc-plan-screens img {
+  width: 100%;
+  height: auto;
+  max-height: 450px;
+  object-fit: contain;
+  object-position: top;
+  border-radius: 10px;
+}
+@media (max-width: 620px) {
+  .bc-plan-screens {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

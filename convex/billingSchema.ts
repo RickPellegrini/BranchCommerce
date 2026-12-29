@@ -58,6 +58,7 @@ export const billingTables = {
     startsAt: v.optional(v.number()),
     until: v.optional(v.number()),
   })
+    .index("by_org_status", ["env", "organizationId", "status"])
     .index("by_payment", ["env", "paymentId"])
     .index("by_org", ["env", "organizationId", "updatedAt"])
     .index("by_env", ["env", "updatedAt"])

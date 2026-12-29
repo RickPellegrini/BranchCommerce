@@ -16,6 +16,7 @@ const hooks = vi.hoisted(() => ({
   overview: {} as Record<string, unknown>,
   checkout: vi.fn(),
   cancel: vi.fn(),
+  trial: vi.fn(),
   activate: vi.fn(),
   grant: vi.fn(),
   schedule: vi.fn(),
@@ -43,6 +44,8 @@ vi.mock("convex/react", () => ({
         return hooks.schedule
       case "billing:grant":
         return hooks.grant
+      case "billing:startTrial":
+        return hooks.trial
       case "billing:coupon":
         return hooks.coupon
       default:
@@ -376,4 +379,25 @@ describe("Painel da plataforma", () => {
     expect(hooks.coupon).toHaveBeenCalledExactlyOnceWith({ code: "AULA", percent: 10, until: 0 })
     expect(hooks.cancel).not.toHaveBeenCalled()
   })
+})
+
+it("mostra a opção de avaliação apenas quando o servidor permite e não inicia pagamento", () => {
+  const view = shop()
+  expect(screen.queryByText("Iniciar avaliação gratuita")).toBeNull()
+  hooks.mine.trialAvailable = true
+  view.rerender(createElement(Subscription, { organizationId, name: company.name }))
+  fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
+  expect(hooks.trial).toHaveBeenCalledExactlyOnceWith({ organizationId })
+  expect(hooks.checkout).not.toHaveBeenCalled()
+})
+it("destaca o plano vindo do cadastro e mostra as duas telas locais sem abrir checkout", () => {
+  hooks.mine.selected = "mentoria"
+  shop()
+  expect(screen.getByText("Sua escolha").closest("section")?.textContent).toContain("Seller Growth")
+  fireEvent.click(screen.getByText(/Comparar recursos/))
+  expect(screen.getByAltText(/Ampliar calculadora/).getAttribute("src")).toBe(
+    "/onboarding/hunter.png",
+  )
+  expect(screen.getByAltText(/Ampliar painel/).getAttribute("src")).toBe("/onboarding/gestao.png")
+  expect(hooks.checkout).not.toHaveBeenCalled()
 })

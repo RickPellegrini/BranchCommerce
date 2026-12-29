@@ -1,0 +1,353 @@
+.bc-journey {
+  container: journey / inline-size;
+  min-width: 0;
+  color: var(--bc-text);
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.journey-head,
+.journey-title,
+.journey-kicker,
+.journey-toggle,
+.journey-booking,
+.journey-actions,
+.journey-progress > div,
+.journey-tasks button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.journey-head {
+  border-radius: 13px;
+  padding: 16px 20px;
+  gap: 22px;
+  background: linear-gradient(110deg, var(--bc-soft), transparent 72%);
+}
+.journey-title {
+  gap: 12px;
+  margin-right: auto;
+}
+.journey-icon {
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  color: var(--bc-button-ink, #fff);
+  background: var(--bc-accent);
+}
+.journey-kicker {
+  color: var(--bc-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.journey-title h2,
+.journey-detail h3 {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  margin: 2px 0 0;
+}
+.journey-progress {
+  width: clamp(155px, 24%, 260px);
+  font-size: 12px;
+  font-weight: 550;
+}
+.journey-progress > div {
+  justify-content: space-between;
+}
+.journey-progress strong {
+  color: var(--bc-accent);
+}
+.journey-progress progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: none;
+  border-radius: 8px;
+  appearance: none;
+  accent-color: var(--bc-accent);
+  background: var(--bc-line);
+}
+.journey-progress progress::-webkit-progress-bar {
+  background: var(--bc-line);
+}
+.journey-progress progress::-webkit-progress-value {
+  border-radius: 8px;
+  background: var(--bc-accent);
+}
+.journey-progress progress::-moz-progress-bar {
+  border-radius: 8px;
+  background: var(--bc-accent);
+}
+.journey-toggle,
+.journey-booking button {
+  font-weight: 600;
+  font-size: 12px;
+  min-height: 34px;
+  border: 1px solid var(--bc-line);
+  background: var(--bc-panel);
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+.bc-journey :is(button, summary):not(:disabled) {
+  cursor: pointer;
+}
+.bc-journey :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: 2px;
+}
+.journey-toggle:hover,
+.journey-tasks button:not(:disabled):hover,
+.journey-booking button:hover {
+  background: var(--bc-bg);
+}
+.journey-error {
+  color: var(--bc-danger);
+  padding: 10px 20px;
+  font-size: 13px;
+}
+.journey-booking {
+  padding: 8px 20px;
+  font-size: 13px;
+  border-block: 1px solid var(--bc-line);
+  background: var(--bc-bg);
+}
+.journey-booking svg {
+  color: var(--bc-accent);
+  flex: none;
+}
+.journey-booking button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.journey-body {
+  display: grid;
+  grid-template-columns: minmax(230px, 35%) minmax(0, 1fr);
+  align-items: start;
+  padding: 16px;
+}
+.journey-tasks {
+  display: grid;
+  gap: 2px;
+  padding-right: 16px;
+}
+.journey-tasks button {
+  padding: 8px 10px;
+  gap: 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+.journey-tasks button[aria-pressed="true"] {
+  background: var(--bc-soft);
+  color: var(--bc-accent);
+  font-weight: 650;
+}
+.journey-tasks button > span:first-child {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+  font-weight: 650;
+  border-radius: 50%;
+  border: 1px solid var(--bc-line);
+  color: var(--bc-muted);
+  background: var(--bc-panel);
+}
+.journey-tasks button:is([aria-pressed="true"], [data-state="done"]) > span:first-child {
+  color: var(--bc-button-ink, #fff);
+  background: var(--bc-accent);
+  border-color: transparent;
+}
+.journey-tasks button:not([aria-pressed="true"], [data-state="todo"]) {
+  color: var(--bc-muted);
+}
+.journey-tasks small {
+  display: block;
+  color: var(--bc-muted);
+  font-size: 11px;
+}
+.journey-detail {
+  padding: 12px 20px;
+  border-left: 1px solid var(--bc-line);
+  align-self: stretch;
+  min-width: 0;
+}
+.journey-detail h3 {
+  margin-top: 6px;
+  font-size: 19px;
+}
+.journey-detail p,
+.journey-guide li {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--bc-muted);
+  max-width: 68ch;
+  margin-top: 8px;
+}
+.journey-actions:not(:empty) {
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.bc-journey .bc-button {
+  text-align: center;
+  white-space: normal;
+  min-height: 36px;
+  padding: 7px 12px;
+}
+.bc-journey svg {
+  flex-shrink: 0;
+}
+.journey-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  max-width: 500px;
+}
+.journey-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.journey-form .bc-input,
+.journey-form textarea {
+  min-width: 0;
+  width: 100%;
+  font-size: 14px;
+  font-weight: 400;
+}
+.journey-form .bc-button {
+  justify-self: start;
+}
+.journey-lessons,
+.journey-guide {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.journey-lessons {
+  list-style: none;
+}
+.journey-guide ul {
+  list-style: disc;
+  padding: 0 0 8px 16px;
+}
+.journey-guide,
+.journey-lessons li {
+  border-bottom: 1px solid var(--bc-line);
+}
+.journey-detail summary {
+  padding: 11px 0;
+  font-weight: 600;
+}
+.journey-detail summary::marker {
+  color: var(--bc-accent);
+}
+.journey-detail summary small {
+  color: var(--bc-accent);
+  font-size: 12px;
+  font-weight: 550;
+  margin-right: 10px;
+}
+.journey-detail details p {
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+@container journey (max-width:680px) {
+  .journey-head {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .journey-progress {
+    order: 3;
+    width: 100%;
+  }
+  .journey-title {
+    gap: 8px;
+  }
+  .journey-title h2 {
+    font-size: 16px;
+  }
+  .journey-icon {
+    width: 34px;
+    height: 34px;
+  }
+  .journey-booking {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+  }
+  .journey-booking span {
+    flex: 1 0 75%;
+  }
+  .journey-body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+    gap: 12px;
+  }
+  .journey-tasks {
+    padding: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .journey-tasks button {
+    font-size: 12px;
+    padding: 7px 6px;
+    gap: 6px;
+    min-height: 44px;
+  }
+  .journey-detail {
+    padding: 14px 2px 4px;
+    border: 0;
+    border-top: 1px solid var(--bc-line);
+  }
+  .journey-detail summary small {
+    display: block;
+  }
+  .journey-form .bc-input,
+  .journey-form textarea {
+    font-size: 16px;
+  }
+  .bc-journey .bc-button {
+    min-height: 42px;
+  }
+}
+@container journey (max-width:420px) {
+  .journey-icon {
+    display: none;
+  }
+  .journey-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .journey-form .bc-button {
+    justify-self: stretch;
+  }
+  .journey-actions .bc-button {
+    width: 100%;
+  }
+}
+.bc-content > .bc-journey {
+  margin-bottom: 20px;
+}
+.bc-content:has(.bc-journey .journey-actions a[href^="/api/branch-hunter/download"])
+  .bc-hunter-tools
+  > a[href^="/api/branch-hunter/download"],
+.bc-content:has(.bc-journey .journey-actions a[href^="/api/ml/connect"])
+  .bc-hunter-tools
+  a[href^="/api/ml/connect"] {
+  display: none;
+}

@@ -1,3 +1,4 @@
+import { after } from "next/server"
 import { canUseHunter } from "@/lib/branch-hunter/access"
 import { z } from "zod"
 import { api } from "@/convex/_generated/api"
@@ -117,7 +118,7 @@ export async function GET(request: Request) {
   try {
     const userId = await requireAuthenticatedAppUserId()
     const client = await getConvexHttpClient({ requireAuth: true })
-    const current = await client.query(api.organizations.getCurrent, {})
+    const current = await client.query(api.organizations.getCurrent, { hunterStep: "extension" })
     if (!current || current.organization._id !== params.get("organizationId"))
       return jsonError("Empresa não selecionada.", 403)
     if (!canUseHunter(current))
@@ -260,6 +261,18 @@ export async function GET(request: Request) {
     }
     if (!category && !item_id && !reference && !dimensions && !weight && !volume)
       return jsonError("O Mercado Livre não identificou a categoria para cotar as tarifas.", 422)
+    if ("hunterSetup" in current && current.hunterSetup) {
+      after(async () => {
+        // A session switch after the response may invalidate this update. The next success retries.
+        await client
+          .mutation(api.onboarding.update, {
+            organizationId: current.organization._id,
+            step: "extension",
+            action: "done",
+          })
+          .catch(() => {})
+      })
+    }
     return jsonOk({
       organizationId,
       itemId: item_id ?? null,

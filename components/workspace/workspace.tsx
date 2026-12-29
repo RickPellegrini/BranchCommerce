@@ -1,4 +1,7 @@
 "use client"
+import { Journey } from "@/components/onboarding/journey"
+import { ProgressListener } from "@/components/onboarding/progress-listener"
+import { ModuleGuide } from "@/components/onboarding/module-guide"
 import { UserButton } from "@clerk/nextjs"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import {
@@ -156,6 +159,22 @@ export function Workspace({
     if (item.key === "purchases" && role === "finance") return "Conferir compras"
     return item.name
   }
+  const guides: string[] = allowed.map((item) => item.key)
+  if (view.dashboard && managers) guides.push("settings")
+  if (view.dashboard && enabled("automation")) guides.push("automation")
+  if (view.owner) guides.push("billing")
+  if (view.hunter) guides.push("branchhunter")
+  const guidePage = view.billing ? "billing" : activePage
+  const onboard = role === "owner" && current.access?.enforced && !view.restricted
+  const placement = view.billing
+    ? null
+    : activePage === "home"
+      ? "home"
+      : activePage === "branchhunter"
+        ? "hunter"
+        : activePage === "settings"
+          ? "settings"
+          : null
   const scope = organizationId + ":" + role
   async function changeOrganization(value: string) {
     setSwitching(true)
@@ -172,7 +191,17 @@ export function Workspace({
   }
   let content: ReactNode
   if (view.billing)
-    content = <Subscription organizationId={organizationId} name={current.organization.name} />
+    content = (
+      <Subscription
+        key={organizationId}
+        organizationId={organizationId}
+        name={current.organization.name}
+      >
+        {onboard && !switching && (
+          <Journey organizationId={organizationId} placement="subscription" />
+        )}
+      </Subscription>
+    )
   else if (
     view.restricted ||
     (!view.dashboard && !view.hunter) ||
@@ -274,7 +303,7 @@ export function Workspace({
     )
   else
     content = (
-      <div className="space-y-3">
+      <div className="bc-hunter-tools space-y-3">
         <h1 className="text-3xl font-semibold">Branch Hunter</h1>
         <p className="text-muted-foreground">
           Analise preços, tarifas e avaliações na página do produto.
@@ -407,11 +436,38 @@ export function Workspace({
           </div>
           <div className="bc-row">
             {showQueue && !switching && <OpsBell organizationId={organizationId} />}
+            {!switching && !view.restricted && guides.includes(guidePage) && (
+              <ModuleGuide
+                key={scope + guidePage + financeTab}
+                organizationId={organizationId}
+                userId={current.membership.authUserId}
+                page={guidePage}
+                allowed={guides}
+                financeTab={financeTab}
+              />
+            )}
             <AppearanceToggle />
             <UserButton />
           </div>
         </header>
         <main className="bc-content">
+          {onboard && !switching && (
+            <>
+              <ProgressListener
+                key={organizationId}
+                organizationId={organizationId}
+                product={!view.billing && (view.dashboard || view.hunter)}
+                dashboard={view.dashboard}
+              />
+              {placement && (
+                <Journey
+                  key={organizationId + placement}
+                  organizationId={organizationId}
+                  placement={placement}
+                />
+              )}
+            </>
+          )}
           {view.dashboard &&
             !subscriptionPage &&
             canFinance &&

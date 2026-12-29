@@ -30,6 +30,13 @@ export default function PrivacyPage() {
             pedidos, configurações de alertas, registros técnicos e informações recebidas das
             integrações autorizadas com Mercado Livre e Mercado Pago.
           </p>
+          <p>
+            Para orientar os primeiros passos e prestar suporte, registramos o plano escolhido, a
+            experiência informada, o progresso da empresa, o primeiro uso e o último acesso do
+            responsável. Na mentoria, a equipe também recebe o objetivo, a preferência de data e o
+            orçamento que o aluno optar por informar. Os guias já apresentados ficam registrados
+            neste navegador.
+          </p>
         </section>
 
         <section>
@@ -46,9 +53,11 @@ export default function PrivacyPage() {
           <h2 className="mb-2 text-lg font-semibold text-foreground">3. Fornecedores</h2>
           <p>
             Utilizamos prestadores essenciais, incluindo Clerk para autenticação, Convex para banco
-            de dados e armazenamento, infraestrutura de hospedagem e, quando ativados pelo usuário,
-            Mercado Livre, Mercado Pago, Telegram e serviços de inteligência artificial. Cada
-            fornecedor trata dados conforme sua própria política e as instruções do Branch Commerce.
+            de dados e armazenamento, Resend para e-mails de cadastro, pagamento, primeiros passos e
+            mentoria quando configurado, infraestrutura de hospedagem e, quando ativados pelo
+            usuário, Mercado Livre, Mercado Pago, Telegram e serviços de inteligência artificial.
+            Cada fornecedor trata dados conforme sua própria política e as instruções do Branch
+            Commerce.
           </p>
         </section>
 

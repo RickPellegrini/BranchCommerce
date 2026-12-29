@@ -29,7 +29,7 @@ export function CompanyAvatar({
   )
 }
 
-async function compressLogo(file: File) {
+export async function compressLogo(file: File) {
   if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)
     throw Error("Use PNG, JPG ou WebP de até 5 MB.")
   const bitmap = await createImageBitmap(file)

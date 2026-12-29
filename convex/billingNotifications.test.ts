@@ -37,7 +37,12 @@ async function fixture() {
   vi.stubEnv("MP_BILLING_COLLECTOR_ID", "987")
   vi.stubEnv("BRANCH_BILLING_MODE", "enforced")
   const t = convexTest(schema, modules)
-  const owner = t.withIdentity({ subject: "owner", issuer: "https://branch.invalid" })
+  const owner = t.withIdentity({
+    subject: "owner",
+    issuer: "https://branch.invalid",
+    email: "owner@example.invalid",
+    emailVerified: true,
+  })
   const organizationId = await owner.mutation(api.organizations.createOwned, { name: "Fixture" })
   await t.run((ctx) =>
     ctx.db.insert("billingContracts", {

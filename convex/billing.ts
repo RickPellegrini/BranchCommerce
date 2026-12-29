@@ -1,3 +1,11 @@
+import { identify, metrics, profileFor } from "./onboarding"
+import {
+  mailCheckout,
+  mailPayment,
+  mailCancelled,
+  mailSchedule,
+  mailReport,
+} from "./onboardingMail"
 import { v } from "convex/values"
 import { internal } from "./_generated/api"
 import {
@@ -86,7 +94,7 @@ export const access = query({
 export const mine = query({
   args: { organizationId },
   handler: async (ctx, { organizationId: id }) => {
-    const { membership } = await member(ctx, id)
+    const { membership, user } = await member(ctx, id)
     const canManage = membership.role === "owner"
     const { blocked, grantedUntil, ...info } = await summary(ctx, id)
     const payments = canManage
@@ -101,6 +109,14 @@ export const mine = query({
       blocked,
       grantedUntil,
       canManage,
+      selected: canManage ? ((await profileFor(ctx, id))?.selected ?? null) : null,
+      trialAvailable:
+        canManage &&
+        user.emailVerified &&
+        !!user.email &&
+        !info.renewing &&
+        !blocked &&
+        (await eligible(ctx, id, user.authUserId)),
       ready: ready(id),
       amountCents: canManage ? info.amountCents : null,
       checkoutUrl: canManage ? info.checkoutUrl : null,
@@ -228,6 +244,8 @@ export const reserve = internalMutation({
       state: "creating",
       stateAt: now,
     })
+    await identify(ctx, id, user)
+    await mailCheckout(ctx, contract)
     await wake(ctx, contract, now + 300001)
     if (plan === "mentoria") await wake(ctx, contract, now + day)
     await audit(ctx, id, "checkout", reference, user.authUserId)
@@ -341,6 +359,7 @@ export const recordSubscription = internalMutation({
       return false
     if (c.state === a.status && a.updatedAt === c.stateAt) return true
     await ctx.db.patch(c._id, { state: a.status, stateAt: a.updatedAt })
+    if (a.status === "cancelled") await mailCancelled(ctx, c)
     await audit(ctx, c.organizationId, a.status, c.reference)
     return true
   },
@@ -446,6 +465,8 @@ export const recordPayment = internalMutation({
     }
     if (old) await ctx.db.patch(old._id, values)
     else await ctx.db.insert("billingPayments", values)
+    if (status !== old?.status && (status === "approved" || status === "rejected"))
+      await mailPayment(ctx, c, p.paymentId)
     if (status === "approved" && until && startsAt && old?.status !== "approved") {
       await wake(ctx, c._id, startsAt)
       await wake(ctx, c._id, until)
@@ -488,6 +509,7 @@ export const schedule = mutation({
     const until = plusMonths(startsAt, 3)
     await ctx.db.patch(c._id, { scheduledAt: startsAt })
     await ctx.db.patch(paid._id, { startsAt, until })
+    await mailSchedule(ctx, c, paid._id)
     await wake(ctx, c._id, startsAt)
     await wake(ctx, c._id, until)
     await audit(ctx, id, "schedule." + startsAt, c.reference, user.authUserId)
@@ -580,9 +602,10 @@ export const overview = query({
     ])
     const companies = await Promise.all(
       orgs.slice(0, 150).map(async (o) => {
-        const { plan, status, startsAt, until, amountCents, renewing, grantedUntil } =
-          await summary(ctx, o._id)
+        const info = await summary(ctx, o._id)
+        const { plan, status, startsAt, until, amountCents, renewing, grantedUntil } = info
         return {
+          onboarding: await metrics(ctx, o, info),
           organizationId: o._id,
           name: o.name,
           plan,
@@ -603,6 +626,7 @@ export const overview = query({
     )
     return {
       companies,
+      mail: await mailReport(ctx),
       payments,
       coupons: offers.slice(0, 100).map(({ code, percent, until }) => ({ code, percent, until })),
       partial: orgs.length > 150 || offers.length > 100 || receipts.length > 100,
@@ -637,5 +661,43 @@ export const internalAccountReady = internalQuery({
     if (!id || mode(id) !== "internal") return false
     const organization = await ctx.db.get("organizations", id)
     return organization?.status === "active"
+  },
+})
+
+async function eligible(ctx: Ctx, id: OrgId, userId: string) {
+  if (process.env.BRANCH_ONBOARDING_TRIAL_ENABLED !== "true" || mode(id) !== "enabled") return false
+  const [contract, grant, trial] = await Promise.all([
+    latest(ctx, id),
+    ctx.db
+      .query("billingGrants")
+      .withIndex("by_org", (q) => q.eq("env", environment()).eq("organizationId", id))
+      .first(),
+    ctx.db
+      .query("onboardingTrials")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first(),
+  ])
+  return !contract && !grant && !trial
+}
+export const startTrial = mutation({
+  args: { organizationId },
+  handler: async (ctx, { organizationId: id }) => {
+    const { user } = await member(ctx, id, true)
+    if (!user.emailVerified || !user.email || !(await eligible(ctx, id, user.authUserId)))
+      throw new Error("Período de avaliação indisponível.")
+    const at = Date.now(),
+      until = at + 7 * day
+    await ctx.db.insert("onboardingTrials", { userId: user.authUserId, organizationId: id, at })
+    const grantId = await ctx.db.insert("billingGrants", {
+      env: environment(),
+      organizationId: id,
+      actor: user.authUserId,
+      plan: "gestao",
+      reason: "Avaliação de sete dias sem renovação",
+      until,
+      at,
+    })
+    await wake(ctx, grantId, until)
+    await audit(ctx, id, "trial.gestao", undefined, user.authUserId)
   },
 })

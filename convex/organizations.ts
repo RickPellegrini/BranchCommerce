@@ -1,3 +1,6 @@
+import { billingPlan } from "./billingSchema"
+import { identify, hunterSetup } from "./onboarding"
+import { mailWelcome } from "./onboardingMail"
 import { v } from "convex/values"
 
 import type { Doc, Id } from "./_generated/dataModel"
@@ -10,7 +13,7 @@ import {
   type QueryCtx,
 } from "./_generated/server"
 import { findActiveMembership, requireAuthenticatedUser, requireOrgPermission } from "./tenant"
-import { billingAccess } from "./billingAccess"
+import { billingAccess, mode } from "./billingAccess"
 
 const roleValidator = v.union(
   v.literal("owner"),
@@ -130,11 +133,17 @@ export const listMine = query({
 })
 
 export const getCurrent = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { hunterStep: v.optional(v.union(v.literal("extension"), v.literal("simulation"))) },
+  handler: async (ctx, { hunterStep }) => {
     const user = await requireAuthenticatedUser(ctx)
     const current = await getCurrentMembership(ctx, user)
     if (!current) return null
+    if (
+      hunterStep &&
+      current.membership.role === "owner" &&
+      mode(current.organization._id) === "enabled"
+    )
+      return { ...current, ...(await hunterSetup(ctx, current.organization._id, hunterStep)) }
     return { ...current, access: await billingAccess(ctx, current.organization._id) }
   },
 })
@@ -275,9 +284,18 @@ export const createOwned = mutation({
   args: {
     name: v.string(),
     slug: v.optional(v.string()),
+    profile: v.optional(
+      v.object({ name: v.string(), experience: v.string(), selected: v.optional(billingPlan) }),
+    ),
+    logoDataUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const user = await requireAuthenticatedUser(ctx)
+    if (
+      process.env.BRANCH_BILLING_MODE === "enforced" &&
+      (!user.emailVerified || !user.email?.trim())
+    )
+      throw new Error("Confirme seu e-mail antes de criar a empresa.")
     const membership = await ctx.db
       .query("organizationMembers")
       .withIndex("by_auth_user_status", (q) =>
@@ -288,7 +306,23 @@ export const createOwned = mutation({
       throw new Error(
         "Você já possui acesso a uma empresa. A criação está disponível apenas no cadastro inicial.",
       )
+    const { profile, logoDataUrl } = args
+    if (
+      profile &&
+      (!profile.name.trim() ||
+        profile.name.length > 100 ||
+        !profile.experience.trim() ||
+        profile.experience.length > 100)
+    )
+      throw new Error("Confira seu nome e experiência.")
+    if (
+      logoDataUrl !== undefined &&
+      (logoDataUrl.length > 48000 ||
+        !/^data:image\/(png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logoDataUrl))
+    )
+      throw new Error("Logo inválido.")
     const name = args.name.trim()
+    if (name.length > 120) throw new Error("Use até 120 caracteres.")
     const slug = slugify(args.slug ?? name)
     if (!name || !slug) throw new Error("Organizacao invalida.")
 
@@ -301,6 +335,7 @@ export const createOwned = mutation({
     const now = Date.now()
     const organizationId = await ctx.db.insert("organizations", {
       name,
+      logoDataUrl,
       slug,
       status: "active",
       createdByUserId: user.authUserId,
@@ -321,6 +356,14 @@ export const createOwned = mutation({
     })
 
     await upsertActiveOrganizationPreference(ctx, user.authUserId, organizationId)
+    const profileId = await identify(ctx, organizationId, user)
+    if (profile)
+      await ctx.db.patch(profileId, {
+        name: profile.name.trim(),
+        experience: profile.experience.trim(),
+        selected: profile.selected,
+      })
+    await mailWelcome(ctx, organizationId)
     return organizationId
   },
 })

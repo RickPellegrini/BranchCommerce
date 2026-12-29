@@ -1,3 +1,5 @@
+import { onboardingTables } from "./onboardingSchema"
+import { onboardingMailTables } from "./onboardingMailSchema"
 import { billingTables } from "./billingSchema"
 import { fiscalTables } from "./fiscalSchema"
 import { opsTables } from "./opsSchema"
@@ -75,6 +77,8 @@ const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 
 export default defineSchema({
   ...billingTables,
+  ...onboardingTables,
+  ...onboardingMailTables,
   ...opsTables,
   ...cardsTables,
   ...supplyTables,

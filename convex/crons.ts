@@ -25,4 +25,10 @@ crons.interval(
   internal.billingGateway.reconcile,
   { cursor: null },
 )
+crons.interval(
+  "E-mails de boas-vindas e assinatura",
+  { minutes: 2 },
+  internal.onboardingMail.dispatch,
+  {},
+)
 export default crons

@@ -3,13 +3,27 @@
 import Link from "next/link"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { Building2, CalendarClock, TicketPercent } from "lucide-react"
+import { Building2, CalendarClock, ChartNoAxesColumn, Mail, TicketPercent } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import { Button, Input, PageHeader, Section } from "@/components/workspace/primitives"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
 import { day, money, PaymentHistory, planNames, Status } from "./shared"
-import { businessDate, DAY, dateAt, endingSoon, totals, type Company } from "./overview"
+import {
+  activationSummary,
+  activationRate,
+  activationFilters,
+  matchesActivation,
+  suggestedStart,
+  businessDate,
+  DAY,
+  dateAt,
+  endingSoon,
+  totals,
+  type Company,
+  type EmailReport,
+} from "./overview"
 import "./billing.css"
+import "./platform-activation.css"
 
 export function PlatformBilling() {
   const { isAuthenticated } = useConvexAuth()
@@ -41,6 +55,7 @@ function Overview() {
   const [now, setNow] = useState(Date.now)
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState("")
+  const [activation, setActivation] = useState("")
   const [selected, setSelected] = useState("")
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
@@ -51,12 +66,13 @@ function Overview() {
   const stats = totals(companies, now)
   const filtered = companies.filter(
     (c) =>
+      matchesActivation(c, activation, now) &&
       c.name.toLowerCase().includes(query.trim().toLowerCase()) &&
       (!filter || (filter === "ending" ? endingSoon(c, now) : c.status === filter)),
   )
   const company = filtered.find((c) => c.organizationId === selected)
   return (
-    <main className="bc-onboarding !block">
+    <main className="bc-onboarding pa-admin !block">
       <div className="bc-billing bc-stack bc-content">
         <PageHeader
           title="Assinaturas da plataforma"
@@ -101,6 +117,7 @@ function Overview() {
           A projeção usa as mensalidades ativas com renovação automática, antes das taxas. Exclui
           mentorias e acessos concedidos.
         </p>
+        <Activation companies={companies} now={now} mail={data.mail} />
         <Section title="Planos por empresa" icon={<Building2 size={17} />}>
           <div className="bc-row mb-4">
             <Input
@@ -133,6 +150,36 @@ function Overview() {
               <option value="expired">Encerrado</option>
               <option value="none">Sem plano</option>
             </select>
+            <select
+              aria-label="Filtrar por ativação"
+              value={activation}
+              onChange={(event) => {
+                setActivation(event.target.value)
+                setSelected("")
+              }}
+            >
+              <option value="">Todas as etapas</option>
+              {Object.entries(activationFilters).map(([key, label]) => (
+                <option value={key} key={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {(query || filter || activation) && (
+              <Button
+                size="sm"
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setActivation("")
+                  setFilter("")
+                  setQuery("")
+                  setSelected("")
+                }}
+              >
+                Limpar filtros
+              </Button>
+            )}
           </div>
           {company && (
             <ManageCompany
@@ -152,7 +199,9 @@ function Overview() {
                     <th>Empresa</th>
                     <th>Plano</th>
                     <th>Situação</th>
-                    <th>Valor</th>
+                    <th>Ativação</th>
+                    <th>Pagamento aprovado</th>
+                    <th>Valor do plano</th>
                     <th>Fim do período</th>
                     <th>Acesso</th>
                   </tr>
@@ -167,6 +216,10 @@ function Overview() {
                       <td>
                         <Status value={c.status} startsAt={c.startsAt} />
                       </td>
+                      <td>
+                        <ActivationProgress company={c} now={now} />
+                      </td>
+                      <td>{c.onboarding ? (c.onboarding.paid ? "Sim" : "Não") : "—"}</td>
                       <td>
                         {c.amountCents !== null && c.status !== "granted"
                           ? money(c.amountCents)
@@ -199,6 +252,183 @@ function Overview() {
         <Coupons now={now} coupons={data.coupons} />
       </div>
     </main>
+  )
+}
+
+function Activation({
+  companies,
+  now,
+  mail,
+}: {
+  companies: Company[]
+  now: number
+  mail?: EmailReport
+}) {
+  const stats = activationSummary(companies, now)
+  const stages = [
+    ["Empresas cadastradas", stats.eligible],
+    ["Pagamento aprovado", stats.paid],
+    ["Primeiro uso registrado", stats.used],
+    ["Guia concluído", stats.complete],
+  ] as const
+  const cancellationRate = activationRate(stats.cancelled, stats.eligible)
+  return (
+    <Section title="Funil de ativação" icon={<ChartNoAxesColumn size={17} />}>
+      <div className="pa-overview">
+        <ol className="pa-stages">
+          {stages.map(([label, count]) => (
+            <li key={label}>
+              <span>{label}</span>
+              <strong>{count}</strong>
+              <span className="bc-subtle">{activationRate(count, stats.eligible)}</span>
+              <progress aria-label={label} max={stats.eligible || 1} value={count} />
+            </li>
+          ))}
+        </ol>
+        <div className="pa-breakdown">
+          <div>
+            <strong>{stats.abandoned}</strong>
+            <span>Checkouts sem conclusão há pelo menos 24 h</span>
+          </div>
+          <div>
+            <strong>{stats.never}</strong>
+            <span>Planos pagos ativos sem uso registrado</span>
+          </div>
+          <div>
+            <strong>{stats.requested}</strong>
+            <span>Datas de mentoria para confirmar</span>
+          </div>
+          <div>
+            <strong>{stats.cancelled}</strong>
+            <span>Contratos cancelados · {cancellationRate} das empresas</span>
+          </div>
+        </div>
+      </div>
+      <p className="bc-subtle mt-4">
+        {stats.unknown} sem histórico de visitas. A medição de uso acompanha o titular desde o
+        início do rastreamento. Sem histórico, não é possível afirmar que a empresa nunca usou o
+        produto.
+      </p>
+      <details className="pa-source">
+        <summary>Como a conversão é calculada</summary>
+        <p className="bc-subtle">
+          Cada etapa exige a anterior. O percentual usa todas as empresas carregadas com cobrança
+          habilitada. A confirmação vem de pelo menos um pagamento aprovado no histórico da empresa.
+          O uso vem de uma abertura registrada do produto pelo titular. Os passos opcionais pulados
+          contam para a conclusão do guia atual.
+        </p>
+        <p className="bc-subtle">
+          O plano e o cancelamento refletem o contrato atual. Um pagamento aprovado pode ser de um
+          contrato anterior. Os indicadores consideram todo o período disponível e os filtros abaixo
+          afetam apenas a lista de empresas.
+        </p>
+        <div className="pa-plans">
+          {(Object.keys(planNames) as Array<keyof typeof planNames>).map((plan) => {
+            const group = companies.filter((c) => c.plan === plan && c.onboarding)
+            const approved = group.filter((c) => c.onboarding?.paid).length
+            return (
+              <div key={plan}>
+                <strong>{planNames[plan]}</strong>
+                <p>
+                  {approved} de {group.length} com pagamento aprovado ·{" "}
+                  {activationRate(approved, group.length)}
+                </p>
+              </div>
+            )
+          })}
+        </div>
+      </details>
+      <div className="pa-mail">
+        <Mail aria-hidden size={17} />
+        <strong>E-mails de acompanhamento</strong>
+        {mail ? (
+          <>
+            <span className={"bc-tag " + (mail.configured ? "good" : "warn")}>
+              {mail.configured ? "Envio configurado" : "Configuração pendente"}
+            </span>
+            <span className={mail.failed ? "bc-tag bad" : "bc-subtle"}>
+              {mail.limited ? "Mais de 100" : mail.failed} {mail.failed === 1 ? "falha" : "falhas"}{" "}
+              na fila
+            </span>
+          </>
+        ) : (
+          <span>Sem dados da fila</span>
+        )}
+      </div>
+    </Section>
+  )
+}
+
+function ActivationProgress({ company, now }: { company: Company; now: number }) {
+  const info = company.onboarding
+  if (!info) return <>—</>
+  return (
+    <div className="pa-progress">
+      {info.percent !== null && (
+        <span>
+          <progress aria-label={"Progresso de " + company.name} value={info.percent} max={100} />
+          <strong>{info.percent}%</strong>
+        </span>
+      )}
+      <span className="bc-subtle">
+        {info.firstUseAt !== null
+          ? "Primeiro uso em " + day(info.firstUseAt)
+          : info.tracking
+            ? "Sem uso registrado"
+            : "Sem histórico"}
+      </span>
+      {matchesActivation(company, "abandoned", now) && (
+        <span className="bc-tag warn">Checkout há 24 h ou mais</span>
+      )}
+      {matchesActivation(company, "requested", now) && (
+        <span className="bc-tag warn">Data sugerida</span>
+      )}
+    </div>
+  )
+}
+
+function CompanyActivity({ company, now }: { company: Company; now: number }) {
+  const info = company.onboarding!
+  const suggested = info.requestedDate ? dateAt(info.requestedDate) : NaN
+  return (
+    <div className="pa-details">
+      <p>
+        Cadastro em {day(info.createdAt)} ·{" "}
+        {info.lastSeen ? "Última visita em " + day(info.lastSeen) : "Sem histórico de visitas"}
+      </p>
+      {company.plan === "mentoria" && (
+        <>
+          {info.name && (
+            <p>
+              <strong>Participante</strong> {info.name}
+            </p>
+          )}
+          {info.experience && (
+            <p>
+              <strong>Experiência</strong> {info.experience}
+            </p>
+          )}
+          {info.goal && (
+            <p>
+              <strong>Objetivo</strong> {info.goal}
+            </p>
+          )}
+          {info.budget && (
+            <p>
+              <strong>Investimento previsto</strong> {info.budget}
+            </p>
+          )}
+          {!company.startsAt && Number.isFinite(suggested) && (
+            <p>
+              <strong>Data sugerida pelo participante</strong> {day(suggested)}.{" "}
+              {suggestedStart(company, now)
+                ? "Confirme a disponibilidade antes de agendar."
+                : "A data está fora do prazo. Combine outro dia."}
+            </p>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -276,6 +506,7 @@ function ManageCompany({
           {error}
         </p>
       )}
+      {company.onboarding && <CompanyActivity company={company} now={now} />}
       {startsAt && company.plan === "mentoria" && <p>Início da mentoria em {day(startsAt)}</p>}
       {needsSchedule || revoke || allowGrant ? (
         <>
@@ -296,6 +527,7 @@ function ManageCompany({
                 <Input
                   name="date"
                   type="date"
+                  defaultValue={needsSchedule ? suggestedStart(company, now) : undefined}
                   required
                   min={businessDate(now)}
                   max={businessDate(now + (needsSchedule ? 366 : 365) * DAY)}
