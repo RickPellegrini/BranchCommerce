@@ -8,8 +8,11 @@ import {
   BadgeCheck,
   Building2,
   ChevronRight,
+  ChevronDown,
   CircleAlert,
-  History,
+  ArrowDownWideNarrow,
+  Mail,
+  SearchX,
   Plus,
   Search,
   ShieldCheck,
@@ -22,11 +25,15 @@ import { api } from "@/convex/_generated/api"
 import { money } from "@/components/billing/shared"
 import { PaymentBadge } from "@/components/billing/platform-status"
 import { Button, Input } from "@/components/workspace/primitives"
+import { PlatformAudit } from "./platform-audit"
 import { ConnectionStatus } from "./connection-status"
 import { CompanyDrawer, type CompanyDrawerTab } from "./company-drawer"
 import {
   access,
   alerts,
+  compareCompanies,
+  orders,
+  type Order,
   filters,
   matchesCompany,
   nextEvent,
@@ -66,14 +73,21 @@ export function PlatformOrganizationsPage() {
       </div>
     )
   return (
-    <main className="sa-main">
-      {section === "auditoria" ? <Audit /> : <Directory key={section} section={section} />}
+    <main className="sa-main" data-section={section}>
+      {section === "auditoria" ? (
+        <>
+          <Head section="auditoria" />
+          <PlatformAudit />
+        </>
+      ) : (
+        <Directory key={section} section={section} />
+      )}
     </main>
   )
 }
 
 const headings = {
-  empresas: ["Empresas", "Confira cobranças, acessos e equipes em um só lugar."],
+  empresas: ["Empresas", "Abra uma empresa ou vá direto à cobrança ou à equipe."],
   visao: ["Visão geral", "Acompanhe as assinaturas e as empresas que precisam de atenção."],
   usuarios: ["Usuários", "Consulte os vínculos, cargos e convites de cada empresa."],
   diagnostico: ["Diagnóstico", "Revise acessos, integrações e pendências de cada empresa."],
@@ -103,7 +117,33 @@ function Directory({ section }: { section: string }) {
   const [q, search] = useState("")
   const [plan, choose] = useState("")
   const [adding, add] = useState(false)
-  const [notice, notify] = useState("")
+  const [expanded, expand] = useState(false)
+  const [created, notify] = useState<{ id: string; name: string } | null>(null)
+  const [order, sortBy] = useState<Order>("priority")
+  const [role, chooseRole] = useState("")
+  const [membership, chooseMembership] = useState("")
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        e.key !== "/" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.defaultPrevented ||
+        !input.current ||
+        document.querySelector("dialog[open]") ||
+        (e.target instanceof Element &&
+          e.target.closest("input, textarea, select, [contenteditable]"))
+      )
+        return
+      e.preventDefault()
+      input.current.focus()
+      input.current.select()
+    }
+    document.addEventListener("keydown", shortcut)
+    return () => document.removeEventListener("keydown", shortcut)
+  }, [])
   const [selected, select] = useState<{ id: string; tab: CompanyDrawerTab } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const ready = status === "Exhausted"
@@ -116,20 +156,25 @@ function Directory({ section }: { section: string }) {
   function open(c: Client, tab: CompanyDrawerTab = "resumo") {
     select({ id: c.organizationId, tab })
   }
-  const directory = section !== "usuarios" && section !== "diagnostico"
+  const users = section === "usuarios"
+  const directory = !users && section !== "diagnostico"
+  const hasFilters = Boolean(q || plan || role || membership || filter !== "todas")
+  const invited = clients.find((c) => c.organizationId === created?.id)
   const filtered = clients.filter((c) => matchesCompany(c, q) && (!plan || product(c) === plan))
   const rows = filtered
     .filter(filters[filter].match)
-    .sort(
-      (a, b) =>
-        Number(alerts(b).length > 0) - Number(alerts(a).length > 0) ||
-        a.name.localeCompare(b.name, "pt-BR"),
-    )
+    .sort((a, b) => compareCompanies(a, b, users ? "name" : order))
   const metrics = stats(clients)
   function clear(f: Filter = "todas") {
     change(f)
+    chooseRole("")
+    chooseMembership("")
     choose("")
     search("")
+  }
+  const reset = () => {
+    clear()
+    input.current?.focus()
   }
   return (
     <>
@@ -137,7 +182,7 @@ function Directory({ section }: { section: string }) {
         {directory && (
           <Button
             onClick={() => {
-              notify("")
+              notify(null)
               add(true)
             }}
           >
@@ -145,10 +190,22 @@ function Directory({ section }: { section: string }) {
           </Button>
         )}
       </Head>
-      {notice && (
-        <p className="bc-alert" role="status">
-          {notice}
-        </p>
+      {created && (
+        <div className="sa-created" role="status">
+          <BadgeCheck size={20} />
+          <div>
+            <strong>{created.name} criada</strong>
+            <p>Compartilhe o convite com o proprietário na aba Equipe.</p>
+          </div>
+          {invited && (
+            <button className="sa-link" onClick={() => open(invited, "equipe")}>
+              Ver convite <ArrowRight size={14} />
+            </button>
+          )}
+          <button aria-label="Fechar aviso" onClick={() => notify(null)}>
+            <X size={17} />
+          </button>
+        </div>
       )}
       {!ready && (
         <p role="status" className="bc-alert">
@@ -164,14 +221,37 @@ function Directory({ section }: { section: string }) {
       )}
       {directory && (
         <>
-          <div className="sa-metrics">
+          {section !== "visao" && (
+            <button
+              className="sa-toggle"
+              aria-expanded={expanded}
+              aria-controls="sa-indicators"
+              onClick={() => expand(!expanded)}
+            >
+              <TrendingUp size={16} />
+              Resumo
+              {ready && (
+                <>
+                  {" "}
+                  · {clients.length} {clients.length === 1 ? "empresa" : "empresas"} ·{" "}
+                  {metrics.review} a revisar
+                </>
+              )}
+              <ChevronDown size={16} />
+            </button>
+          )}
+          <div
+            id="sa-indicators"
+            data-expanded={expanded}
+            className={section === "visao" ? "sa-metrics" : "sa-metrics sa-condensed"}
+          >
             <section>
               <span>
                 <TrendingUp />
               </span>
               <h2>Receita mensal prevista</h2>
               <b>{ready && !metrics.unpriced ? money(metrics.mrr) : "—"}</b>
-              <small>
+              <small className={metrics.unpriced ? "sa-unpriced" : undefined}>
                 {metrics.unpriced
                   ? "Há planos sem preço confirmado"
                   : "Mensalidades com renovação ativa"}
@@ -188,7 +268,7 @@ function Directory({ section }: { section: string }) {
               </span>
               Assinaturas mensais<b>{ready ? metrics.monthly : "—"}</b>
               <small>
-                Ver planos ativos <ArrowRight />
+                Ver mensalidades <ArrowRight />
               </small>
             </button>
             <Link href="/admin/organizacoes?secao=usuarios">
@@ -203,6 +283,7 @@ function Directory({ section }: { section: string }) {
               </small>
             </Link>
             <button
+              disabled={ready && !metrics.review}
               onClick={() => {
                 clear("revisar")
                 ref.current?.scrollIntoView({ block: "start" })
@@ -213,7 +294,13 @@ function Directory({ section }: { section: string }) {
               </span>
               Empresas a revisar<b>{ready ? metrics.review : "—"}</b>
               <small>
-                Ver pendências <ArrowRight />
+                {!ready || metrics.review ? (
+                  <>
+                    Ver pendências <ArrowRight />
+                  </>
+                ) : (
+                  "Tudo em dia"
+                )}
               </small>
             </button>
           </div>
@@ -221,46 +308,122 @@ function Directory({ section }: { section: string }) {
         </>
       )}
       <div className="sa-list" ref={ref}>
-        <div className="sa-tools">
-          {section !== "usuarios" && (
-            <div className="sa-filter" role="group" aria-label="Filtrar empresas">
-              {(Object.keys(filters) as Filter[]).map((k) => (
-                <button type="button" key={k} aria-pressed={filter === k} onClick={() => change(k)}>
-                  {filters[k].label}
-                  <span>{filtered.filter(filters[k].match).length}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="sa-fields">
-            <label>
-              <Search size={16} />
+        <div className="sa-directory">
+          <div className="sa-controls">
+            <label className="sa-search">
+              <Search size={17} aria-hidden />
               <input
+                ref={input}
                 type="search"
-                placeholder="Empresa, nome ou e-mail"
+                aria-keyshortcuts="/"
+                placeholder="Buscar empresa, nome ou e-mail"
                 aria-label="Buscar empresa, nome ou e-mail"
                 value={q}
                 onChange={(e) => search(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault()
+                    search("")
+                  }
+                }}
               />
+              {!q && <kbd aria-hidden>/</kbd>}
             </label>
-            <select value={plan} aria-label="Plano" onChange={(e) => choose(e.target.value)}>
-              <option value="">Todos os planos</option>
-              {["Hunter", "Gestão", "Mentoria", "Sem plano", "Interna"].map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </select>
+            <div className={users ? "sa-selects sa-for-users" : "sa-selects"}>
+              <select value={plan} aria-label="Plano" onChange={(e) => choose(e.target.value)}>
+                <option value="">Planos</option>
+                {["Hunter", "Gestão", "Mentoria", "Sem plano", "Interna"].map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
+              </select>
+              {users ? (
+                <>
+                  <select
+                    aria-label="Cargo"
+                    value={role}
+                    onChange={(e) => chooseRole(e.target.value)}
+                  >
+                    <option value="">Cargos</option>
+                    {Object.entries(roles).map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Vínculo"
+                    value={membership}
+                    onChange={(e) => chooseMembership(e.target.value)}
+                  >
+                    <option value="">Vínculos</option>
+                    <option value="active">Ativos</option>
+                    <option value="pending">Convites pendentes</option>
+                    <option value="disabled">Desativados</option>
+                  </select>
+                </>
+              ) : (
+                <label className="sa-sort">
+                  <ArrowDownWideNarrow size={16} aria-hidden />
+                  <select
+                    aria-label="Ordenar empresas"
+                    title="Na ordem de prioridade, alertas e convites aparecem primeiro"
+                    value={order}
+                    onChange={(e) => sortBy(e.target.value as Order)}
+                  >
+                    {Object.entries(orders).map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          </div>
+          <div className="sa-filterbar">
+            {!users ? (
+              <div className="sa-filter" role="group" aria-label="Filtrar empresas">
+                {(Object.keys(filters) as Filter[]).map((k) => (
+                  <button
+                    type="button"
+                    key={k}
+                    aria-pressed={filter === k}
+                    onClick={() => change(k)}
+                  >
+                    {filters[k].label}
+                    <span>{filtered.filter(filters[k].match).length}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="sa-caption">
+                Cada linha representa um login ou convite em uma empresa.
+              </span>
+            )}
+            {hasFilters && (
+              <button className="sa-reset" onClick={reset}>
+                <X size={14} /> Limpar filtros
+              </button>
+            )}
           </div>
         </div>
-        {section === "usuarios" ? (
-          <People rows={rows} query={q} open={open} />
+        {users ? (
+          <People rows={rows} query={q} role={role} membership={membership} open={open} />
         ) : rows.length === 0 ? (
-          <div className="bc-empty">
-            {clients.length
-              ? "Nenhuma empresa corresponde à busca."
-              : "Nenhuma empresa cadastrada."}
-            {clients.length > 0 && (
-              <button className="sa-link" onClick={() => clear()}>
-                Limpar filtros
+          <div className="sa-none" role="status">
+            <SearchX size={23} aria-hidden />
+            <strong>
+              {!ready
+                ? "Buscando empresas…"
+                : !clients.length
+                  ? "Nenhuma empresa cadastrada"
+                  : filter === "revisar" && !metrics.review
+                    ? "Nenhuma empresa a revisar"
+                    : "Nenhuma empresa encontrada"}
+            </strong>
+            {hasFilters && (
+              <button className="sa-link" onClick={reset}>
+                Ver todas as empresas
               </button>
             )}
           </div>
@@ -270,7 +433,7 @@ function Directory({ section }: { section: string }) {
               <table className="sa-table">
                 <thead>
                   <tr>
-                    <th>Empresa</th>
+                    <th scope="col">Empresa</th>
                     <th>Plano</th>
                     <th>Cobrança</th>
                     <th>Equipe</th>
@@ -292,10 +455,16 @@ function Directory({ section }: { section: string }) {
                     const openDetail = () =>
                       open(c, section === "diagnostico" ? "diagnostico" : "resumo")
                     return (
-                      <tr key={c.organizationId} onClick={openDetail}>
+                      <tr key={c.organizationId} onClick={openDetail} className="sa-company">
                         <td>
                           <div className="sa-client">
-                            <span className="sa-avatar">
+                            <span
+                              className="sa-avatar"
+                              data-color={
+                                c.organizationId.charCodeAt(c.organizationId.length - 1) % 3
+                              }
+                              aria-hidden
+                            >
                               {c.name
                                 .split(/\s+/)
                                 .slice(0, 2)
@@ -327,12 +496,24 @@ function Directory({ section }: { section: string }) {
                             )}
                         </td>
                         <td data-label="Cobrança">
-                          <PaymentBadge value={c.paymentStatus} />
+                          <button
+                            className="sa-charge"
+                            type="button"
+                            title="Ver assinatura e pagamentos"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              open(c, "assinatura")
+                            }}
+                          >
+                            <span className="sr-only">Assinatura de {c.name} · </span>
+                            <PaymentBadge value={c.paymentStatus} />
+                          </button>
                         </td>
                         <td data-label="Equipe">
                           <button
                             type="button"
                             className="sa-members"
+                            title="Ver equipe e convites"
                             aria-label={"Equipe de " + c.name}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -343,9 +524,19 @@ function Directory({ section }: { section: string }) {
                             {c.teamPartial ? "+" : ""}
                           </button>
                           {c.pendingCount > 0 && (
-                            <small>
-                              + {c.pendingCount} {c.pendingCount === 1 ? "convite" : "convites"}
-                            </small>
+                            <button
+                              type="button"
+                              className="sa-invite"
+                              aria-label={"Convites de " + c.name}
+                              title="Ver convites pendentes"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                open(c, "equipe")
+                              }}
+                            >
+                              <Mail size={13} />
+                              {c.pendingCount} {c.pendingCount === 1 ? "convite" : "convites"}
+                            </button>
                           )}
                         </td>
                         <td data-label="Acesso">
@@ -361,7 +552,7 @@ function Directory({ section }: { section: string }) {
                                 {issues[0]}
                                 {issues.length > 1 ? " +" + (issues.length - 1) : ""}
                               </div>
-                              <small>{label}</small>
+                              {label !== "Em atraso" && <small>{label}</small>}
                             </>
                           ) : (
                             label
@@ -376,7 +567,7 @@ function Directory({ section }: { section: string }) {
                 </tbody>
               </table>
             </div>
-            <div className="sa-count">
+            <div className="sa-count" role="status">
               {rows.length} de {clients.length} {clients.length === 1 ? "empresa" : "empresas"}
               <span>
                 <ShieldCheck size={15} /> Acesso exclusivo
@@ -397,13 +588,9 @@ function Directory({ section }: { section: string }) {
         <NewCompany
           rows={clients}
           close={() => add(false)}
-          finish={(name) => {
+          finish={(name, id) => {
             clear()
-            notify(
-              "Empresa " +
-                name +
-                " criada. O convite do proprietário está pendente. Abra a equipe para compartilhar o acesso.",
-            )
+            notify({ name, id })
             add(false)
           }}
         />
@@ -421,13 +608,16 @@ const timestamp = (n: number) =>
 function People({
   rows,
   query,
+  role,
+  membership,
   open,
 }: {
   rows: Client[]
   query: string
+  role: string
+  membership: string
   open: (c: Client, tab: CompanyDrawerTab) => void
 }) {
-  const [role, filter] = useState("")
   const term = normalize(query)
   const people = rows.flatMap((c) => {
     const all = [
@@ -444,28 +634,35 @@ function People({
       .filter(
         (m) =>
           (!role || m.role === role) &&
+          (!membership ||
+            (membership === "disabled"
+              ? m.status !== "active" && m.status !== "pending"
+              : m.status === membership)) &&
           (companyMatch || normalize((m.name ?? "") + " " + (m.email ?? "")).includes(term)),
       )
       .map((m) => ({ ...m, c }))
   })
+  const activeCount = people.filter((m) => m.status === "active").length
+  const inviteCount = people.filter((m) => m.status === "pending").length
+  const disabledCount = people.length - activeCount - inviteCount
   return (
     <>
-      <div className="sa-roster">
-        <label>
-          Cargo{" "}
-          <select aria-label="Cargo" value={role} onChange={(e) => filter(e.target.value)}>
-            <option value="">Todos os cargos</option>
-            {Object.entries(roles).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span>Um registro por login ou convite em cada empresa.</span>
+      <div className="sa-roster" role="status">
+        <strong>
+          {people.length} {people.length === 1 ? "vínculo" : "vínculos"}
+        </strong>
+        <span>
+          {activeCount} {activeCount === 1 ? "ativo" : "ativos"} · {inviteCount}{" "}
+          {inviteCount === 1 ? "convite pendente" : "convites pendentes"}
+          {disabledCount > 0 &&
+            " · " + disabledCount + (disabledCount === 1 ? " desativado" : " desativados")}
+        </span>
       </div>
       {!people.length ? (
-        <div className="bc-empty">Nenhum vínculo encontrado.</div>
+        <div className="sa-none">
+          <SearchX size={22} />
+          <strong>Nenhum vínculo encontrado</strong>
+        </div>
       ) : (
         <div className="sa-grid-wrap">
           <table className="sa-table sa-users">
@@ -515,54 +712,13 @@ function People({
         </div>
       )}
       <p className="sa-count">
-        As visitas são registradas a partir da atualização do painel, em intervalos de até dez
-        minutos.
+        A última visita considera a abertura ou o retorno ao painel. O horário é atualizado no
+        máximo uma vez a cada dez minutos.
       </p>
     </>
   )
 }
 
-function Audit() {
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.platformConsole.audit,
-    {},
-    { initialNumItems: 15 },
-  )
-  return (
-    <>
-      <Head section="auditoria" />
-      <div className="sa-list">
-        {results.map((item) => (
-          <div key={item.id} className="sa-record">
-            <History size={17} />
-            <div>
-              <b>{item.action}</b>
-              <p>
-                {item.name} · {item.actor}
-              </p>
-              {item.reason && <p>{item.reason}</p>}
-            </div>
-            <time>{timestamp(item.at)}</time>
-          </div>
-        ))}
-        {status === "Exhausted" && !results.length && (
-          <p className="bc-empty">O histórico ainda não tem registros.</p>
-        )}
-        {status !== "Exhausted" && (
-          <div className="sa-count">
-            <Button
-              variant="outline"
-              disabled={status !== "CanLoadMore"}
-              onClick={() => loadMore(15)}
-            >
-              {status === "CanLoadMore" ? "Ver mais registros" : "Carregando…"}
-            </Button>
-          </div>
-        )}
-      </div>
-    </>
-  )
-}
 function Dashboard({ rows }: { rows: Client[] }) {
   const customers = rows.filter((c) => !c.isPlatform && c.status !== "internal")
   const now = new Date()
@@ -652,7 +808,7 @@ function NewCompany({
 }: {
   rows: Client[]
   close: () => void
-  finish: (name: string) => void
+  finish: (name: string, id: string) => void
 }) {
   const create = useMutation(api.platformOrganizations.createCustomerWithOwnerInvite)
   const modal = useRef<HTMLDialogElement>(null)
@@ -677,8 +833,12 @@ function NewCompany({
     setBusy(true)
     setError("")
     try {
-      await create({ name: name.trim(), slug: slug || undefined, ownerEmail: mail.trim() })
-      finish(name.trim())
+      const created = await create({
+        name: name.trim(),
+        slug: slug || undefined,
+        ownerEmail: mail.trim(),
+      })
+      finish(name.trim(), created.organizationId)
     } catch {
       setBusy(false)
       setError(
@@ -729,8 +889,8 @@ function NewCompany({
           </p>
         )}
         <p>
-          O cadastro gera um convite pendente. A assinatura depende de contratação pelo
-          proprietário.
+          Depois de criar a empresa, compartilhe o convite por e-mail ou WhatsApp. O proprietário
+          escolhe o plano ao entrar.
         </p>
         {error && (
           <p role="alert" className="bc-alert error">

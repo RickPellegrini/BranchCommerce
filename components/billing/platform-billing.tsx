@@ -2,8 +2,23 @@
 
 import Link from "next/link"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
-import { useEffect, useRef, useState, type FormEvent } from "react"
-import { Building2, CalendarClock, ChartNoAxesColumn, Mail, TicketPercent } from "lucide-react"
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react"
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  CalendarClock,
+  ChartNoAxesColumn,
+  ChevronDown,
+  CircleAlert,
+  GraduationCap,
+  Mail,
+  Search,
+  TicketPercent,
+  TrendingUp,
+  WalletCards,
+  X,
+} from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import { Button, Input, PageHeader, Section } from "@/components/workspace/primitives"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
@@ -25,6 +40,14 @@ import {
 } from "./overview"
 import "./billing.css"
 import "./platform-activation.css"
+import "./platform-admin.css"
+
+const foldText = (value: string) =>
+  value
+    .trim()
+    .toLocaleLowerCase("pt-BR")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
 
 type Scope = { companyId?: string; section?: "cupons" | "mentorias" }
 export function PlatformBilling({ companyId, section }: Scope) {
@@ -72,6 +95,20 @@ function Overview({ companyId, section }: Scope) {
   const [filter, setFilter] = useState("")
   const [activation, setActivation] = useState("")
   const [selected, setSelected] = useState(companyId ?? "")
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const [notice, setNotice] = useState("")
+  const filtersActive = !!(query || filter || activation)
+  function reset(status = "") {
+    setQuery("")
+    setActivation("")
+    setFilter(status)
+    setSelected("")
+  }
+  function closePanel(message?: string) {
+    setSelected("")
+    setNotice(message ?? "")
+    trigger.current?.focus()
+  }
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
@@ -82,13 +119,21 @@ function Overview({ companyId, section }: Scope) {
   )
   const manageable = (c: Company) => !c.suspended && !["internal", "disabled"].includes(c.status)
   const stats = totals(companies, now)
+  const search = foldText(query)
   const filtered = companies.filter(
     (c) =>
       matchesActivation(c, activation, now) &&
-      c.name.toLowerCase().includes(query.trim().toLowerCase()) &&
-      (!filter || (filter === "ending" ? endingSoon(c, now) : c.status === filter)),
+      (foldText(c.name).includes(search) ||
+        (c.plan === "mentoria" && foldText(c.onboarding?.name ?? "").includes(search))) &&
+      (!filter ||
+        (filter === "ending"
+          ? endingSoon(c, now)
+          : filter === "waiting"
+            ? c.status === "scheduled" && !c.startsAt
+            : c.status === filter)),
   )
-  const company = filtered.find((c) => c.organizationId === selected && manageable(c))
+  const attention = data.checks && (!data.checks.enforced || !data.checks.gateway)
+  const waiting = companies.filter((c) => c.status === "scheduled" && !c.startsAt).length
   const title = scoped
     ? (companies[0]?.name ?? "Empresa não encontrada")
     : offers
@@ -97,12 +142,12 @@ function Overview({ companyId, section }: Scope) {
         ? "Mentorias"
         : "Assinaturas da plataforma"
   const description = scoped
-    ? "Plano e pagamentos desta empresa."
+    ? "Plano, acesso e pagamentos desta empresa."
     : offers
-      ? "Configure os descontos da mentoria."
+      ? "Gerencie os descontos oferecidos aos participantes da mentoria."
       : mentorship
-        ? "Confira os pedidos de agendamento e a vigência dos programas."
-        : "Cobranças da Branch por empresa. Todos os prazos usam o horário de Brasília."
+        ? "Confirme o início das mentorias e acompanhe os próximos encerramentos."
+        : "Acompanhe os planos e pagamentos por empresa. Datas no horário de Brasília."
   return (
     <main className="bc-onboarding pa-admin !block">
       <div className="bc-billing bc-stack bc-content">
@@ -110,38 +155,21 @@ function Overview({ companyId, section }: Scope) {
           title={title}
           description={description}
           action={
-            <div className="bc-row">
-              <Button asChild>
-                {general ? (
-                  <Link href="/admin/simulador">Testar onboarding</Link>
-                ) : (
-                  <Link href="/admin/assinaturas">Todas as assinaturas</Link>
-                )}
-              </Button>
-              <Button asChild variant="outline">
-                <Link href="/admin/organizacoes">Empresas</Link>
-              </Button>
-            </div>
+            general ? (
+              <Link className="pa-link" href="/admin/simulador">
+                Testar onboarding <ArrowRight size={15} aria-hidden />
+              </Link>
+            ) : (
+              <Link className="pa-link" href="/admin/assinaturas">
+                <ArrowLeft size={15} aria-hidden /> Todas as assinaturas
+              </Link>
+            )
           }
         />
-        {general && data.checks && (
-          <div className="bc-row" aria-label="Configuração de assinaturas">
-            <span className={data.checks.enforced ? "bc-tag good" : "bc-tag bad"}>
-              {data.checks.enforced
-                ? "Controle de acesso por plano ativo"
-                : "Confira o controle de acesso das empresas externas"}
-            </span>
-            <span className={data.checks.gateway ? "bc-tag good" : "bc-tag warn"}>
-              {data.checks.gateway
-                ? "Mercado Pago configurado em produção"
-                : "Confira a configuração de produção do Mercado Pago"}
-            </span>
-            <span className="bc-tag">
-              {data.checks.trial
-                ? "Avaliação gratuita habilitada"
-                : "Avaliação gratuita desativada"}
-            </span>
-          </div>
+        {attention && general && (
+          <a className="bc-alert pa-link" href="#configuracao-cobranca">
+            <CircleAlert size={17} aria-hidden /> Revise a configuração de cobrança e acesso.
+          </a>
         )}
         {data.partial && (
           <p className="bc-alert" role="status">
@@ -154,37 +182,52 @@ function Overview({ companyId, section }: Scope) {
           </p>
         )}
         {general && (
-          <>
-            <div className="bc-billing-grid">
-              <div className="bc-panel bc-billing-summary">
-                <p>Receita recorrente mensal</p>
-                <strong className="bc-billing-price">{money(stats.mrr)}</strong>
-                <p className="bc-subtle">Projeção anual de {money(stats.arr)}</p>
-              </div>
-              <div className="bc-panel">
-                <p>Planos com renovação ativa</p>
-                <strong className="bc-billing-price">{stats.hunter + stats.gestao}</strong>
-                <p className="bc-subtle">
-                  {stats.hunter} Hunter · {stats.gestao} Gestão
-                </p>
-              </div>
-              <div className="bc-panel">
-                <p>Mentorias em andamento</p>
-                <strong className="bc-billing-price">{stats.mentoring}</strong>
-                <p className="bc-subtle">Fim nos próximos 30 dias · {stats.ending}</p>
-              </div>
-              <div className="bc-panel">
-                <p>Empresas em atraso</p>
-                <strong className="bc-billing-price">{stats.late}</strong>
-                <p className="bc-subtle">Planos cancelados · {stats.cancelled}</p>
-              </div>
+          <div className="sa-metrics pa-metrics">
+            <section>
+              <span>
+                <TrendingUp aria-hidden />
+              </span>
+              <h2>Receita mensal prevista</h2>
+              <b>{money(stats.mrr)}</b>
+              <small>{money(stats.arr)} ao ano</small>
+            </section>
+            <div>
+              <span>
+                <WalletCards aria-hidden />
+              </span>
+              Renovação ativa<b>{stats.hunter + stats.gestao}</b>
+              <small>
+                {stats.hunter} Hunter · {stats.gestao} Gestão
+              </small>
             </div>
-            <p className="bc-subtle">
-              A projeção usa os períodos pagos de empresas ativas com renovação autorizada, antes
-              das taxas. Exclui mentorias e acessos concedidos.
-            </p>
-            <Activation companies={companies} now={now} mail={data.mail} />
-          </>
+            <Link href="/admin/assinaturas?secao=mentorias">
+              <span>
+                <GraduationCap aria-hidden />
+              </span>
+              Mentorias em curso<b>{stats.mentoring}</b>
+              <small>
+                Ver mentorias <ArrowRight aria-hidden />
+              </small>
+            </Link>
+            <button
+              type="button"
+              aria-pressed={filter === "late"}
+              onClick={() => reset(filter === "late" ? "" : "late")}
+            >
+              <span>
+                <CircleAlert aria-hidden />
+              </span>
+              Empresas em atraso<b>{stats.late}</b>
+              <small>
+                {filter === "late" ? "Ver todas" : "Ver atrasos"} <ArrowRight aria-hidden />
+              </small>
+            </button>
+          </div>
+        )}
+        {notice && (
+          <p role="status" className="bc-alert">
+            {notice}
+          </p>
         )}
         {scoped && companies[0]?.suspended && (
           <p className="bc-alert" role="status">
@@ -203,146 +246,255 @@ function Overview({ companyId, section }: Scope) {
             }
             icon={<Building2 size={17} />}
           >
+            {mentorship && (
+              <div className="pa-shortcuts">
+                <button
+                  type="button"
+                  aria-pressed={filter === "waiting"}
+                  onClick={() => reset(filter === "waiting" ? "" : "waiting")}
+                >
+                  A agendar <b>{waiting}</b>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filter === "ending"}
+                  onClick={() => reset(filter === "ending" ? "" : "ending")}
+                >
+                  Fim em até 30 dias <b>{stats.ending}</b>
+                </button>
+                <Link className="pa-link" href="/admin/assinaturas?secao=cupons">
+                  Ver cupons <ArrowRight size={15} aria-hidden />
+                </Link>
+              </div>
+            )}
             {!scoped && (
-              <div className="bc-row mb-4">
-                <Input
-                  type="search"
-                  aria-label="Buscar empresa"
-                  placeholder="Buscar empresa"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value)
-                    setSelected("")
-                  }}
-                />
-                <select
-                  aria-label="Filtrar por situação"
-                  value={filter}
-                  onChange={(e) => {
-                    setFilter(e.target.value)
-                    setSelected("")
-                  }}
-                >
-                  <option value="">Todas as situações</option>
-                  <option value="scheduled">Mentoria aprovada antes do início</option>
-                  <option value="ending">Mentoria termina em 30 dias</option>
-                  <option value="late">Em atraso</option>
-                  <option value="pending">Pagamento pendente</option>
-                  <option value="review">Em análise</option>
-                  <option value="active">Ativo</option>
-                  <option value="granted">Acesso concedido</option>
-                  <option value="cancelled">Cancelado</option>
-                  <option value="expired">Encerrado</option>
-                  <option value="none">Sem plano</option>
-                </select>
-                <select
-                  aria-label="Filtrar por ativação"
-                  value={activation}
-                  onChange={(event) => {
-                    setActivation(event.target.value)
-                    setSelected("")
-                  }}
-                >
-                  <option value="">Todas as etapas</option>
-                  {Object.entries(activationFilters).map(([key, label]) => (
-                    <option value={key} key={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                {(query || filter || activation) && (
-                  <Button
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setActivation("")
-                      setFilter("")
-                      setQuery("")
+              <>
+                <div className="pa-filters">
+                  <label className="pa-search">
+                    <Search size={16} aria-hidden />
+                    <Input
+                      type="search"
+                      aria-label="Buscar empresa"
+                      placeholder={mentorship ? "Empresa ou participante" : "Buscar empresa"}
+                      value={query}
+                      onChange={(e) => {
+                        setQuery(e.target.value)
+                        setSelected("")
+                      }}
+                    />
+                  </label>
+                  <select
+                    aria-label="Filtrar por situação"
+                    value={filter}
+                    onChange={(e) => {
+                      setFilter(e.target.value)
                       setSelected("")
                     }}
                   >
-                    Limpar filtros
-                  </Button>
-                )}
-              </div>
-            )}
-            {company && (
-              <ManageCompany
-                key={company.organizationId + company.status}
-                company={company}
-                now={now}
-                close={() => setSelected("")}
-              />
+                    <option value="">Todas as situações</option>
+                    <option value="waiting">Aguardando agendamento</option>
+                    <option value="scheduled">Mentoria antes do início</option>
+                    <option value="ending">Mentoria termina em 30 dias</option>
+                    <option value="late">Em atraso</option>
+                    <option value="pending">Pagamento pendente</option>
+                    <option value="review">Em análise</option>
+                    <option value="active">Ativo</option>
+                    <option value="granted">Acesso concedido</option>
+                    <option value="cancelled">Cancelado</option>
+                    <option value="expired">Encerrado</option>
+                    <option value="none">Sem plano</option>
+                  </select>
+                  <select
+                    aria-label="Filtrar por ativação"
+                    value={activation}
+                    onChange={(event) => {
+                      setActivation(event.target.value)
+                      setSelected("")
+                    }}
+                  >
+                    <option value="">Todas as etapas</option>
+                    {Object.entries(activationFilters).map(([key, label]) => (
+                      <option value={key} key={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="pa-count">
+                  <span role="status">
+                    {filtered.length} de {companies.length}{" "}
+                    {companies.length === 1 ? "empresa" : "empresas"}
+                  </span>
+                  {filtersActive && (
+                    <button className="pa-link" type="button" onClick={() => reset()}>
+                      <X size={14} aria-hidden /> Limpar filtros
+                    </button>
+                  )}
+                </div>
+              </>
             )}
             {!filtered.length ? (
-              <p className="bc-empty">Nenhuma empresa encontrada.</p>
+              <p className="bc-empty">
+                {filtersActive
+                  ? "Nenhuma empresa corresponde à busca e aos filtros."
+                  : mentorship
+                    ? "Nenhuma mentoria nesta lista."
+                    : "Nenhuma empresa encontrada."}
+              </p>
             ) : (
-              <div className="bc-table-wrap">
-                <table className="bc-table">
-                  <thead>
-                    <tr>
-                      <th>Empresa</th>
-                      <th>Plano</th>
-                      <th>Situação</th>
-                      <th>Ativação</th>
-                      <th>Cobrança do período</th>
-                      <th>Valor do plano</th>
-                      <th>Fim do período</th>
-                      <th>Acesso</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((c) => (
-                      <tr key={c.organizationId}>
-                        <td>
-                          <strong>{c.name}</strong>
-                        </td>
-                        <td>{c.plan ? planNames[c.plan] : "—"}</td>
-                        <td>
-                          <Status value={c.status} startsAt={c.startsAt} />
-                        </td>
-                        <td>
-                          <ActivationProgress company={c} now={now} />
-                        </td>
-                        <td>
-                          {c.paymentStatus ? (
-                            <PaymentBadge value={c.paymentStatus} />
-                          ) : (
-                            "A confirmar"
-                          )}
-                        </td>
-                        <td>
-                          {c.amountCents !== null && c.status !== "granted"
-                            ? money(c.amountCents)
-                            : "—"}
-                        </td>
-                        <td>{c.until ? day(c.until) : "—"}</td>
-                        <td>
-                          {manageable(c) && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              aria-label={`Gerenciar ${c.name}`}
-                              aria-expanded={selected === c.organizationId}
-                              onClick={() =>
-                                setSelected(c.organizationId === selected ? "" : c.organizationId)
-                              }
-                            >
-                              Gerenciar
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <table className="bc-table pa-companies">
+                <thead>
+                  <tr>
+                    <th>{scoped ? "Plano" : "Empresa e plano"}</th>
+                    <th>Situação</th>
+                    <th>Cobrança do período</th>
+                    <th>Fim do período</th>
+                    <th>Ativação</th>
+                    <th className="text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((c) => {
+                    const expanded = c.organizationId === selected && manageable(c)
+                    return (
+                      <Fragment key={c.organizationId}>
+                        <tr className="pa-company" data-open={expanded}>
+                          <td>
+                            {scoped ? (
+                              <strong>
+                                {c.plan
+                                  ? planNames[c.plan]
+                                  : c.status === "internal"
+                                    ? "Uso interno"
+                                    : "Sem plano"}
+                              </strong>
+                            ) : (
+                              <>
+                                <strong>{c.name}</strong>
+                                {c.plan && <small>{planNames[c.plan]}</small>}
+                              </>
+                            )}
+                            {mentorship && c.onboarding?.name && <small>{c.onboarding.name}</small>}
+                          </td>
+                          <td data-label="Situação">
+                            <Status value={c.status} startsAt={c.startsAt} />
+                          </td>
+                          <td data-label="Cobrança do período">
+                            {c.paymentStatus ? (
+                              <PaymentBadge value={c.paymentStatus} />
+                            ) : (
+                              "A confirmar"
+                            )}
+                            {c.plan && c.amountCents !== null && c.status !== "granted" && (
+                              <small>
+                                {money(c.amountCents)} {c.plan === "mentoria" ? "· único" : "/ mês"}
+                              </small>
+                            )}
+                          </td>
+                          <td data-label="Fim do período">{c.until ? day(c.until) : "—"}</td>
+                          <td data-label="Ativação">
+                            <ActivationProgress company={c} now={now} />
+                          </td>
+                          <td>
+                            {manageable(c) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                aria-label={`${expanded ? "Recolher" : "Gerenciar"} ${c.name}`}
+                                aria-expanded={expanded}
+                                onClick={(e) => {
+                                  trigger.current = e.currentTarget
+                                  setNotice("")
+                                  setSelected(expanded ? "" : c.organizationId)
+                                }}
+                              >
+                                {expanded ? "Recolher" : "Gerenciar"}
+                                <ChevronDown aria-hidden size={14} />
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                        {expanded && (
+                          <tr className="pa-inline">
+                            <td colSpan={6}>
+                              <ManageCompany
+                                key={c.organizationId + c.status}
+                                company={c}
+                                scoped={scoped}
+                                now={now}
+                                close={closePanel}
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </table>
             )}
           </Section>
         )}
-        {(general || scoped) && <PaymentHistory payments={data.payments} admin />}
-        {(general || offers) && <Coupons now={now} coupons={data.coupons} />}
+        {scoped &&
+          companies.length > 0 &&
+          (data.payments.length ? (
+            <PaymentHistory payments={data.payments} admin />
+          ) : (
+            <p className="bc-subtle">Nenhum pagamento registrado para esta empresa.</p>
+          ))}
+        {general && (
+          <>
+            {data.payments.length > 0 && (
+              <details className="pa-fold">
+                <summary>
+                  Pagamentos recentes ({data.payments.length}) <ChevronDown size={17} aria-hidden />
+                </summary>
+                <PaymentHistory payments={data.payments} admin />
+              </details>
+            )}
+            <details className="pa-fold" id="configuracao-cobranca" open={!!attention}>
+              <summary>
+                Ativação e configuração de cobrança <ChevronDown size={17} aria-hidden />
+              </summary>
+              {data.checks && (
+                <div className="bc-row" aria-label="Configuração de assinaturas">
+                  <span className={data.checks.enforced ? "bc-tag good" : "bc-tag bad"}>
+                    {data.checks.enforced
+                      ? "Controle de acesso por plano ativo"
+                      : "Confira o controle de acesso das empresas externas"}
+                  </span>
+                  <span className={data.checks.gateway ? "bc-tag good" : "bc-tag warn"}>
+                    {data.checks.gateway
+                      ? "Mercado Pago configurado em produção"
+                      : "Confira a configuração de produção do Mercado Pago"}
+                  </span>
+                  <span className="bc-tag">
+                    {data.checks.trial
+                      ? "Avaliação gratuita habilitada"
+                      : "Avaliação gratuita desativada"}
+                  </span>
+                </div>
+              )}
+
+              <p className="bc-subtle">
+                A projeção inclui períodos pagos de empresas ativas com renovação autorizada, antes
+                das taxas. Exclui mentorias e acessos concedidos. Há {stats.cancelled} planos
+                cancelados e {stats.ending} mentorias com fim em até 30 dias.
+              </p>
+              <Activation companies={companies} now={now} mail={data.mail} />
+            </details>
+            <details className="pa-fold">
+              <summary>
+                Cupons da mentoria ({data.coupons.length}) <ChevronDown size={17} aria-hidden />
+              </summary>
+              <Coupons now={now} coupons={data.coupons} />
+            </details>
+          </>
+        )}
+        {offers && <Coupons now={now} coupons={data.coupons} />}
+        <Link className="pa-link" href="/admin/organizacoes">
+          <ArrowLeft size={15} aria-hidden /> Voltar para empresas
+        </Link>
       </div>
     </main>
   )
@@ -412,8 +564,8 @@ function Activation({
         </p>
         <p className="bc-subtle">
           O plano e o cancelamento refletem o contrato atual. Um pagamento aprovado pode ser de um
-          contrato anterior. Os indicadores consideram todo o período disponível e os filtros abaixo
-          afetam apenas a lista de empresas.
+          contrato anterior. Os indicadores consideram todo o período disponível e os filtros da
+          página afetam apenas a lista de empresas.
         </p>
         <div className="pa-plans">
           {(Object.keys(planNames) as Array<keyof typeof planNames>).map((plan) => {
@@ -527,17 +679,21 @@ function CompanyActivity({ company, now }: { company: Company; now: number }) {
 
 function ManageCompany({
   company,
+  scoped,
   now,
   close,
 }: {
   company: Company
   now: number
-  close: () => void
+  close: (message?: string) => void
+  scoped: boolean
 }) {
   const form = useRef<HTMLFormElement>(null)
   useEffect(() => {
+    if (scoped) return
+    form.current?.focus({ preventScroll: true })
     form.current?.scrollIntoView?.({ block: "nearest" })
-  }, [company.organizationId])
+  }, [company.organizationId, scoped])
   const schedule = useMutation(api.billing.schedule)
   const grant = useMutation(api.billing.grant)
   const [busy, setBusy] = useState(false)
@@ -579,7 +735,13 @@ function ManageCompany({
           until: revoke ? 0 : until,
           reason,
         })
-      close()
+      close(
+        needsSchedule
+          ? `Início de ${name} confirmado para ${day(starts)}.`
+          : revoke
+            ? `Acesso temporário de ${name} revogado.`
+            : `Acesso de ${name} concedido até ${day(until)}.`,
+      )
     } catch {
       setError("Não foi possível confirmar a alteração. Confira a data e a situação da empresa.")
     } finally {
@@ -587,17 +749,43 @@ function ManageCompany({
     }
   }
   return (
-    <form onSubmit={submit} className="bc-alert bc-stack mb-4" ref={form}>
+    <form
+      onSubmit={submit}
+      className="pa-manage bc-stack"
+      aria-label={`Acesso de ${name}`}
+      tabIndex={-1}
+      ref={form}
+    >
       <div className="bc-row bc-between">
-        <strong>{name}</strong>
-        <Button type="button" variant="outline" disabled={busy} onClick={close}>
-          Fechar
-        </Button>
+        <strong>
+          {needsSchedule
+            ? "Agendar início"
+            : revoke || allowGrant
+              ? "Acesso temporário"
+              : "Detalhes da contratação"}
+        </strong>
+        <button
+          type="button"
+          className="pa-link"
+          disabled={busy}
+          onClick={() => close()}
+          aria-label={`Fechar controles de ${name}`}
+        >
+          <X size={16} aria-hidden />
+        </button>
       </div>
       {error && (
         <p role="alert" className="bc-alert error">
           {error}
         </p>
+      )}
+      {!scoped && (
+        <Link
+          className="pa-link"
+          href={"/admin/assinaturas?empresa=" + encodeURIComponent(organizationId)}
+        >
+          Ver pagamentos desta empresa <ArrowRight size={15} aria-hidden />
+        </Link>
       )}
       {company.onboarding && <CompanyActivity company={company} now={now} />}
       {startsAt && company.plan === "mentoria" && <p>Início da mentoria em {day(startsAt)}</p>}
@@ -640,8 +828,9 @@ function ManageCompany({
           </div>
         </>
       ) : (
-        <p>
-          A empresa já tem uma contratação ou uma pendência. A concessão manual está indisponível.
+        <p className="bc-subtle">
+          O acesso segue o contrato atual. Para conceder uma cortesia, aguarde o fim da vigência e a
+          resolução de eventuais pendências.
         </p>
       )}
     </form>
@@ -654,6 +843,12 @@ function Coupons({ now, coupons }: { now: number; coupons: Coupon[] }) {
   const save = useMutation(api.billing.coupon)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")
+  const [query, setQuery] = useState("")
+  const [activeOnly, setActiveOnly] = useState(false)
+  const active = coupons.filter((c) => c.until > now).length
+  const visible = coupons
+    .filter((c) => (!activeOnly || c.until > now) && foldText(c.code).includes(foldText(query)))
+    .sort((a, b) => Number(b.until > now) - Number(a.until > now) || a.until - b.until)
   async function update(item: Coupon, form?: HTMLFormElement) {
     if (busy) return
     if (
@@ -668,6 +863,7 @@ function Coupons({ now, coupons }: { now: number; coupons: Coupon[] }) {
     try {
       await save(item)
       form?.reset()
+      if (form) setQuery("")
       setFeedback(item.until ? "Cupom salvo." : "Cupom desativado.")
     } catch {
       setFeedback("Não foi possível salvar o cupom. Confira os dados e tente novamente.")
@@ -698,7 +894,7 @@ function Coupons({ now, coupons }: { now: number; coupons: Coupon[] }) {
       icon={<TicketPercent size={17} />}
       description="O desconto se aplica somente ao pagamento único da mentoria."
     >
-      <form className="bc-row items-end mb-4" onSubmit={submit}>
+      <form className="pa-coupon-form" onSubmit={submit}>
         <label className="bc-field">
           Código
           <Input required name="code" autoComplete="off" minLength={3} maxLength={32} />
@@ -724,8 +920,31 @@ function Coupons({ now, coupons }: { now: number; coupons: Coupon[] }) {
           {feedback}
         </p>
       )}
-      {coupons.map((c) => (
-        <div key={c.code} className="bc-row bc-between mt-3">
+      <div className="pa-shortcuts">
+        <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>
+          Todos <b>{coupons.length}</b>
+        </button>
+        <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>
+          Ativos <b>{active}</b>
+        </button>
+        <label className="pa-search">
+          <Search size={16} aria-hidden />
+          <Input
+            type="search"
+            aria-label="Buscar cupom"
+            placeholder="Buscar por código"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      </div>
+      {!visible.length && (
+        <p className="bc-subtle">
+          {!coupons.length ? "Nenhum cupom criado." : "Nenhum cupom corresponde aos filtros."}
+        </p>
+      )}
+      {visible.map((c) => (
+        <div key={c.code} className="bc-row bc-between pa-coupon">
           <p>
             <strong>{c.code}</strong> · {c.percent}% {c.until > 0 ? `até ${day(c.until)}` : ""}
           </p>
@@ -734,6 +953,7 @@ function Coupons({ now, coupons }: { now: number; coupons: Coupon[] }) {
               variant="outline"
               size="sm"
               disabled={busy}
+              aria-label={`Desativar ${c.code}`}
               onClick={() => void update({ ...c, until: 0 })}
             >
               Desativar

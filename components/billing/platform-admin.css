@@ -1,0 +1,328 @@
+.pa-admin .bc-billing {
+  container: billing-list / inline-size;
+}
+.pa-admin .bc-page-heading {
+  margin-bottom: 0;
+  align-items: center;
+}
+.pa-admin .pa-link,
+.pa-admin .pa-shortcuts,
+.pa-admin .pa-count,
+.pa-admin .pa-fold > summary,
+.pa-admin .pa-shortcuts button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pa-admin .pa-link {
+  color: var(--bc-accent);
+  width: fit-content;
+  font-weight: 650;
+  font-size: 13px;
+  min-height: 32px;
+}
+.pa-admin .pa-link:hover {
+  text-decoration: underline;
+}
+.pa-admin .pa-metrics button[aria-pressed="true"] {
+  border-color: var(--bc-accent);
+  box-shadow: 0 0 0 1px var(--bc-accent);
+}
+.pa-admin .pa-metrics > div small {
+  color: var(--bc-muted);
+  font-weight: 500;
+}
+.pa-admin .pa-metrics > div span {
+  color: var(--bc-accent);
+  background: var(--bc-soft);
+}
+.pa-admin .pa-metrics h2 {
+  font-size: inherit;
+}
+.pa-admin .pa-metrics h2,
+.pa-admin .pa-metrics > * {
+  overflow-wrap: anywhere;
+}
+.pa-admin .pa-fold {
+  padding: 0 18px;
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  border-radius: 14px;
+}
+.pa-admin .pa-fold > summary {
+  justify-content: space-between;
+  padding-block: 16px;
+  list-style: none;
+}
+.pa-admin .pa-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.pa-admin .pa-fold[open] > summary svg,
+.pa-admin .pa-company button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.pa-admin .pa-fold > .bc-panel {
+  border: 0;
+  padding: 14px 0 20px;
+  box-shadow: none;
+}
+.pa-admin .pa-shortcuts {
+  flex-wrap: wrap;
+  margin-block: 14px;
+}
+.pa-admin .pa-shortcuts button {
+  min-height: 38px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--bc-line);
+  border-radius: 9px;
+  padding: 6px 12px;
+}
+.pa-admin .pa-shortcuts b {
+  color: var(--bc-muted);
+}
+.pa-admin .pa-shortcuts button[aria-pressed="true"] {
+  background: var(--bc-soft);
+  color: var(--bc-accent);
+  border-color: var(--bc-accent);
+}
+.pa-admin .pa-count {
+  font-size: 12px;
+  color: var(--bc-muted);
+  min-height: 42px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.pa-admin .pa-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) 1fr 1fr;
+  gap: 10px;
+  font-size: 13px;
+}
+.pa-admin .pa-search {
+  position: relative;
+  min-width: 0;
+}
+.pa-admin .pa-search svg {
+  position: absolute;
+  left: 12px;
+  top: calc(50% - 8px);
+  color: var(--bc-muted);
+}
+.pa-admin .pa-search input {
+  width: 100%;
+  padding-left: 36px;
+}
+.pa-admin .pa-filters select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.pa-admin .pa-companies {
+  table-layout: fixed;
+}
+.pa-admin .pa-companies th {
+  white-space: normal;
+  font-size: 12px;
+}
+.pa-admin .pa-companies th:first-child {
+  width: 22%;
+}
+.pa-admin .pa-companies th:last-child {
+  width: 138px;
+}
+.pa-admin .pa-companies td {
+  overflow-wrap: anywhere;
+}
+.pa-admin .pa-company td:last-child {
+  text-align: right;
+}
+.pa-admin .pa-company small {
+  display: block;
+  color: var(--bc-muted);
+  font-size: 12px;
+  margin-top: 5px;
+}
+.pa-admin .pa-company[data-open="true"] {
+  background: var(--bc-soft);
+}
+.pa-admin .pa-manage {
+  padding: 6px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pa-admin .pa-manage .bc-field {
+  flex: 1 1 160px;
+}
+.pa-admin .bc-tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.4;
+  border-radius: 8px;
+}
+.pa-admin .pa-progress {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pa-admin .pa-progress > span {
+  max-width: 100%;
+}
+.pa-admin .pa-progress progress {
+  min-width: 0;
+}
+.pa-admin .pa-coupon-form {
+  display: grid;
+  align-items: end;
+  gap: 12px;
+  grid-template-columns: 1.5fr 1fr minmax(160px, 1fr) auto;
+  padding: 16px;
+  background: var(--bc-bg);
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.pa-admin .pa-shortcuts .pa-search,
+.pa-admin .pa-shortcuts a {
+  margin-left: auto;
+}
+.pa-admin .pa-coupon {
+  padding: 14px 0;
+  border-top: 1px solid var(--bc-line);
+}
+.dark .pa-admin .bc-button-default {
+  color: #172712;
+}
+@container billing-list (width < 895px) {
+  .pa-admin .pa-companies,
+  .pa-admin .pa-companies tbody,
+  .pa-admin .pa-companies td,
+  .pa-admin .pa-inline {
+    display: block;
+  }
+  .pa-admin .pa-company {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px 0;
+    border-top: 1px solid var(--bc-line);
+  }
+  .pa-admin .pa-companies td {
+    border: 0;
+    padding: 0;
+  }
+  .pa-admin .pa-company td:first-child {
+    font-size: 15px;
+  }
+  .pa-admin .pa-company td:last-child {
+    grid-area: 1 / 2;
+  }
+  .pa-admin .pa-company td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 5px;
+    color: var(--bc-muted);
+    font-size: 11.5px;
+  }
+  .pa-admin .pa-companies thead,
+  .pa-admin .bc-table-wrap thead {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .pa-admin .pa-filters,
+  .pa-admin .pa-coupon-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pa-admin .pa-search {
+    grid-column: 1 / -1;
+  }
+  .pa-admin .pa-manage {
+    padding: 14px 2px;
+  }
+  .pa-admin .pa-company[data-open="true"] {
+    background: transparent;
+    box-shadow: inset 0 -2px var(--bc-accent);
+  }
+  .pa-admin .pa-shortcuts a,
+  .pa-admin .pa-shortcuts .pa-search {
+    margin-left: 0;
+  }
+}
+@container billing-list (width < 480px) {
+  .pa-admin .pa-metrics > * {
+    min-height: 100px;
+    gap: 4px;
+  }
+  .pa-admin .pa-metrics > * span {
+    display: none;
+  }
+  .pa-admin .pa-metrics b {
+    font-size: clamp(16px, 5.8cqi, 22px);
+  }
+  .pa-admin .pa-coupon-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pa-admin .pa-shortcuts .pa-search {
+    width: 100%;
+  }
+  .pa-admin .pa-company button {
+    min-height: 38px;
+    gap: 4px;
+    padding-inline: 7px;
+  }
+  .pa-admin .pa-company td:first-child {
+    grid-column: 1/-1;
+  }
+  .pa-admin .pa-company td:last-child {
+    grid-area: auto / 1 / auto / -1;
+  }
+  .pa-admin .pa-company td:last-child:empty {
+    display: none;
+  }
+  .pa-admin .pa-company td:last-child button {
+    width: 100%;
+  }
+  .pa-admin .pa-coupon-form input {
+    min-width: 0;
+  }
+}
+
+@container billing-list (width < 895px) {
+  .pa-admin .bc-table-wrap :is(table, tbody, td) {
+    display: block;
+  }
+  .pa-admin .bc-table-wrap tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding: 14px 0;
+    border-top: 1px solid var(--bc-line);
+  }
+  .pa-admin .bc-table-wrap td {
+    overflow-wrap: anywhere;
+    border: 0;
+    padding: 0;
+  }
+  .pa-admin .bc-table-wrap td:nth-child(2) {
+    font-weight: 650;
+    grid-area: 1 / 1;
+  }
+  .pa-admin .bc-table-wrap td:nth-child(3) {
+    grid-area: 3 / 1 / auto / -1;
+    color: var(--bc-muted);
+    font-size: 12px;
+  }
+  .pa-admin .bc-table-wrap td:nth-child(3)::before {
+    content: "Pagamento ";
+  }
+  .pa-admin .bc-table-wrap td:nth-child(4) {
+    text-align: right;
+    grid-area: 2/2;
+  }
+  .pa-admin .bc-table-wrap td:last-child {
+    font-weight: 650;
+    grid-area: 1/2;
+  }
+}

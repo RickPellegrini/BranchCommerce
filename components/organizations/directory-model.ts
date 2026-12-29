@@ -53,10 +53,32 @@ export function alerts(c: Client) {
 export const filters = {
   todas: { label: "Todas", match: () => true },
   revisar: { label: "A revisar", match: (c: Client) => alerts(c).length > 0 },
+  convites: { label: "Com convite", match: (c: Client) => c.pendingCount > 0 },
   mensais: { label: "Mensais", match: recurring },
   suspensas: { label: "Suspensas", match: (c: Client) => c.organizationStatus === "suspended" },
 }
 export type Filter = keyof typeof filters
+export const orders = {
+  priority: "Prioridade",
+  name: "Nome de A a Z",
+  newest: "Mais recentes",
+  team: "Maior equipe",
+}
+export type Order = keyof typeof orders
+function priority(c: Client) {
+  return alerts(c).length > 0 ? 2 : c.pendingCount > 0 ? 1 : 0
+}
+export function compareCompanies(a: Client, b: Client, order: Order) {
+  const delta =
+    order === "priority"
+      ? priority(b) - priority(a)
+      : order === "team"
+        ? b.memberCount - a.memberCount
+        : order === "newest"
+          ? b.createdAt - a.createdAt
+          : 0
+  return delta || a.name.localeCompare(b.name, "pt-BR", { numeric: true })
+}
 export function stats(rows: Client[]) {
   const monthly = rows.filter(recurring)
   return {

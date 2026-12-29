@@ -33,11 +33,14 @@ body:has(.co-drawer[open]) {
   outline: 3px solid var(--bc-accent);
   outline-offset: 2px;
 }
+.co-drawer .co-body:focus-visible {
+  outline-offset: -3px;
+}
 .co-drawer svg {
   flex-shrink: 0;
 }
 .co-head {
-  padding: 21px 22px 13px;
+  padding: calc(19px + env(safe-area-inset-top)) 22px 13px;
   background: var(--bc-panel);
   border-bottom: 1px solid var(--bc-line);
 }
@@ -52,10 +55,23 @@ body:has(.co-drawer[open]) {
   font-size: 12px;
 }
 .co-head p {
-  font-weight: 650;
-  text-transform: uppercase;
-  font-size: 11px;
-  letter-spacing: 0.055em;
+  margin-top: 3px;
+  font-weight: 540;
+}
+.co-head [data-state]::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 5px 1px 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+.co-head [data-state="active"] {
+  color: var(--bc-accent);
+}
+.co-head [data-state="suspended"] {
+  color: var(--bc-danger);
 }
 .co-head h2 {
   font-size: 22px;
@@ -97,8 +113,8 @@ body:has(.co-drawer[open]) {
   font-size: 15px;
 }
 .co-icon {
-  width: 35px;
-  height: 35px;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
   color: var(--bc-text);
   background: var(--bc-bg);
@@ -114,14 +130,14 @@ body:has(.co-drawer[open]) {
 .co-head nav {
   display: grid;
   grid-template-columns: repeat(6, auto);
-  margin-top: 19px;
+  margin-top: 15px;
   gap: 4px;
 }
 .co-head nav button {
   padding: 9px 4px;
   font-size: 13px;
   line-height: 1.25;
-  min-height: 36px;
+  min-height: 40px;
   font-weight: 660;
   color: var(--bc-muted);
   border-radius: 8px;
@@ -129,6 +145,7 @@ body:has(.co-drawer[open]) {
 .co-head nav button[aria-pressed="true"] {
   background: var(--bc-soft);
   color: var(--bc-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bc-accent) 28%, transparent);
 }
 .co-body {
   padding: 20px 22px calc(22px + env(safe-area-inset-bottom));
@@ -312,6 +329,71 @@ body:has(.co-drawer[open]) {
   font-size: 20px;
   line-height: 1.3;
 }
+.co-role {
+  display: grid;
+  gap: 2px;
+  justify-items: end;
+  max-width: 38%;
+}
+.co-role .bc-tag {
+  max-width: 100%;
+}
+.co-role button,
+.co-results button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--bc-accent);
+  font-weight: 660;
+  font-size: 12px;
+  min-height: 34px;
+  border-radius: 7px;
+  padding: 4px 6px;
+}
+.co-role button:hover,
+.co-results button:hover {
+  background: var(--bc-soft);
+}
+.co-filters {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.co-filters label {
+  position: relative;
+}
+.co-filters label svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--bc-muted);
+  pointer-events: none;
+}
+.co-filters input,
+.co-filters select {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+}
+.co-drawer .co-filters input {
+  padding-left: 35px;
+}
+.co-filters input::placeholder {
+  color: var(--bc-muted);
+}
+.co-results {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--bc-muted);
+  font-size: 12px;
+}
 .co-invite .co-line + .co-line {
   flex-wrap: wrap;
   gap: 6px;
@@ -345,7 +427,8 @@ body:has(.co-drawer[open]) {
 .co-timeline p {
   margin-top: 5px;
 }
-.co-select select {
+.co-select select,
+.co-filters select {
   padding: 9px 12px;
   min-height: 40px;
   border-radius: 8px;
@@ -404,7 +487,7 @@ body:has(.co-drawer[open]) {
 }
 @media (max-width: 530px) {
   .co-head {
-    padding: 15px 14px 10px;
+    padding: calc(12px + env(safe-area-inset-top)) 14px 10px;
   }
   .co-head h2 {
     font-size: 18px;
@@ -456,6 +539,10 @@ body:has(.co-drawer[open]) {
   .co-list {
     max-height: 186px;
   }
+  .co-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .co-drawer .co-filters :is(input, select),
   .co-select select,
   .co-change input {
     font-size: 16px;
@@ -465,13 +552,27 @@ body:has(.co-drawer[open]) {
   .co-head .co-avatar {
     display: none;
   }
+  .co-role button {
+    padding-inline: 0;
+  }
 }
 @media (max-height: 440px) {
-  .co-drawer[open] {
-    display: block;
-    overflow: auto;
+  .co-head {
+    padding-block: 6px;
   }
-  .co-body {
-    overflow: visible;
+  .co-head .co-avatar,
+  .co-head p {
+    display: none;
+  }
+  .co-head h2 {
+    -webkit-line-clamp: 1;
+    font-size: 17px;
+  }
+  .co-head nav {
+    margin-top: 5px;
+  }
+  .co-head nav button {
+    min-height: 32px;
+    padding-block: 4px;
   }
 }

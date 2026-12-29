@@ -23,6 +23,7 @@ import {
   Plug,
   ReceiptText,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   Users,
@@ -31,7 +32,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { api } from "@/convex/_generated/api"
-import { alerts, roles, type Client as Company } from "./directory-model"
+import { alerts, normalize, product, roles, type Client as Company } from "./directory-model"
 import { allowedPage } from "@/lib/tenant/navigation"
 import { billingNavigation } from "@/components/billing/navigation"
 import { day, money, planNames, Status } from "@/components/billing/shared"
@@ -53,7 +54,8 @@ const sections = {
 }
 export type CompanyDrawerTab = keyof typeof sections
 type Props = { company: Company; onClose: () => void; initialTab?: CompanyDrawerTab }
-type Go = (tab: CompanyDrawerTab) => void
+const sectionKeys = Object.keys(sections) as CompanyDrawerTab[]
+type Go = (tab: CompanyDrawerTab, memberId?: string) => void
 const states = { active: "Ativa", suspended: "Suspensa", archived: "Arquivada" }
 const accountDate = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
@@ -127,21 +129,30 @@ export function CompanyDrawer(props: Props) {
 }
 function CompanyPanel({ company: c, onClose, initialTab = "resumo" }: Props) {
   const titleId = useId()
+  const panelId = useId()
   const dialog = useRef<HTMLDialogElement>(null)
+  const nav = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
-  const [tab, setTab] = useState(initialTab)
+  const [{ tab, memberId }, setPage] = useState({ tab: initialTab, memberId: "" })
   const [version, setVersion] = useState(0)
   const [message, setMessage] = useState("")
   useEffect(() => {
     const modal = dialog.current!
     modal.showModal()
+    nav.current
+      ?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+      ?.focus({ preventScroll: true })
     return () => modal.close()
   }, [])
-  function go(next: CompanyDrawerTab) {
+  function go(next: CompanyDrawerTab, person = "") {
     if (body.current) body.current.scrollTop = 0
-    setTab(next)
+    nav.current
+      ?.querySelectorAll("button")
+      [sectionKeys.indexOf(next)]?.focus({ preventScroll: true })
+    setPage({ tab: next, memberId: person })
   }
   function refresh() {
+    if (body.current) body.current.scrollTop = 0
     setVersion((v) => v + 1)
   }
   return (
@@ -161,8 +172,13 @@ function CompanyPanel({ company: c, onClose, initialTab = "resumo" }: Props) {
             {initials(c.name)}
           </span>
           <div className="co-grow">
-            <p>Super Admin · Empresa</p>
-            <h2 id={titleId}>{c.name}</h2>
+            <h2 id={titleId} title={c.name}>
+              {c.name}
+            </h2>
+            <p>
+              <span data-state={c.organizationStatus}>{states[c.organizationStatus]}</span> ·{" "}
+              {product(c)}
+            </p>
           </div>
           <button
             type="button"
@@ -177,15 +193,48 @@ function CompanyPanel({ company: c, onClose, initialTab = "resumo" }: Props) {
             <X size={20} aria-hidden />
           </button>
         </div>
-        <nav aria-label="Ficha da empresa">
-          {(Object.keys(sections) as CompanyDrawerTab[]).map((k) => (
-            <button type="button" key={k} onClick={() => go(k)} aria-pressed={k === tab}>
+        <nav
+          aria-label="Ficha da empresa"
+          ref={nav}
+          onKeyDown={(event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey) return
+            const index = Array.from(event.currentTarget.querySelectorAll("button")).findIndex(
+              (button) => button === event.target,
+            )
+            if (index < 0) return
+            const targets = new Map([
+              ["ArrowRight", index + 1],
+              ["ArrowLeft", index - 1],
+              ["Home", 0],
+              ["End", sectionKeys.length - 1],
+            ])
+            const target = targets.get(event.key)
+            if (target === undefined) return
+            event.preventDefault()
+            go(sectionKeys[(target + sectionKeys.length) % sectionKeys.length])
+          }}
+        >
+          {sectionKeys.map((k) => (
+            <button
+              type="button"
+              key={k}
+              onClick={() => go(k)}
+              aria-pressed={k === tab}
+              aria-controls={panelId}
+            >
               {sections[k]}
             </button>
           ))}
         </nav>
       </div>
-      <div ref={body} className="co-body">
+      <div
+        ref={body}
+        className="co-body"
+        id={panelId}
+        role="region"
+        aria-label={sections[tab]}
+        tabIndex={0}
+      >
         {message && (
           <p role="status" className="bc-alert">
             {message}
@@ -196,6 +245,7 @@ function CompanyPanel({ company: c, onClose, initialTab = "resumo" }: Props) {
           company={c}
           go={go}
           tab={tab}
+          memberId={memberId}
           retry={refresh}
           changed={(msg) => {
             setMessage(msg)
@@ -211,12 +261,14 @@ function AuditedReport({
   company: c,
   go,
   tab,
+  memberId,
   retry,
   changed,
 }: {
   company: Company
   go: Go
   tab: CompanyDrawerTab
+  memberId: string
   retry: () => void
   changed: (message: string) => void
 }) {
@@ -257,7 +309,7 @@ function AuditedReport({
     )
   switch (tab) {
     case "equipe":
-      return c.teamPartial ? <FullTeam c={c} support={false} /> : <Team c={c} />
+      return c.teamPartial ? <FullTeam c={c} go={go} /> : <Team c={c} go={go} />
     case "assinatura":
       return <Plan c={c} data={data} />
     case "historico":
@@ -265,7 +317,11 @@ function AuditedReport({
     case "diagnostico":
       return <Diagnostics data={data} />
     case "suporte":
-      return c.teamPartial ? <FullTeam c={c} support /> : <Support c={c} />
+      return c.teamPartial ? (
+        <FullTeam c={c} go={go} previewId={memberId} />
+      ) : (
+        <Support c={c} previewId={memberId} />
+      )
     case "resumo":
       return <Summary c={c} go={go} changed={changed} />
   }
@@ -486,7 +542,8 @@ function Plan({ c, data }: { c: Company; data: Inspection }) {
 
 // Only fetch additional scoped pages after inspection succeeds and the
 // operator opens a relevant tab. The directory contains a bounded sample.
-function FullTeam({ c, support }: { c: Company; support: boolean }) {
+function FullTeam({ c, go, previewId }: { c: Company; go: Go; previewId?: string }) {
+  const support = previewId !== undefined
   const args = { organizationId: c.organizationId }
   const members = usePaginatedQuery(api.platformConsole.members, args, { initialNumItems: 50 })
   const invites = usePaginatedQuery(api.platformConsole.invitations, support ? "skip" : args, {
@@ -517,13 +574,14 @@ function FullTeam({ c, support }: { c: Company; support: boolean }) {
   if (support)
     return (
       <>
-        <Support c={source} />
+        <Support c={source} previewId={previewId} />
         {moreMembers}
       </>
     )
   return (
     <Team
       c={source}
+      go={go}
       moreMembers={moreMembers}
       moreInvites={
         invites.status !== "Exhausted" && (
@@ -542,19 +600,37 @@ function FullTeam({ c, support }: { c: Company; support: boolean }) {
 
 function Team({
   c,
+  go,
   moreMembers,
   moreInvites,
 }: {
   c: Company
+  go: Go
   moreMembers?: ReactNode
   moreInvites?: ReactNode
 }) {
   const [copy, setCopy] = useState("")
+  const [search, setSearch] = useState("")
+  const [role, setRole] = useState("")
+  const searchInput = useRef<HTMLInputElement>(null)
   const signup = "https://branchcommercehub.com/sign-up"
   const emails = new Map<string, number>()
   for (const m of c.members)
     if (m.status === "active" && m.email) emails.set(m.email, (emails.get(m.email) ?? 0) + 1)
 
+  const query = normalize(search)
+  const filtering = Boolean(query || role)
+  const matches = (person: { role: Member["role"]; email: string | null; name?: string | null }) =>
+    (!role || person.role === role) &&
+    (!query ||
+      [person.name, person.email, roles[person.role]].some(
+        (value) => value && normalize(value).includes(query),
+      ))
+  const members = c.members.filter(matches)
+  const invitations = c.invitations.filter(matches)
+  const counts = new Map<string, number>()
+  for (const person of [...c.members, ...c.invitations])
+    counts.set(person.role, (counts.get(person.role) ?? 0) + 1)
   const full = (n: number) => n + (c.teamPartial ? "+" : "")
   return (
     <>
@@ -572,14 +648,67 @@ function Team({
         </div>
         {c.teamPartial && (
           <p role="status" className="co-hint">
-            Lista parcial. Os valores indicam pelo menos os vínculos exibidos.
+            A contagem e a busca consideram apenas os logins e convites carregados.
           </p>
         )}
         {c.organizationStatus !== "active" && (
           <p className="co-hint">O cadastro bloqueia o acesso mesmo para vínculos ativos.</p>
         )}
-        {!c.members.length && <p className="co-hint">Nenhum membro cadastrado.</p>}
-        {c.members.map((m) => {
+        {(filtering || c.teamPartial || c.members.length + c.invitations.length > 2) && (
+          <>
+            <div className="co-filters" role="group" aria-label="Filtrar equipe e convites">
+              <label>
+                <Search size={16} aria-hidden />
+                <input
+                  ref={searchInput}
+                  type="search"
+                  placeholder="Nome, e-mail ou cargo"
+                  aria-label="Buscar na equipe e nos convites"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </label>
+              <select
+                aria-label="Filtrar por cargo"
+                value={role}
+                onChange={(event) => setRole(event.target.value)}
+              >
+                <option value="">Todos os cargos</option>
+                {Object.entries(roles).map(([id, label]) =>
+                  counts.has(id) || role === id ? (
+                    <option key={id} value={id}>
+                      {label} ({counts.get(id) ?? 0})
+                    </option>
+                  ) : null,
+                )}
+              </select>
+            </div>
+            <div className="co-results">
+              <span role="status">
+                {filtering &&
+                  `${members.length} de ${c.members.length} ${c.members.length === 1 ? "login" : "logins"} · ${invitations.length} de ${c.invitations.length} ${c.invitations.length === 1 ? "convite" : "convites"}`}
+              </span>
+              {filtering && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("")
+                    setRole("")
+                    searchInput.current?.focus()
+                  }}
+                >
+                  Limpar filtros
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        {!members.length && (
+          <p className="co-hint">
+            {filtering ? "Nenhum membro com esses filtros." : "Nenhum membro cadastrado."}
+          </p>
+        )}
+        {members.map((m) => {
           const duplicate = m.email && m.status === "active" && (emails.get(m.email) ?? 0) > 1
           return (
             <div className="co-item" key={m.id}>
@@ -598,15 +727,28 @@ function Team({
                 </small>
                 {duplicate && <small>Mesmo e-mail em outro login ativo</small>}
               </div>
-              <span className="bc-tag">{roles[m.role]}</span>
+              <div className="co-role">
+                <span className="bc-tag">{roles[m.role]}</span>
+                {c.organizationStatus === "active" && m.status === "active" && (
+                  <button
+                    type="button"
+                    aria-label={`Ver menu de ${m.name || m.email || "login sem nome"}`}
+                    onClick={() => go("suporte", m.id)}
+                  >
+                    <Eye size={15} aria-hidden /> Ver menu
+                  </button>
+                )}
+              </div>
             </div>
           )
         })}
         {moreMembers}
       </Card>
       <Card title="Convites pendentes" icon={Mail}>
-        {!c.invitations.length ? (
-          <p className="co-hint">Nenhum convite pendente.</p>
+        {!invitations.length ? (
+          <p className="co-hint">
+            {filtering ? "Nenhum convite com esses filtros." : "Nenhum convite pendente."}
+          </p>
         ) : (
           <>
             <p className="co-hint">
@@ -614,7 +756,7 @@ function Team({
                 ? "Abra o canal e confira o destinatário antes de enviar."
                 : "O aceite fica bloqueado enquanto a empresa estiver inativa."}
             </p>
-            {c.invitations.map((inv) => {
+            {invitations.map((inv) => {
               const subject = encodeURIComponent("Convite para " + c.name)
               const message = encodeURIComponent(
                 "Você recebeu um convite para " +
@@ -822,12 +964,13 @@ function menuFor(c: Company, m: Member) {
     modules.push({ name: "Baixar extensão", id: "download", icon: Download })
   return modules
 }
-function Support({ c }: { c: Company }) {
-  const [selected, setSelected] = useState("")
+function Support({ c, previewId }: { c: Company; previewId: string }) {
+  const [selected, setSelected] = useState(previewId)
   const [section, setSection] = useState("")
   const members = c.members.filter((m) => m.status === "active")
-  const member =
-    members.find((m) => m.id === selected) ?? members.find((m) => m.role === "owner") ?? members[0]
+  const member = selected
+    ? members.find((m) => m.id === selected)
+    : (members.find((m) => m.role === "owner") ?? members[0])
   const items = member ? menuFor(c, member) : []
   const active = items.find((m) => m.id === section) || items[0]
   return (
@@ -846,7 +989,18 @@ function Support({ c }: { c: Company }) {
         {c.organizationStatus !== "active" ? (
           <p>O cadastro está bloqueado. Nenhum módulo disponível.</p>
         ) : !member ? (
-          <p>Nenhum login ativo para visualizar.</p>
+          selected ? (
+            <div>
+              <p>Este login não está mais disponível nesta lista.</p>
+              {!!members.length && (
+                <Button variant="outline" onClick={() => setSelected("")}>
+                  Ver outros membros
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p>Nenhum login ativo para visualizar.</p>
+          )
         ) : (
           <>
             <label className="co-select">

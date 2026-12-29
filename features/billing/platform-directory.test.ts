@@ -1,6 +1,8 @@
 import { expect, it } from "vitest"
 import {
   access,
+  compareCompanies,
+  filters,
   alerts,
   matchesCompany,
   nextEvent,
@@ -63,4 +65,30 @@ it("mantém convites fora da equipe ativa e evita alertas falsos em páginas inc
   expect(alerts(c)).toEqual(["Revisar logins da equipe"])
   expect(alerts(company({ members: [], teamPartial: true }))).toEqual([])
   expect(alerts(company({ members: [], invitations: [] }))).toContain("Sem proprietário ativo")
+})
+
+it("prioriza alertas, depois empresas com convites, mantendo desempate pelo nome", () => {
+  const rows = [
+    company({ name: "A", pendingCount: 0 }),
+    company({ name: "B" }),
+    company({ name: "D", alerts: ["Cobrança em atraso"] }),
+    company({ name: "C" }),
+  ]
+  expect(rows.filter(filters.convites.match).map((c) => c.name)).toEqual(["B", "D", "C"])
+  expect(rows.sort((a, b) => compareCompanies(a, b, "priority")).map((c) => c.name)).toEqual([
+    "D",
+    "B",
+    "C",
+    "A",
+  ])
+})
+it("permite ordenar por nome, criação ou pessoas ativas sem contar convites", () => {
+  const rows = [
+    company({ name: "Loja 10", createdAt: 9, memberCount: 3, pendingCount: 20 }),
+    company({ name: "Loja 2", createdAt: 2, memberCount: 4 }),
+    company({ name: "Outra", createdAt: 15, memberCount: 1 }),
+  ]
+  expect(rows.sort((a, b) => compareCompanies(a, b, "name"))[0].name).toBe("Loja 2")
+  expect(rows.sort((a, b) => compareCompanies(a, b, "newest"))[0].name).toBe("Outra")
+  expect(rows.sort((a, b) => compareCompanies(a, b, "team"))[0].name).toBe("Loja 2")
 })

@@ -1,7 +1,7 @@
 "use client"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import {
   LayoutDashboard,
   Building2,
@@ -47,14 +47,21 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const section = useSearchParams().get("secao")
   const active = path + (section ? "?secao=" + section : "")
   const [open, toggle] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
   const bill = process.env.NEXT_PUBLIC_BRANCH_BILLING_ENABLED === "true"
   return (
     <div className="bc-onboarding sa-shell">
       <aside
         className="sa-sidebar"
         data-open={open}
+        onBlur={(e) => {
+          if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) toggle(false)
+        }}
         onKeyDown={(e) => {
-          if (e.key === "Escape") toggle(false)
+          if (open && e.key === "Escape") {
+            toggle(false)
+            trigger.current?.focus()
+          }
         }}
       >
         <div className="sa-brand">
@@ -62,6 +69,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
             <b>b.</b>branch.
           </Link>
           <button
+            ref={trigger}
             type="button"
             aria-expanded={open}
             aria-controls="sa-links"
@@ -100,6 +108,17 @@ export function PlatformShell({ children }: { children: ReactNode }) {
           </Link>
         </div>
       </aside>
+      {open && (
+        <button
+          className="sa-shade"
+          tabIndex={-1}
+          aria-label="Fechar menu"
+          onClick={() => {
+            toggle(false)
+            trigger.current?.focus()
+          }}
+        />
+      )}
       <div className="sa-viewport">{children}</div>
     </div>
   )
