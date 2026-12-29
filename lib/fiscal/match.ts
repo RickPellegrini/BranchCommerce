@@ -1,3 +1,4 @@
+import { onlyOrder } from "./order-reference"
 import { identifier, object, shipmentOrders } from "@/lib/mercadolivre/full-api"
 import { type Load, SyncIssue } from "@/lib/mercadolivre/full-reader"
 
@@ -20,19 +21,6 @@ async function lookup(load: Load, path: string) {
     if (error instanceof SyncIssue && error.status === 404) return null
     throw error
   }
-}
-
-function onlyOrder(pack: Record<string, unknown>, packId: string) {
-  if (
-    identifier(pack.id) !== packId ||
-    !Array.isArray(pack.orders) ||
-    pack.orders.length !== 1 ||
-    pack.status === "cancelled" ||
-    pack.status === "canceled"
-  )
-    return ""
-  const id = identifier(object(pack.orders[0]).id)
-  return decimalId.test(id) ? id : ""
 }
 
 function authorizedSale(invoice: Record<string, unknown>, target: Target, orderId: string) {

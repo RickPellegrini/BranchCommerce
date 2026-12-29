@@ -1,6 +1,8 @@
 # NF-e no Mercado Livre
 
-Em **Notas fiscais**, proprietários e administradores com Gestão podem escolher **Vendas recentes** ou informar o número do pedido. A lista traz até 20 vendas pagas em ordem de data. **Conferir pedido** consulta o vendedor, a venda, o envio e os documentos vinculados. O sistema pode renovar a autorização da conta para concluir a leitura. A conferência não solicita emissão.
+Em **Notas fiscais**, proprietários e administradores com Gestão podem escolher **Vendas recentes** ou informar o número do pedido ou do pacote. A lista traz até 20 vendas pagas em ordem de data. **Conferir pedido** consulta o vendedor, a venda, o envio e os documentos vinculados. O sistema pode renovar a autorização da conta para concluir a leitura. A conferência não solicita emissão.
+
+Se a API não localizar o pedido (HTTP 404), a consulta procura o número como pacote. Um pacote só leva à prévia quando contém um único pedido do vendedor e os identificadores de pacote e envio do pedido correspondem aos dados do pacote. Confirme o produto, os números e as datas. A data da venda pode ser diferente da data de emissão. O mesmo valor em dois registros não comprova vínculo. A busca por pacote nunca libera a emissão.
 
 ## Conferir o histórico
 

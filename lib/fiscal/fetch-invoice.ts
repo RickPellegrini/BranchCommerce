@@ -1,3 +1,4 @@
+import { resolveFiscalOrder } from "./order-reference"
 import { identifier, object } from "@/lib/mercadolivre/full-api"
 import { apiRoot, checkResponse, loader, SyncIssue } from "@/lib/mercadolivre/full-reader"
 import { findFullInvoice } from "./fulfillment-invoice"
@@ -37,23 +38,19 @@ async function readXml(response: Response) {
 export async function fetchInvoice(
   token: string,
   signal: AbortSignal,
-  orderId: string,
+  reference: string,
   scope: { sellerId: string; issuer?: string },
 ) {
   const { sellerId } = scope
   const invalid = new SyncIssue("Não foi possível confirmar a nota de venda no Faturador.")
   signal.throwIfAborted()
-  if (!numericId.test(orderId) || !numericId.test(sellerId)) throw invalid
+  if (!numericId.test(reference) || !numericId.test(sellerId)) throw invalid
   const load = loader(token, signal)
   if (identifier((await load("/users/me")).id) !== sellerId) throw invalid
-  const order = await load("/orders/" + orderId)
-  if (
-    identifier(order.id) !== orderId ||
-    identifier(object(order.seller).id) !== sellerId ||
-    order.status === "cancelled" ||
-    order.status === "canceled" ||
-    order.cancel_detail != null
-  )
+  const resolved = await resolveFiscalOrder(load, sellerId, reference, true)
+  if (!resolved) throw invalid
+  const { orderId, order } = resolved
+  if (order.status === "cancelled" || order.status === "canceled" || order.cancel_detail != null)
     throw invalid
   const root = "/users/" + sellerId + "/invoices/"
   const shipmentId = identifier(object(order.shipping).id)
@@ -84,6 +81,12 @@ export async function fetchInvoice(
     (attrs.status_code != null && !["100", "150"].includes(String(attrs.status_code))) ||
     attrs.cancellation_protocol != null ||
     (invoice.order_id != null && identifier(invoice.order_id) !== orderId) ||
+    (Array.isArray(invoice.items) &&
+      invoice.items.some(
+        (entry) =>
+          object(entry).external_order_id != null &&
+          identifier(object(entry).external_order_id) !== orderId,
+      )) ||
     [invoice.shipment_id, object(invoice.shipment).id].some(
       (id) => id != null && (!numericId.test(shipmentId) || identifier(id) !== shipmentId),
     ) ||

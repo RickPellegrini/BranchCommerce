@@ -381,4 +381,100 @@ describe("Faturador de venda assistida", () => {
       expect(mock.finish).toHaveBeenCalledTimes(1)
     },
   )
+
+  describe("consulta pelo número do pacote", () => {
+    const pack = { id: 555, shipment: { id: 88 }, orders: [{ id: 777, seller_id: 33 }] }
+    const packedOrder = { ...order, id: 777, pack_id: 555 }
+    const packedInvoice = { ...invoice, order_id: 777, shipment: { id: 88 } }
+    const resolvedPath = inv + "/777"
+    const paths = () => mock.fetch.mock.calls.map(([url]) => url.slice(apiRoot.length))
+
+    function usePack() {
+      delete data["/orders/555"]
+      data["/packs/555"] = pack
+      data["/orders/777"] = packedOrder
+      data["/shipments/88/orders"] = [{ order_id: 777, seller_id: 33, pack_id: 555 }]
+    }
+
+    afterEach(() => {
+      expect(mock.claim).not.toHaveBeenCalled()
+      expect(mock.submit).not.toHaveBeenCalled()
+      for (const [, init] of mock.fetch.mock.calls) expect(init.method ?? "GET").toBe("GET")
+    })
+
+    it("após 404 resolve a venda única e mantém o número digitado na conferência da nota", async () => {
+      usePack()
+      data[resolvedPath] = packedInvoice
+      const result = await (await call()).json()
+      expect(result).toMatchObject({
+        orderId: "555",
+        resolvedOrderId: "777",
+        packId: "555",
+        state: "invoice",
+      })
+      expect(result.ticket).toBeUndefined()
+      expect(paths().slice(0, 4)).toEqual(["/users/me", "/orders/555", "/packs/555", "/orders/777"])
+      expect(paths()).toContain(resolvedPath)
+      expect(paths()).not.toContain(invOrder)
+    })
+
+    it.each([
+      ["self_service", "review"],
+      ["fulfillment", "full"],
+    ])("sem nota no pacote %s mantém a consulta sem emissão", async (logistic_type, state) => {
+      usePack()
+      data["/shipments/88"] = { ...shipment, logistic_type }
+      const result = await (await call()).json()
+      expect(result.state).toBe(state)
+      expect(result.ticket).toBeUndefined()
+      expect(paths()).toContain(resolvedPath)
+      expect(mock.check).not.toHaveBeenCalled()
+    })
+
+    it("não usa uma confirmação anterior se o número agora identifica um pacote", async () => {
+      const ticket = await prepare()
+      usePack()
+      expect((await issue(ticket)).status).toBe(404)
+      expect(paths()).not.toContain("/packs/555")
+    })
+
+    it.each([
+      ["outro pacote", "/packs/555", { ...pack, id: 556 }],
+      ["pacote cancelado", "/packs/555", { ...pack, status: "cancelled" }],
+      [
+        "vários pedidos",
+        "/packs/555",
+        { ...pack, orders: [...pack.orders, { id: 778, seller_id: 33 }] },
+      ],
+      ["outro vendedor no pacote", "/packs/555", { ...pack, orders: [{ id: 777, seller_id: 34 }] }],
+      ["outro pedido", "/orders/777", { ...packedOrder, id: 778 }],
+      ["outro vendedor no pedido", "/orders/777", { ...packedOrder, seller: { id: 34 } }],
+      ["outro vínculo", "/orders/777", { ...packedOrder, pack_id: 556 }],
+      ["vínculo ausente", "/orders/777", { ...packedOrder, pack_id: null }],
+      ["outro envio", "/orders/777", { ...packedOrder, shipping: { id: 89 } }],
+      ["nota do número digitado", resolvedPath, { ...packedInvoice, order_id: 555 }],
+      ["nota de outro envio", resolvedPath, { ...packedInvoice, shipment: { id: 89 } }],
+    ] as const)("não libera a nota do pacote quando há %s", async (_, path, value) => {
+      usePack()
+      data[resolvedPath] = packedInvoice
+      data[path] = value
+      const result = await (await call()).json()
+      expect(["invoice", "ready", "confirmed", "uncertain"]).not.toContain(result.state)
+      expect(result.ticket).toBeUndefined()
+      if (path !== resolvedPath) expect(paths()).not.toContain(resolvedPath)
+    })
+
+    it.each([
+      [401, 409],
+      [403, 403],
+      [429, 429],
+      [500, 502],
+    ])("não procura o pacote se a venda responde HTTP %i", async (status, expected) => {
+      mock.fetch
+        .mockResolvedValueOnce(Response.json(data["/users/me"]))
+        .mockResolvedValueOnce(new Response(null, { status }))
+      expect((await call()).status).toBe(expected)
+      expect(paths()).toEqual(["/users/me", "/orders/555"])
+    })
+  })
 })

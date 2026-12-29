@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { CircleAlert, CircleCheck, Clock3, FileSearch, Search, Store } from "lucide-react"
 import type { FiscalFinding } from "@/lib/fiscal/faturador"
 import { businessDay, brDate } from "@/lib/finance/payment-calendar"
@@ -21,7 +21,13 @@ const headings = {
 const money = (amount: number) => formatReais(amount / 100)
 const pattern = /^[1-9]\d{0,23}$/
 
+function orderDate(iso?: string) {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return
+  return brDate(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : businessDay(new Date(iso)))
+}
+
 function OrderPanel({ organizationId, issuer, onImport }: Props) {
+  const hint = useId()
   const [id, setId] = useState("")
   const [sales, setSales] = useState<Sale[]>()
   const [result, setResult] = useState<FiscalFinding>()
@@ -32,8 +38,15 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => () => active.current?.abort(), [])
   const orderId = id.trim()
+  const byPack = result?.resolvedOrderId !== undefined || result?.packId === orderId
+  const packId = byPack ? orderId : result?.packId
+  const individualId = byPack ? result?.resolvedOrderId : result?.orderId
+  const saleDate = orderDate(result?.saleDate)
+  const hasSaleDetails = saleDate || result?.logistics || result?.amountCents != null
+  const unknownReference = result?.state === "review" && !packId && !hasSaleDetails && !result.title
   const canIssue =
     !!issuer &&
+    !byPack &&
     result?.orderId === orderId &&
     result.state === "ready" &&
     !!result.ticket &&
@@ -137,8 +150,9 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
           {busy === "recent" ? "Buscando vendas…" : "Vendas recentes"}
         </Button>
       </div>
-      <p className="nf-muted">
-        Consulte uma venda antes de emitir. No Full, o Mercado Livre gera a nota automaticamente.
+      <p className="nf-muted" id={hint}>
+        Informe o número do pedido ou do pacote. Para emitir, consulte pelo pedido. No Full, o
+        Mercado Livre gera a nota automaticamente.
       </p>
       {sales &&
         (sales.length ? (
@@ -155,7 +169,7 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
                 <span>
                   <strong>{sale.title}</strong>
                   <small>
-                    {brDate(businessDay(new Date(sale.date)))} · Pedido {sale.orderId}
+                    {[orderDate(sale.date), "Pedido " + sale.orderId].filter(Boolean).join(" · ")}
                   </small>
                 </span>
                 <b>{money(sale.amountCents)}</b>
@@ -176,7 +190,8 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
           ref={field}
           type="text"
           aria-label="Pedido para conferir"
-          placeholder="Número do pedido"
+          aria-describedby={hint}
+          placeholder="Número do pedido ou pacote"
           value={id}
           required
           autoComplete="off"
@@ -190,7 +205,7 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
         </Button>
       </form>
       {id && !pattern.test(orderId) && (
-        <small>Use só os números do pedido, sem espaços ou pontos.</small>
+        <small>Digite apenas os números do pedido ou pacote, sem pontos ou espaços.</small>
       )}
       {error && (
         <p role="alert" className="bc-alert error">
@@ -211,19 +226,33 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
               ) : (
                 <CircleAlert size={17} aria-hidden />
               )}
-              {headings[result.state]}
+              {byPack && result.state === "ready" ? "Consulta por pacote" : headings[result.state]}
             </strong>
             {result.title && <b>{result.title}</b>}
             <small>
               {[
-                "Pedido " + result.orderId,
-                result.logistics,
-                result.amountCents != null ? "Venda de " + money(result.amountCents) : null,
+                individualId && (unknownReference ? "Referência " : "Pedido ") + individualId,
+                packId && "Pacote " + packId,
               ]
                 .filter(Boolean)
                 .join(" · ")}
             </small>
-            <p>{result.message}</p>
+            {hasSaleDetails && (
+              <small>
+                {[
+                  saleDate && "Data do pedido " + saleDate,
+                  result.logistics,
+                  result.amountCents != null ? "Valor da venda " + money(result.amountCents) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            )}
+            <p>
+              {byPack && result.state === "ready"
+                ? "Para solicitar a emissão, consulte pelo número do pedido."
+                : result.message}
+            </p>
           </div>
           {found && (
             <Button size="sm" variant="outline" onClick={() => onImport(orderId)}>

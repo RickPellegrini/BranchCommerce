@@ -8,6 +8,7 @@ import type { FiscalFinding } from "./faturador"
 const organizationId = "empresa-de-teste"
 const issuer = "12345678000195"
 const orderId = "2000000000000001"
+const packId = "2000000000000002222"
 const sample = {
   orderId,
   title: "Mesa de testes",
@@ -47,10 +48,10 @@ function ready() {
 async function consult(result: FiscalFinding, registered = true) {
   send.mockResolvedValueOnce(Response.json(result))
   open(registered)
-  select(orderId)
+  select(result.orderId)
   fireEvent.click(verify())
   await screen.findByText(result.message)
-  expectPost(0, check)
+  expectPost(0, { ...check, orderId: result.orderId })
 }
 beforeEach(() => {
   send.mockReset()
@@ -75,6 +76,66 @@ it("carrega apenas as vendas da empresa selecionada e deixa o usuário escolher 
   expect(init?.method ?? "GET").toBe("GET")
   expect(emit()).toBeNull()
   expect(onImport).not.toHaveBeenCalled()
+})
+
+it("identifica o pedido e o pacote, com data em São Paulo e o valor da venda", async () => {
+  await consult({ ...ready(), packId, saleDate: "2026-01-25T01:34:00.000Z" })
+  expect(order().placeholder).toBe("Número do pedido ou pacote")
+  expect(screen.getByText("Pedido " + orderId + " · Pacote " + packId)).toBeTruthy()
+  expect(
+    screen.getByText("Data do pedido 24/01/2026 · Flex · Valor da venda R$ 121,01"),
+  ).toBeTruthy()
+  expect(screen.getByRole("checkbox")).toBeTruthy()
+  expect(emit()?.hasAttribute("disabled")).toBe(true)
+})
+
+it("mantém o número de pacote informado ao buscar o XML de seu único pedido", async () => {
+  await consult({
+    ...ready(),
+    state: "invoice",
+    orderId: packId,
+    resolvedOrderId: orderId,
+    packId,
+    saleDate: "2026-01-25",
+  })
+  expect(screen.getByText("Pedido " + orderId + " · Pacote " + packId)).toBeTruthy()
+  expect(screen.getByText(/Data do pedido 25\/01\/2026/)).toBeTruthy()
+  expect(emit()).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Buscar XML" }))
+  expect(onImport).toHaveBeenCalledExactlyOnceWith(packId)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it("bloqueia a emissão por pacote mesmo com um pedido identificado e uma autorização válida", async () => {
+  send.mockResolvedValueOnce(
+    Response.json({ ...ready(), orderId: packId, resolvedOrderId: orderId }),
+  )
+  open()
+  select(packId)
+  fireEvent.click(verify())
+  await screen.findByText("Consulta por pacote")
+  expectPost(0, { ...check, orderId: packId })
+  expect(screen.getByText("Pedido " + orderId + " · Pacote " + packId)).toBeTruthy()
+  expect(screen.getByText(/Para solicitar a emissão, consulte pelo número do pedido/)).toBeTruthy()
+  expect(screen.queryByText("Confirmar emissão")).toBeNull()
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  expect(emit()).toBeNull()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it("usa uma referência neutra quando o servidor não confirma uma venda única", async () => {
+  await consult({ state: "review", orderId: packId, message: "Confira os pedidos do pacote." })
+  expect(screen.getByText("Referência " + packId)).toBeTruthy()
+  expect(getXml()).toBeNull()
+  expect(emit()).toBeNull()
+})
+
+it("não confunde o número de um pacote sem pedido único com o número de pedido", async () => {
+  await consult({ ...ready(), state: "review", orderId: packId, packId, saleDate: "inválida" })
+  expect(screen.getByText("Pacote " + packId)).toBeTruthy()
+  expect(screen.queryByText(new RegExp("Pedido " + packId))).toBeNull()
+  expect(screen.queryByText(/Data do pedido/)).toBeNull()
+  expect(emit()).toBeNull()
 })
 
 it.each(["full", "external", "review", "uncertain"] as const)(

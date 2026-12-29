@@ -317,4 +317,118 @@ describe("Prévia do XML do Faturador", () => {
     expect((await submit()).status).toBe(502)
     expect(request).toHaveBeenCalledTimes(2)
   })
+
+  describe("XML pelo número do pacote", () => {
+    const pack = { id: 555, shipment: { id: 88 }, orders: [{ id: 777, seller_id: 33 }] }
+    const order = {
+      id: 777,
+      pack_id: 555,
+      seller: { id: 33 },
+      shipping: { id: 88 },
+      status: "paid",
+    }
+    const resolvedPath = "/users/33/invoices/orders/777"
+    const packedInvoice = { ...invoice, order_id: 777, shipment: { id: 88 } }
+    const paths = () => request.mock.calls.map(([url]) => url.slice(apiRoot.length))
+    let data: Record<string, unknown>
+
+    beforeEach(() => {
+      data = {
+        "/users/me": { id: 33 },
+        "/packs/555": pack,
+        "/orders/777": order,
+        "/shipments/88": { ...shipment, id: 88 },
+        [resolvedPath]: packedInvoice,
+      }
+      request.mockImplementation(async (url: string) => {
+        if (!url.startsWith(apiRoot + "/")) throw Error("domínio inesperado")
+        const suffix = url.slice(apiRoot.length)
+        if (suffix === path) return new Response(bytes)
+        if (suffix in data) return Response.json(data[suffix])
+        return new Response(null, { status: 404 })
+      })
+    })
+    afterEach(() => {
+      expect(mock.mutate).not.toHaveBeenCalled()
+      for (const [, init] of request.mock.calls) expect(init.method ?? "GET").toBe("GET")
+    })
+
+    it("busca o XML do único pedido vinculado ao pacote após 404", async () => {
+      const res = await submit()
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe(bytes)
+      expect(paths()).toEqual([
+        "/users/me",
+        "/orders/555",
+        "/packs/555",
+        "/orders/777",
+        resolvedPath,
+        path,
+      ])
+      expect(mock.parse).toHaveBeenCalledOnce()
+    })
+
+    it("também confere o pedido resolvido nos itens da nota Full por envio", async () => {
+      delete data[resolvedPath]
+      data["/users/33/invoices/shipments/88"] = {
+        ...invoice,
+        shipment: { id: 88 },
+        items: [{ external_order_id: "777" }],
+      }
+      const res = await submit()
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe(bytes)
+      expect(paths().slice(-4)).toEqual([
+        resolvedPath,
+        "/shipments/88",
+        "/users/33/invoices/shipments/88",
+        path,
+      ])
+    })
+
+    it.each([
+      ["pacote divergente", "/packs/555", { ...pack, id: 556 }],
+      ["pacote cancelado", "/packs/555", { ...pack, status: "canceled" }],
+      [
+        "vários pedidos",
+        "/packs/555",
+        { ...pack, orders: [...pack.orders, { id: 778, seller_id: 33 }] },
+      ],
+      ["outro vendedor no pacote", "/packs/555", { ...pack, orders: [{ id: 777, seller_id: 34 }] }],
+      ["outro vendedor no pedido", "/orders/777", { ...order, seller: { id: 34 } }],
+      ["pedido cancelado", "/orders/777", { ...order, cancel_detail: { reason: "cancel" } }],
+      ["outro pacote no pedido", "/orders/777", { ...order, pack_id: 556 }],
+      ["envio divergente", "/orders/777", { ...order, shipping: { id: 89 } }],
+      ["número do pacote na nota", resolvedPath, { ...packedInvoice, order_id: 555 }],
+      [
+        "item de outro pedido",
+        resolvedPath,
+        { ...packedInvoice, items: [{ external_order_id: "778" }] },
+      ],
+      ["outro envio na nota", resolvedPath, { ...packedInvoice, shipment: { id: 89 } }],
+    ] as const)("não baixa XML do pacote com %s", async (_, suffix, value) => {
+      data[suffix] = value
+      expect((await submit()).ok).toBe(false)
+      expect(paths()).not.toContain(path)
+      if (suffix !== resolvedPath) expect(paths()).not.toContain(resolvedPath)
+      expect(mock.parse).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [401, 409],
+      [403, 403],
+      [429, 429],
+      [500, 502],
+    ])(
+      "interrompe a busca sem consultar pacote quando o pedido responde HTTP %i",
+      async (status, expected) => {
+        request
+          .mockResolvedValueOnce(Response.json(data["/users/me"]))
+          .mockResolvedValueOnce(new Response(null, { status }))
+        expect((await submit()).status).toBe(expected)
+        expect(paths()).toEqual(["/users/me", "/orders/555"])
+        expect(mock.parse).not.toHaveBeenCalled()
+      },
+    )
+  })
 })

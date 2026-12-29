@@ -67,9 +67,11 @@ export async function POST(request: Request) {
       loader(account.accessToken, deadline),
       scope,
       orderId,
+      input.action === "check",
     )
     if (!(await recheck())) return accessChanged()
-    if (!candidate || finding.state !== "ready" || !issuer) return send(finding)
+    if (finding.resolvedOrderId || !candidate || finding.state !== "ready" || !issuer)
+      return send(finding)
     const hold = (message: string) => send({ ...finding, state: "review", message })
     if (!owner) return hold("A conferência terminou. Só o proprietário pode confirmar uma emissão.")
     const { shipmentId, packId, fingerprint } = candidate
@@ -144,7 +146,7 @@ export async function POST(request: Request) {
       })
     if (error instanceof SyncIssue && error.status === 404)
       return fiscalError(
-        "Pedido ou dados fiscais não encontrados nessa conta. Confira o número da venda.",
+        "Pedido ou pacote não encontrado nesta conta. Confira o número ou escolha uma venda recente.",
         404,
       )
     return fiscalReadError(

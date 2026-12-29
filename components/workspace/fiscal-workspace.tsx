@@ -192,7 +192,7 @@ function ImportPanel({
           <div className="nf-preview" role="status">
             {batch.orderId && (
               <div>
-                <small>Pedido do Mercado Livre</small>
+                <small>Referência no Mercado Livre</small>
                 <b>{batch.orderId}</b>
               </div>
             )}
@@ -297,7 +297,7 @@ function ImportPanel({
               required
               autoComplete="off"
               aria-label="Número do pedido do Mercado Livre"
-              placeholder="Número do pedido"
+              placeholder="Pedido ou pacote"
               value={order}
               onChange={(e) => setOrder(e.target.value)}
               disabled={busy}

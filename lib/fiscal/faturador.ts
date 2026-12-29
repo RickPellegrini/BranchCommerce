@@ -1,3 +1,4 @@
+import { resolveFiscalOrder } from "./order-reference"
 import { findFullInvoice } from "./fulfillment-invoice"
 import { createHash } from "node:crypto"
 import { identifier, lines, movement, object, shipmentOrders } from "../mercadolivre/full-api"
@@ -8,6 +9,9 @@ export type FiscalFinding = {
   state: "invoice" | "external" | "full" | "review" | "ready" | "uncertain" | "confirmed"
   message: string
   orderId: string
+  resolvedOrderId?: string
+  packId?: string
+  saleDate?: string
   amountCents?: number
   logistics?: string
   title?: string
@@ -80,23 +84,56 @@ function authorized(
   )
 }
 
-export async function inspectSale(load: Load, scope: Scope, orderId: string): Promise<Inspection> {
+export async function inspectSale(
+  load: Load,
+  scope: Scope,
+  reference: string,
+  allowPack = true,
+): Promise<Inspection> {
   const { sellerId, issuer } = scope
-  const view: Omit<FiscalFinding, "state" | "message"> = { orderId }
+  const view: Omit<FiscalFinding, "state" | "message"> = { orderId: reference }
   const stop = (message = reviewMessage, state: FiscalFinding["state"] = "review"): Inspection => ({
     finding: { ...view, state, message },
   })
-  if (!numberId.test(sellerId) || !numberId.test(orderId)) return stop()
+  if (!numberId.test(sellerId) || !numberId.test(reference)) return stop()
   const user = await load("/users/me")
   if (identifier(user.id) !== sellerId || user.site_id !== "MLB")
     return stop("Confira se a conta vinculada é a vendedora no Brasil.")
-  const order = await load("/orders/" + orderId)
-  if (identifier(order.id) !== orderId || identifier(object(order.seller).id) !== sellerId)
-    return stop()
+  const resolved = await resolveFiscalOrder(load, sellerId, reference, allowPack)
+  if (!resolved)
+    return stop(
+      "Não foi possível confirmar uma venda única para esta referência. Confira o vendedor e os pedidos do pacote.",
+    )
+  const { order, orderId, viaPack } = resolved
+  if (viaPack) view.resolvedOrderId = orderId
   const shipmentId = identifier(object(order.shipping).id)
   const packId = order.pack_id == null ? undefined : identifier(order.pack_id)
   if (!numberId.test(shipmentId) || (packId !== undefined && !numberId.test(packId))) return stop()
-  const shipment = await load("/shipments/" + shipmentId)
+  if (packId) view.packId = packId
+  const created = typeof order.date_created === "string" ? Date.parse(order.date_created) : NaN
+  if (Number.isFinite(created)) view.saleDate = new Date(created).toISOString()
+  if (
+    order.currency_id === "BRL" &&
+    typeof order.total_amount === "number" &&
+    order.total_amount > 0 &&
+    Number.isSafeInteger(Math.round(order.total_amount * 100)) &&
+    Math.round(order.total_amount * 100) / 100 === order.total_amount
+  )
+    view.amountCents = Math.round(order.total_amount * 100)
+  if (Array.isArray(order.order_items)) {
+    const title = object(object(order.order_items[0]).item).title
+    if (typeof title === "string")
+      view.title =
+        title.slice(0, 95) +
+        (order.order_items.length > 1 ? " e mais " + (order.order_items.length - 1) : "")
+  }
+  const shipment = await lookup(load, "/shipments/" + shipmentId)
+  if (!shipment)
+    return stop(
+      "Pedido localizado, mas o envio não foi encontrado no Mercado Livre. Confira os detalhes da venda.",
+    )
+  if (shipment.pack_id != null && identifier(shipment.pack_id) !== packId) return stop()
+
   const kind = movement(sellerId, order, shipment)
   const { logisticType, mode } = shippingFacts(shipment)
   view.logistics = logisticsLabels.get(logisticType ?? "") ?? "Outra modalidade"
@@ -135,6 +172,11 @@ export async function inspectSale(load: Load, scope: Scope, orderId: string): Pr
     return stop(
       "Há dados de nota no envio. Confira o XML no emissor de origem antes de importar.",
       "external",
+    )
+  // Never create a candidate, reservation or write from a cart reference.
+  if (viaPack)
+    return stop(
+      "Pacote localizado. Nenhuma nota confirmada. Confira a venda no Mercado Livre pelo número do pedido.",
     )
   if (packId) {
     const pack = await load("/packs/" + packId)
@@ -223,18 +265,10 @@ export async function inspectSale(load: Load, scope: Scope, orderId: string): Pr
   if (
     products.length > 8 ||
     !Number.isSafeInteger(Number(orderId)) ||
-    typeof order.total_amount !== "number" ||
-    !(order.total_amount > 0) ||
-    !Number.isSafeInteger(Math.round(order.total_amount * 100)) ||
-    Math.round(order.total_amount * 100) / 100 !== order.total_amount ||
-    !Number.isFinite(Date.parse(String(order.date_created)))
+    !view.amountCents ||
+    !view.saleDate
   )
     return stop()
-  view.amountCents = Math.round(order.total_amount * 100)
-  const title = object(object((order.order_items as unknown[])[0]).item).title
-  if (typeof title === "string")
-    view.title =
-      title.slice(0, 95) + (products.length > 1 ? " e mais " + (products.length - 1) : "")
   for (const { itemId, variationId } of products) {
     const item = await load(
       "/can_invoice/items/" + itemId + (variationId ? "/variations/" + variationId : ""),
