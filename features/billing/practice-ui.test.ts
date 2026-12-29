@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { getFunctionName } from "convex/server"
 import { PracticeGate } from "@/components/billing/practice"
 
@@ -140,43 +140,49 @@ describe("Simulador interno de onboarding", () => {
   })
   it("Gestão aguarda a análise, abre o painel, registra o tour e simula renovação, atraso e estorno", () => {
     register("Gestão")
+    const choose = (area: HTMLElement, name: string | RegExp) =>
+      fireEvent.click(within(area).getByRole("button", { name }))
+    const nextAction = () => screen.getByRole("region", { name: "Próxima ação da simulação" })
+    const simulate = (name: string) => {
+      choose(screen.getByRole("banner"), "Controles do teste")
+      choose(screen.getByRole("region", { name: "Controles da simulação" }), name)
+    }
     click("Assinar Gestão")
     expect(screen.getByText(/Compra de/).textContent).toMatch(/59,90/)
-    click("Colocar em análise")
+    choose(nextAction(), "Colocar em análise")
     access("Sem acesso")
     expect(screen.queryByText("Abrir painel")).toBeNull()
-    click("Aprovar pagamento")
+    choose(nextAction(), "Aprovar pagamento")
     access("Hunter + Gestão")
     click("Abrir painel")
     expect(panel().textContent).toContain("0 de 8 etapas")
-    click("Conectar Mercado Livre")
-    click("Abrir Mercado Livre na Branch")
+    choose(panel(), "Conectar Mercado Livre")
+    choose(panel(), "Abrir Mercado Livre na Branch")
     click("Concluir etapa no teste")
-    click(/Ver todas as etapas/)
-    click("Conheça o menu lateral")
-    click("Iniciar tour")
-    expect(screen.getByText("Tour do menu lateral")).toBeTruthy()
-    const menu = screen.getByRole("group", { name: "Módulos de exemplo" })
+    choose(panel(), /Ver todas as etapas/)
+    choose(panel(), "Conheça o menu lateral")
+    choose(panel(), "Iniciar tour")
+    const tour = screen.getByRole("heading", { name: "Tour do menu lateral" }).closest("section")!
+    const menu = within(tour).getByRole("group", { name: "Módulos de exemplo" })
     expect(menu.querySelectorAll("button")).toHaveLength(19)
     expect(menu.querySelector("a")).toBeNull()
-    click("Avançar")
-    expect(button("Pendências").getAttribute("aria-pressed")).toBe("true")
-    click("Cartões e faturas")
-    expect(button("Cartões e faturas").getAttribute("aria-pressed")).toBe("true")
-    click("Concluir etapa no teste")
+    choose(tour, "Avançar")
+    expect(within(menu).getByRole("button", { name: "Pendências", pressed: true })).toBeTruthy()
+    choose(menu, "Cartões e faturas")
+    expect(
+      within(menu).getByRole("button", { name: "Cartões e faturas", pressed: true }),
+    ).toBeTruthy()
+    choose(tour, "Concluir etapa no teste")
     expect(panel().textContent).toContain("3 de 8 etapas")
-    click("Controles do teste")
-    click("Simular renovação")
+    simulate("Simular renovação")
     expect(screen.getAllByText("Aprovado")).toHaveLength(2)
-    click("Controles do teste")
-    click("Simular atraso")
+    simulate("Simular atraso")
     access("Sem acesso")
-    click("Simular regularização")
+    choose(nextAction(), "Simular regularização")
     access("Hunter + Gestão")
     click("Abrir painel")
     expect(panel().textContent).toContain("3 de 8 etapas")
-    click("Controles do teste")
-    click("Simular estorno")
+    simulate("Simular estorno")
     access("Sem acesso")
     expect(screen.getByText("Estornado")).toBeTruthy()
   })
