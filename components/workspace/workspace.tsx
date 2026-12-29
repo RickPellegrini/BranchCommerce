@@ -227,6 +227,7 @@ export function Workspace({
         key={organizationId}
         organizationId={organizationId}
         home={false}
+        canConfigure={managers}
         tab={financeTab}
       />
     )
@@ -243,7 +244,12 @@ export function Workspace({
         {managers && <FiscalShortcut organizationId={organizationId} />}
         {managers && <OpsOverview organizationId={organizationId} />}
         {canFinance && (
-          <WorkspaceFinance key={organizationId} organizationId={organizationId} home />
+          <WorkspaceFinance
+            key={organizationId}
+            organizationId={organizationId}
+            home
+            canConfigure={managers}
+          />
         )}
       </div>
     )

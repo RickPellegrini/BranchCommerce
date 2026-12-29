@@ -10,28 +10,8 @@ import extensionManifest from "@/extensions/branch-hunter/manifest.json"
 import { api } from "@/convex/_generated/api"
 import { getConvexHttpClient } from "@/lib/auth/convex-http"
 import { requireAuthenticatedAppUserId } from "@/lib/auth/server"
+import { extensionPackage } from "@/lib/branch-hunter/package-files.mjs"
 import { bindExtensionOrigin, extensionOrigin } from "@/lib/branch-hunter/package-origin"
-
-async function collectFiles(
-  rootDir: string,
-  currentDir: string,
-  files: Record<string, Uint8Array>,
-) {
-  const entries = await fs.readdir(currentDir, { withFileTypes: true })
-
-  for (const entry of entries) {
-    const absolutePath = path.join(currentDir, entry.name)
-
-    if (entry.isDirectory()) {
-      await collectFiles(rootDir, absolutePath, files)
-      continue
-    }
-
-    const relativePath = path.relative(rootDir, absolutePath).replace(/\\/g, "/")
-    const content = await fs.readFile(absolutePath)
-    files[`branch-hunter/${relativePath}`] = new Uint8Array(content)
-  }
-}
 
 export async function GET(request: Request) {
   try {
@@ -43,9 +23,6 @@ export async function GET(request: Request) {
 
     if (!canUseHunter(current))
       return NextResponse.json({ ok: false, error: "Acesso restrito." }, { status: 403 })
-    const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
-    const zipFiles: Record<string, Uint8Array> = {}
-    await collectFiles(extensionRoot, extensionRoot, zipFiles)
     let unavailable = false
     const includePilot = await canCheckPurchaseLimits(userId, current.membership, () => {
       unavailable = true
@@ -61,22 +38,23 @@ export async function GET(request: Request) {
         { status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "30" } },
       )
     }
-    if (!includePilot) {
-      // The shared calculator is still usable without the private pilot.
-      const pilot = "src/purchase-limits.js"
-      delete zipFiles["branch-hunter/" + pilot]
-      zipFiles["branch-hunter/manifest.json"] = new TextEncoder().encode(
-        JSON.stringify(
-          {
-            ...extensionManifest,
-            content_scripts: extensionManifest.content_scripts.map((group) => ({
-              ...group,
-              js: group.js.filter((file) => file !== pilot),
-            })),
-          },
-          null,
-          2,
-        ),
+    const { manifest, paths } = extensionPackage(extensionManifest, includePilot)
+    const extensionRoot = path.join(process.cwd(), "extensions", "branch-hunter")
+    const zipFiles: Record<string, Uint8Array> = {
+      "branch-hunter/manifest.json": new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+    }
+    try {
+      await Promise.all(
+        ["README.md", ...paths].map(async (asset) => {
+          const content = await fs.readFile(path.join(extensionRoot, asset))
+          if (!content.length) throw new Error("Arquivo vazio.")
+          zipFiles[`branch-hunter/${asset}`] = content
+        }),
+      )
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "A extensão está indisponível. Tente baixar novamente em instantes." },
+        { status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "30" } },
       )
     }
     bindExtensionOrigin(
@@ -114,8 +92,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        error: "Falha ao gerar arquivo da extensao.",
-        details: error instanceof Error ? error.message : "Erro desconhecido",
+        error: "Falha ao gerar o arquivo da extensão.",
       },
       { status: 500 },
     )

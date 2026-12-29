@@ -34,6 +34,7 @@ type RevenueProps = {
   organizationId: Id<"organizations">
   month: string
   home: boolean
+  canConfigure: boolean
   dre?: boolean
 }
 export function WorkspaceRevenue(props: RevenueProps) {
@@ -44,7 +45,7 @@ export function WorkspaceRevenue(props: RevenueProps) {
     />
   )
 }
-function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProps) {
+function RevenuePeriod({ organizationId, month, home, canConfigure, dre = false }: RevenueProps) {
   const saveCredit = useMutation(api.finance.saveFlexCredit)
   const [creditStatus, setCreditStatus] = useState("")
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
@@ -171,6 +172,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
           variant="outline"
           onClick={() => {
             setData(null)
+            setPage(0)
             setError("")
             setAttempt((x) => x + 1)
           }}
@@ -209,9 +211,13 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
           <ShoppingBag size={28} />
           <strong>Vendas indisponíveis</strong>
           <p role="alert">{error}</p>
-          <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
-            Ver integração
-          </Link>
+          {canConfigure ? (
+            <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
+              Ver integração
+            </Link>
+          ) : (
+            <p>Peça ao administrador da empresa que confira a integração com o Mercado Livre.</p>
+          )}
         </div>
       ) : !summary ? (
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>

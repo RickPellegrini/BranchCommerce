@@ -637,7 +637,7 @@ export function Onboarding() {
   const { user } = useUser()
   const clerk = useClerk()
   const list = useQuery(api.organizations.listMine, {})
-  const [selected] = useState(() => planIntent())
+  const selected = planIntent(useSearchParams() ?? undefined)
   const confirm = useAction(api.verifiedIdentity.confirm)
   const create = useMutation(api.organizations.createOwned)
   const active = useMutation(api.organizations.setActive)

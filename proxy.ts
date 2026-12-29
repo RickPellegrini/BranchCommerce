@@ -18,7 +18,14 @@ const isPublicRoute = createRouteMatcher([
 ])
 
 const DEFAULT_STORE_HOSTS = ["loja.branchcommercehub.com"]
-const STORE_HOST_PASSTHROUGH_PREFIXES = ["/sign-in", "/sign-up"]
+const SHARED_STORE_PATHS = [
+  "/sign-in",
+  "/sign-up",
+  "/privacidade",
+  "/excluir-conta",
+  "/api",
+  "/loja",
+]
 
 function getStoreHosts() {
   const envHosts = (process.env.STORE_HOSTS ?? "")
@@ -32,15 +39,18 @@ function getStoreHosts() {
 const withSession = clerkMiddleware(async (auth, req: NextRequest) => {
   const host = req.headers.get("host")?.split(":")[0]?.toLowerCase()
   const isStoreHost = Boolean(host && getStoreHosts().has(host))
-  const shouldBypassStoreRewrite = STORE_HOST_PASSTHROUGH_PREFIXES.some(
-    (prefix) => req.nextUrl.pathname === prefix || req.nextUrl.pathname.startsWith(`${prefix}/`),
-  )
-
-  if (isStoreHost && !shouldBypassStoreRewrite && !req.nextUrl.pathname.startsWith("/api/")) {
+  const path = req.nextUrl.pathname
+  if (
+    isStoreHost &&
+    !SHARED_STORE_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + "/"))
+  ) {
     const url = req.nextUrl.clone()
-    if (!url.pathname.startsWith("/loja")) {
-      url.pathname = url.pathname === "/" ? "/loja" : `/loja${url.pathname}`
+    // Clerk usa /dashboard quando não há um destino de retorno explícito.
+    if (path === "/dashboard") {
+      url.pathname = "/loja/minha-conta"
+      return NextResponse.redirect(url)
     }
+    url.pathname = path === "/" ? "/loja" : `/loja${path}`
     return NextResponse.rewrite(url)
   }
 

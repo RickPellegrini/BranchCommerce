@@ -22,15 +22,20 @@ function today() {
 export function WorkspaceFinance({
   organizationId,
   home,
+  canConfigure,
   tab = "summary",
 }: {
   organizationId: Id<"organizations">
   home: boolean
+  canConfigure: boolean
   tab?: FinanceTab
 }) {
   const params = useSearchParams()
   const due = params.get("due") === "1"
-  const [month, setMonth] = useState(today().slice(0, 7))
+  const currentMonth = today().slice(0, 7)
+  const [selectedMonth, setMonth] = useState(currentMonth)
+  const maxMonth = tab === "cash" ? "2099-12" : currentMonth
+  const month = selectedMonth > maxMonth ? maxMonth : selectedMonth
   const [year, mm] = month.split("-").map(Number)
   const endDate = `${month}-${new Date(year, mm, 0).getDate()}`
   const data = useQuery(
@@ -101,6 +106,8 @@ export function WorkspaceFinance({
       setDescription("")
       setAmount("")
       setCategoryName("")
+      setMonth(date.slice(0, 7))
+      setShowCredit(false)
       setFeedback("Lançamento registrado.")
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Não foi possível registrar.")
@@ -149,10 +156,11 @@ export function WorkspaceFinance({
           Período
           <Input
             type="month"
-            max={today().slice(0, 7)}
+            min="2000-01"
+            max={maxMonth}
             value={month}
             onChange={(e) => {
-              if (e.target.value) {
+              if (e.target.value && e.target.validity.valid) {
                 setShowCredit(false)
                 setMonth(e.target.value)
               }
@@ -166,6 +174,7 @@ export function WorkspaceFinance({
           organizationId={organizationId}
           month={month}
           home={home}
+          canConfigure={canConfigure}
           dre={tab === "dre"}
         />
       )}
@@ -283,6 +292,8 @@ export function WorkspaceFinance({
                     Data
                     <Input
                       type="date"
+                      min="2000-01-01"
+                      max="2099-12-31"
                       value={date}
                       onChange={(e) => setDate(e.target.value)}
                       required

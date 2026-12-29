@@ -103,3 +103,20 @@ it("consulta o pedido com a sessão e o cookie do servidor, sem propagar e-mail 
   expect(response.headers.get("Cache-Control")).toBe("private, no-store")
   expect(response.status).toBe(200)
 })
+
+it("oculta diagnósticos internos ao falhar na preparação do pedido", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {})
+  try {
+    mock.mutation.mockRejectedValueOnce(new Error("detalhes internos do pedido"))
+    const response = await checkout()
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "Não foi possível preparar o pedido. Confira o carrinho e tente novamente.",
+    })
+    expect(log.mock.calls.flat().join(" ")).not.toContain("detalhes internos")
+    expect(mock.request).not.toHaveBeenCalled()
+  } finally {
+    log.mockRestore()
+  }
+})

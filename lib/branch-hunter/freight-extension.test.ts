@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { createContext, runInContext } from "node:vm"
 import { unzipSync, strFromU8 } from "fflate"
 import { JSDOM } from "jsdom"
@@ -309,6 +312,37 @@ describe("ZIP baixado no site", () => {
     expect(app.popup()).toEqual({ ok: false })
     expect(app.document.getElementById("branch-hunter-v2")).toBeNull()
     expect(app.sendMessage).toHaveBeenCalledTimes(1)
+  })
+  it("indica a versão instalada nas instruções do ZIP", () => {
+    const { version } = JSON.parse(file("manifest.json"))
+    expect(file("README.md")).toContain("# Branch Hunter " + version + "\n")
+    expect(file("README.md")).toContain("confira a versão " + version)
+  })
+  it("exclui arquivos de desenvolvimento do ZIP", () => {
+    expect(Object.keys(files).filter((name) => name.endsWith(".d.ts"))).toEqual([])
+  })
+  it("recusa o download quando falta um script, sem mostrar caminhos internos", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "branch-incompleto-"))
+    const extension = "extensions/branch-hunter"
+    vi.stubEnv("VERCEL_ENV", "production")
+    const cwd = vi.spyOn(process, "cwd")
+    try {
+      cpSync(extension, path.join(root, extension), {
+        recursive: true,
+        filter: (file) => path.basename(file) !== "offer-stock.js",
+      })
+      cwd.mockReturnValue(root)
+      const response = await GET(
+        new Request("https://branchcommercehub.com/api/branch-hunter/download"),
+      )
+      expect(response.status).toBe(503)
+      expect(response.headers.get("Cache-Control")).toContain("no-store")
+      expect(await response.text()).not.toContain(root)
+    } finally {
+      cwd.mockRestore()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
   it("evita substituir o pacote por uma edição reduzida durante uma falha de validação", async () => {
     pilot.mockImplementationOnce(async (_user, _membership, unavailable) => {

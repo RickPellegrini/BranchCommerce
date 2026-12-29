@@ -37,9 +37,11 @@ function getMercadoPagoAccessToken() {
   return process.env.MERCADO_PAGO_STORE_ACCESS_TOKEN ?? process.env.MERCADO_PAGO_ACCESS_TOKEN ?? ""
 }
 
+class CheckoutError extends Error {}
+
 function getRequiredString(value: string | undefined, field: string) {
   const clean = value?.trim()
-  if (!clean) throw new Error(`${field} obrigatorio.`)
+  if (!clean) throw new CheckoutError(`${field} obrigatório.`)
   return clean
 }
 
@@ -48,7 +50,7 @@ export async function POST(request: NextRequest) {
     const accessToken = getMercadoPagoAccessToken()
     if (!accessToken) {
       return NextResponse.json(
-        { ok: false, error: "Mercado Pago nao configurado para checkout da loja." },
+        { ok: false, error: "Pagamento temporariamente indisponível. Tente novamente mais tarde." },
         { status: 503 },
       )
     }
@@ -56,7 +58,7 @@ export async function POST(request: NextRequest) {
     const cookieStore = await cookies()
     const cartToken = cookieStore.get(STORE_CART_COOKIE)?.value
     if (!cartToken) {
-      return NextResponse.json({ ok: false, error: "Carrinho nao encontrado." }, { status: 400 })
+      return NextResponse.json({ ok: false, error: "Carrinho não encontrado." }, { status: 400 })
     }
 
     const body = (await request.json()) as CheckoutPayload
@@ -86,7 +88,7 @@ export async function POST(request: NextRequest) {
       },
     })
 
-    if (!pending.order) throw new Error("Pedido nao foi criado.")
+    if (!pending.order) throw new CheckoutError("Pedido não foi criado.")
 
     const orderUrl = `${origin}/loja/pedido/${pending.order.orderNumber}`
     const endpoint = "https://api.mercadopago.com/checkout/preferences"
@@ -96,10 +98,10 @@ export async function POST(request: NextRequest) {
         headers: { Authorization: `Bearer ${accessToken}` },
         cache: "no-store",
       })
-      if (!response.ok) throw new Error("Não foi possível recuperar o pagamento do pedido.")
+      if (!response.ok) throw new CheckoutError("Não foi possível recuperar o pagamento do pedido.")
       const data = (await response.json()) as MercadoPagoPreferenceResponse
       if (data.id !== id || data.external_reference !== orderNumber)
-        throw new Error("A referência do pagamento não corresponde ao pedido.")
+        throw new CheckoutError("A referência do pagamento não corresponde ao pedido.")
       return data
     }
     let preference: MercadoPagoPreferenceResponse
@@ -148,7 +150,7 @@ export async function POST(request: NextRequest) {
       })
 
       if (!mpResponse.ok)
-        throw new Error("O Mercado Pago não iniciou o pagamento. Tente novamente.")
+        throw new CheckoutError("O Mercado Pago não iniciou o pagamento. Tente novamente.")
       preference = (await mpResponse.json()) as MercadoPagoPreferenceResponse
     }
     const attached = await client.mutation(api.storeCheckout.attachPaymentPreference, {
@@ -167,8 +169,16 @@ export async function POST(request: NextRequest) {
       sandboxInitPoint: preference.sandbox_init_point,
     })
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    console.error("[store/mp-preference] failed:", message)
-    return NextResponse.json({ ok: false, error: message }, { status: 400 })
+    if (error instanceof CheckoutError) {
+      return NextResponse.json({ ok: false, error: error.message }, { status: 400 })
+    }
+    console.error("[store/mp-preference] falha ao preparar pedido")
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Não foi possível preparar o pedido. Confira o carrinho e tente novamente.",
+      },
+      { status: 400 },
+    )
   }
 }

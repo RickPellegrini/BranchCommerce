@@ -1,6 +1,6 @@
 "use client"
 
-import { useDeferredValue, useEffect, useState, type FormEvent } from "react"
+import { useDeferredValue, useEffect, useRef, useState, type FormEvent } from "react"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
 import {
   ArrowRight,
@@ -93,17 +93,17 @@ export function StoreHero() {
             Loja oficial Branch Commerce
           </Badge>
           <h1 className="max-w-3xl font-[var(--font-mobile-display)] text-4xl font-black tracking-[-0.05em] text-[#13251d] sm:text-6xl">
-            Produtos escolhidos para vender bem, agora direto da Branch.
+            Compre direto da Branch.
           </h1>
           <p className="mt-5 max-w-2xl text-base leading-7 text-[#425648] sm:text-lg">
-            Uma vitrine propria, com estoque reservado no checkout e pedidos conectados ao
-            backoffice. MVP enxuto por fora, engenharia cuidadosa por dentro.
+            Confira os produtos disponíveis, escolha o que levar e acompanhe seu pedido em Minha
+            conta.
           </p>
           <div className="mt-7 flex flex-col gap-3 sm:flex-row">
             <Button
               asChild
               size="lg"
-              className="rounded-full bg-[#15251d] px-5 text-white hover:bg-[#223a2d]"
+              className="rounded-full bg-[#15251d] px-5 text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
             >
               <a href="#catalogo">
                 Ver produtos
@@ -123,21 +123,19 @@ export function StoreHero() {
             </Button>
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:translate-y-4">
+        <div className="hidden gap-3 sm:grid sm:grid-cols-2 lg:translate-y-4">
           <div className="rounded-[2rem] bg-[#16251d] p-5 text-white shadow-2xl shadow-[#16251d]/20">
-            <p className="text-xs uppercase tracking-[0.35em] text-[#f2ca7a]">MVP</p>
-            <p className="mt-12 text-3xl font-black tracking-tight">Checkout Mercado Pago</p>
+            <p className="text-xs uppercase tracking-[0.35em] text-[#f2ca7a]">Pagamento</p>
+            <p className="mt-12 text-3xl font-black tracking-tight">Mercado Pago</p>
             <p className="mt-3 text-sm leading-6 text-white/70">
-              Pedido pendente, reserva ativa e baixa automatica apos pagamento confirmado.
+              Revise o pedido e escolha como pagar no Mercado Pago.
             </p>
           </div>
           <div className="rounded-[2rem] border border-[#24382d]/10 bg-white/75 p-5 shadow-xl shadow-[#24382d]/10 sm:mt-12">
-            <PackageCheck className="size-8 text-[#ce6d33]" />
-            <p className="mt-10 text-2xl font-black tracking-tight text-[#16251d]">
-              Estoque protegido
-            </p>
+            <PackageCheck className="size-8 text-[#80401d]" />
+            <p className="mt-10 text-2xl font-black tracking-tight text-[#16251d]">Seus pedidos</p>
             <p className="mt-3 text-sm leading-6 text-[#56675a]">
-              O catalogo publico nunca recebe custo, margem, fornecedor ou kanban.
+              Entre na sua conta para consultar o pagamento e acompanhar a entrega.
             </p>
           </div>
         </div>
@@ -157,7 +155,7 @@ function ProductCard({ product }: { product: PublicProduct }) {
           <div>
             <Link
               href={`/loja/produto/${product.slug}`}
-              className="font-semibold leading-tight text-[#14251d] hover:underline"
+              className="font-semibold leading-tight text-[#14251d] [overflow-wrap:anywhere] hover:underline"
             >
               {product.title}
             </Link>
@@ -172,11 +170,11 @@ function ProductCard({ product }: { product: PublicProduct }) {
         <div className="mt-auto flex items-end justify-between gap-3">
           <div>
             {product.compareAtPrice ? (
-              <p className="text-xs text-[#738176] line-through">{money(product.compareAtPrice)}</p>
+              <p className="text-xs text-[#5c6d61] line-through">{money(product.compareAtPrice)}</p>
             ) : null}
             <p className="text-lg font-black text-[#14251d]">{money(product.price)}</p>
-            <p className="text-[11px] uppercase tracking-[0.18em] text-[#778579]">
-              {product.inStock ? `${product.availableQuantity} disp.` : "sem estoque"}
+            <p className="text-[11px] uppercase tracking-[0.18em] text-[#5c6d61]">
+              {product.inStock ? `${product.availableQuantity} un.` : "sem estoque"}
             </p>
           </div>
           <AddToCartButton productId={product._id} disabled={!product.inStock} compact />
@@ -205,20 +203,21 @@ export function StoreHome() {
       <main id="catalogo" className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
         <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#ce6d33]">
-              Catalogo
+            <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#80401d]">
+              Catálogo
             </p>
             <h2 className="mt-2 font-[var(--font-mobile-display)] text-3xl font-black tracking-[-0.04em] text-[#14251d]">
               Prateleira principal
             </h2>
           </div>
           <label className="relative w-full md:max-w-sm">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#738176]" />
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#5c6d61]" />
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
+              aria-label="Buscar por produto ou SKU"
               placeholder="Buscar por produto ou SKU"
-              className="h-11 rounded-full border-[#24382d]/15 bg-white/80 pl-9"
+              className="h-11 rounded-full border-[#24382d]/15 bg-white/80 pl-9 placeholder:text-[#5c6d61]"
             />
           </label>
         </div>
@@ -291,7 +290,7 @@ export function ProductPage({ slug }: { slug: string }) {
   if (product === null) {
     return (
       <main className="mx-auto min-h-[70vh] max-w-4xl px-4 py-16 text-center">
-        <h1 className="text-3xl font-black text-[#14251d]">Produto nao encontrado</h1>
+        <h1 className="text-3xl font-black text-[#14251d]">Produto não encontrado</h1>
         <Button asChild className="mt-6 rounded-full">
           <Link href="/loja">Voltar para loja</Link>
         </Button>
@@ -318,7 +317,7 @@ export function ProductPage({ slug }: { slug: string }) {
         ) : null}
         <div className="mt-7 rounded-[1.5rem] border border-[#24382d]/10 bg-white/80 p-5">
           {product.compareAtPrice ? (
-            <p className="text-sm text-[#738176] line-through">{money(product.compareAtPrice)}</p>
+            <p className="text-sm text-[#5c6d61] line-through">{money(product.compareAtPrice)}</p>
           ) : null}
           <p className="text-4xl font-black text-[#14251d]">{money(product.price)}</p>
           <p className="mt-2 text-sm text-[#5c6d61]">
@@ -354,16 +353,16 @@ export function AddToCartButton({
     setPending(true)
     setMessage("")
     try {
-      const response = await fetch("/api/store/cart", {
+      await requestCart("/api/store/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ storeProductId: productId, quantity: 1 }),
       })
-      const data = (await response.json()) as { error?: string }
-      if (!response.ok) throw new Error(data.error ?? "Falha ao adicionar.")
-      setMessage("Adicionado")
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Falha ao adicionar.")
+      setMessage("Adicionado ao carrinho.")
+    } catch {
+      setMessage(
+        "Não foi possível confirmar a inclusão. Confira o carrinho antes de tentar de novo.",
+      )
     } finally {
       setPending(false)
     }
@@ -377,99 +376,212 @@ export function AddToCartButton({
         disabled={disabled || pending}
         className={
           compact
-            ? "rounded-full bg-[#14251d] px-3"
-            : "h-11 rounded-full bg-[#14251d] px-6 text-sm text-white hover:bg-[#223a2d]"
+            ? "rounded-full bg-[#14251d] px-3 text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
+            : "h-11 rounded-full bg-[#14251d] px-6 text-sm text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
         }
       >
         <ShoppingBag className="mr-2 size-4" />
         {pending ? "Adicionando" : compact ? "Comprar" : "Adicionar ao carrinho"}
       </Button>
-      {message ? <p className="mt-2 text-xs text-[#ce6d33]">{message}</p> : null}
+      {message ? (
+        <p role="status" className="mt-2 text-xs text-[#80401d]">
+          {message}
+        </p>
+      ) : null}
     </div>
   )
 }
 
-export function CartPageClient() {
+async function requestCart(url: string, options: RequestInit): Promise<CartPayload> {
+  const response = await fetch(url, { ...options, cache: "no-store" })
+  if (!response.ok) throw new Error("Falha no carrinho")
+  const cart = (await response.json()) as CartPayload
+  if (
+    !Array.isArray(cart?.items) ||
+    !Number.isFinite(cart.subtotal) ||
+    !Number.isInteger(cart.itemCount) ||
+    cart.items.some(
+      (item) =>
+        !item?.storeProductId ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity < 1 ||
+        !Number.isFinite(item.lineTotal) ||
+        !Number.isFinite(item.unitPriceSnapshot),
+    )
+  ) {
+    throw new Error("Carrinho inválido")
+  }
+  return cart
+}
+
+function useStoreCart() {
   const [cart, setCart] = useState<CartPayload | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  const active = useRef<AbortController | null>(null)
 
-  async function updateItem(storeProductId: Id<"storeProducts">, quantity: number) {
-    const response = await fetch("/api/store/cart", {
+  function loadCart(url = "/api/store/cart", options: RequestInit = {}) {
+    if (active.current) return
+    const controller = new AbortController()
+    active.current = controller
+    return requestCart(url, { ...options, signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setCart(data)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError(
+            options.method
+              ? "Não foi possível confirmar a alteração. Atualize o carrinho antes de continuar."
+              : "Não foi possível carregar o carrinho.",
+          )
+      })
+      .finally(() => {
+        if (active.current === controller) {
+          active.current = null
+          setLoading(false)
+        }
+      })
+  }
+
+  function request(url?: string, options?: RequestInit) {
+    if (active.current) return
+    setLoading(true)
+    setError("")
+    return loadCart(url, options)
+  }
+
+  useEffect(() => {
+    void loadCart()
+    return () => {
+      active.current?.abort()
+      active.current = null
+    }
+  }, [])
+
+  return { cart, loading, error, request }
+}
+
+function CartStatus({
+  error,
+  loading,
+  refresh,
+}: {
+  error: string
+  loading: boolean
+  refresh: () => void
+}) {
+  if (loading)
+    return (
+      <p className="mt-6 text-[#5c6d61]" role="status">
+        Atualizando carrinho…
+      </p>
+    )
+  return (
+    <Card className="mt-6 bg-white/80 text-[#14251d]">
+      <CardContent className="p-8 text-center">
+        {error ? (
+          <>
+            <p role="alert" className="text-red-800">
+              {error}
+            </p>
+            <Button
+              onClick={refresh}
+              className="mt-5 rounded-full bg-[#14251d] text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
+            >
+              Atualizar carrinho
+            </Button>
+          </>
+        ) : (
+          <>
+            <p className="text-[#5c6d61]">Seu carrinho está vazio.</p>
+            <Button
+              asChild
+              className="mt-5 rounded-full bg-[#14251d] text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
+            >
+              <Link href="/loja">Ver produtos</Link>
+            </Button>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+export function CartPageClient() {
+  const { cart, loading, error, request } = useStoreCart()
+  const items = cart?.items ?? []
+  const blocked = loading || Boolean(error)
+  const unavailable = items.some(
+    (item) => !item.product || item.quantity > item.product.availableQuantity,
+  )
+  function updateItem(storeProductId: Id<"storeProducts">, quantity: number) {
+    return request("/api/store/cart", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ storeProductId, quantity }),
     })
-    setCart((await response.json()) as CartPayload)
   }
 
-  async function removeItem(storeProductId: Id<"storeProducts">) {
-    const response = await fetch(`/api/store/cart?storeProductId=${storeProductId}`, {
+  function removeItem(storeProductId: Id<"storeProducts">) {
+    return request(`/api/store/cart?storeProductId=${encodeURIComponent(storeProductId)}`, {
       method: "DELETE",
     })
-    setCart((await response.json()) as CartPayload)
   }
-
-  useEffect(() => {
-    let cancelled = false
-    fetch("/api/store/cart", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((data: CartPayload) => {
-        if (cancelled) return
-        setCart(data)
-        setLoading(false)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setCart({ items: [], subtotal: 0, itemCount: 0 })
-        setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  const items = cart?.items ?? []
 
   return (
     <main className="mx-auto min-h-[70vh] max-w-5xl px-4 py-8 sm:px-6">
       <h1 className="font-[var(--font-mobile-display)] text-4xl font-black tracking-[-0.04em] text-[#14251d]">
         Carrinho
       </h1>
-      {loading ? (
-        <p className="mt-6 text-[#5c6d61]">Carregando carrinho...</p>
-      ) : items.length === 0 ? (
-        <Card className="mt-6 bg-white/80">
-          <CardContent className="p-8 text-center">
-            <p className="text-[#5c6d61]">Seu carrinho esta vazio.</p>
-            <Button asChild className="mt-5 rounded-full">
-              <Link href="/loja">Ver produtos</Link>
-            </Button>
-          </CardContent>
-        </Card>
-      ) : (
+      {(error || !items.length) && (
+        <CartStatus loading={loading} error={error} refresh={() => void request()} />
+      )}
+      {items.length > 0 && (
         <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_320px]">
           <div className="space-y-3">
             {items.map((item) => (
-              <Card key={item._id} className="bg-white/85">
-                <CardContent className="grid gap-4 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
+              <Card key={item._id} className="bg-white/85 text-[#14251d]">
+                <CardContent className="grid min-w-0 gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
                   <div>
-                    <p className="font-semibold text-[#14251d]">
-                      {item.product?.title ?? "Produto indisponivel"}
+                    <p className="font-semibold text-[#14251d] [overflow-wrap:anywhere]">
+                      {item.product?.title ?? "Produto indisponível"}
                     </p>
                     <p className="text-sm text-[#5c6d61]">{money(item.unitPriceSnapshot)} cada</p>
+                    {(!item.product || item.quantity > item.product.availableQuantity) && (
+                      <p role="alert" className="text-sm text-red-800">
+                        {item.product?.availableQuantity
+                          ? `Restam ${item.product.availableQuantity} em estoque. Reduza a quantidade para continuar.`
+                          : "Remova este item sem estoque para continuar."}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <Button
                       variant="outline"
+                      className="border-[#14251d]/20 dark:border-[#14251d]/20"
                       size="icon-sm"
-                      onClick={() => updateItem(item.storeProductId, item.quantity - 1)}
+                      aria-label={`Diminuir quantidade de ${item.product?.title ?? "produto"}`}
+                      disabled={blocked || item.quantity <= 1 || !item.product?.availableQuantity}
+                      onClick={() =>
+                        updateItem(
+                          item.storeProductId,
+                          Math.min(
+                            item.quantity - 1,
+                            item.product?.availableQuantity ?? item.quantity,
+                          ),
+                        )
+                      }
                     >
                       -
                     </Button>
                     <span className="w-8 text-center text-sm font-semibold">{item.quantity}</span>
                     <Button
                       variant="outline"
+                      className="border-[#14251d]/20 dark:border-[#14251d]/20"
                       size="icon-sm"
+                      aria-label={`Aumentar quantidade de ${item.product?.title ?? "produto"}`}
+                      disabled={blocked || item.quantity >= (item.product?.availableQuantity ?? 0)}
                       onClick={() => updateItem(item.storeProductId, item.quantity + 1)}
                     >
                       +
@@ -477,6 +589,8 @@ export function CartPageClient() {
                     <Button
                       variant="ghost"
                       size="icon-sm"
+                      aria-label={`Remover ${item.product?.title ?? "produto"}`}
+                      disabled={blocked}
                       onClick={() => removeItem(item.storeProductId)}
                     >
                       <Trash2 className="size-4" />
@@ -486,20 +600,31 @@ export function CartPageClient() {
               </Card>
             ))}
           </div>
-          <Card className="h-fit bg-[#14251d] text-white">
+          <Card className="h-fit min-w-0 bg-[#14251d] text-white">
             <CardHeader>
               <CardTitle>Resumo</CardTitle>
             </CardHeader>
             <CardContent>
               <div className="flex justify-between text-sm text-white/70">
-                <span>{cart?.itemCount} itens</span>
+                <span aria-live="polite">
+                  {loading
+                    ? "Atualizando…"
+                    : cart?.itemCount === 1
+                      ? "1 item"
+                      : `${cart?.itemCount} itens`}
+                </span>
                 <span>{money(cart?.subtotal ?? 0)}</span>
               </div>
               <Button
-                asChild
+                asChild={!blocked && !unavailable}
+                disabled={blocked || unavailable}
                 className="mt-5 h-11 w-full rounded-full bg-[#f2ca7a] text-[#14251d] hover:bg-[#f7d992]"
               >
-                <Link href="/loja/checkout">Ir para checkout</Link>
+                {blocked || unavailable ? (
+                  "Finalizar compra"
+                ) : (
+                  <Link href="/loja/checkout">Finalizar compra</Link>
+                )}
               </Button>
             </CardContent>
           </Card>
@@ -510,19 +635,34 @@ export function CartPageClient() {
 }
 
 export function CheckoutPageClient() {
-  const [cart, setCart] = useState<CartPayload | null>(null)
+  const { cart, loading, error: cartError, request } = useStoreCart()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
-
-  useEffect(() => {
-    fetch("/api/store/cart", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((data: CartPayload) => setCart(data))
-      .catch(() => setCart({ items: [], subtotal: 0, itemCount: 0 }))
-  }, [])
+  const unavailable = cart?.items.some(
+    (item) => !item.product || item.quantity > item.product.availableQuantity,
+  )
+  if (loading || cartError || !cart?.items.length || unavailable) {
+    return (
+      <main className="mx-auto min-h-[70vh] max-w-5xl px-4 py-8 sm:px-6">
+        <h1 className="text-4xl font-black">Finalizar compra</h1>
+        {unavailable ? (
+          <p className="mt-6" role="alert">
+            O estoque mudou.{" "}
+            <Link className="underline" href="/loja/carrinho">
+              Revise o carrinho
+            </Link>{" "}
+            para continuar.
+          </p>
+        ) : (
+          <CartStatus error={cartError} loading={loading} refresh={() => void request()} />
+        )}
+      </main>
+    )
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (pending || !cart?.items.length || unavailable) return
     setPending(true)
     setError("")
     const form = new FormData(event.currentTarget)
@@ -552,10 +692,17 @@ export function CheckoutPageClient() {
         body: JSON.stringify(payload),
       })
       const data = (await response.json()) as { initPoint?: string; error?: string }
-      if (!response.ok || !data.initPoint) throw new Error(data.error ?? "Checkout indisponivel.")
+      if (!response.ok || !data.initPoint) {
+        setError(
+          data.error ||
+            "Não foi possível iniciar o pagamento. Confira o carrinho e tente novamente.",
+        )
+        setPending(false)
+        return
+      }
       window.location.assign(data.initPoint)
-    } catch (checkoutError) {
-      setError(checkoutError instanceof Error ? checkoutError.message : "Checkout indisponivel.")
+    } catch {
+      setError("Não foi possível abrir o pagamento. Confira sua conexão e tente novamente.")
       setPending(false)
     }
   }
@@ -564,10 +711,10 @@ export function CheckoutPageClient() {
     <main className="mx-auto grid min-h-[70vh] max-w-6xl gap-6 px-4 py-8 sm:px-6 lg:grid-cols-[1fr_360px]">
       <form
         onSubmit={submit}
-        className="space-y-5 rounded-[2rem] bg-white/85 p-5 shadow-xl shadow-[#14251d]/10"
+        className="min-w-0 space-y-5 rounded-[2rem] bg-white/85 p-5 shadow-xl shadow-[#14251d]/10"
       >
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#ce6d33]">
+          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#80401d]">
             Checkout
           </p>
           <h1 className="mt-2 font-[var(--font-mobile-display)] text-4xl font-black tracking-[-0.04em] text-[#14251d]">
@@ -575,54 +722,69 @@ export function CheckoutPageClient() {
           </h1>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Input name="name" placeholder="Nome completo" required className="h-11 rounded-xl" />
-          <Input
-            name="email"
-            type="email"
-            placeholder="Email"
-            required
-            className="h-11 rounded-xl"
-          />
-          <Input name="phone" placeholder="Telefone" className="h-11 rounded-xl" />
-          <Input name="zipCode" placeholder="CEP" required className="h-11 rounded-xl" />
-          <Input
-            name="street"
-            placeholder="Rua"
-            required
-            className="h-11 rounded-xl sm:col-span-2"
-          />
-          <Input name="number" placeholder="Numero" required className="h-11 rounded-xl" />
-          <Input name="complement" placeholder="Complemento" className="h-11 rounded-xl" />
-          <Input name="district" placeholder="Bairro" required className="h-11 rounded-xl" />
-          <Input name="city" placeholder="Cidade" required className="h-11 rounded-xl" />
-          <Input name="state" placeholder="UF" required maxLength={2} className="h-11 rounded-xl" />
+          {[
+            { name: "name", label: "Nome completo", autoComplete: "name" },
+            { name: "email", label: "E-mail", autoComplete: "email", type: "email" },
+            { name: "phone", label: "Telefone", autoComplete: "tel", type: "tel", optional: true },
+            { name: "zipCode", label: "CEP", autoComplete: "postal-code" },
+            { name: "street", label: "Rua", autoComplete: "address-line1" },
+            { name: "number", label: "Número" },
+            {
+              name: "complement",
+              label: "Complemento",
+              autoComplete: "address-line2",
+              optional: true,
+            },
+            { name: "district", label: "Bairro", autoComplete: "address-level3" },
+            { name: "city", label: "Cidade", autoComplete: "address-level2" },
+            { name: "state", label: "UF", autoComplete: "address-level1" },
+          ].map((field) => (
+            <label key={field.name} className="grid gap-1 text-sm font-medium text-[#14251d]">
+              <span>
+                {field.label}
+                {field.optional && <span className="font-normal text-[#5c6d61]"> (opcional)</span>}
+              </span>
+              <Input
+                name={field.name}
+                autoComplete={field.autoComplete}
+                type={field.type}
+                required={!field.optional}
+                maxLength={field.name === "state" ? 2 : undefined}
+                className="h-11 rounded-xl border-[#14251d]/30"
+              />
+            </label>
+          ))}
         </div>
-        {error ? <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+        {error ? (
+          <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">
+            {error}
+          </p>
+        ) : null}
         <Button
           disabled={pending || !cart?.items.length}
-          className="h-11 rounded-full bg-[#14251d] px-6"
+          className="h-11 rounded-full bg-[#14251d] px-6 text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
         >
           {pending ? "Criando pagamento..." : "Pagar com Mercado Pago"}
         </Button>
       </form>
-      <Card className="h-fit bg-[#14251d] text-white">
+      <Card className="h-fit min-w-0 bg-[#14251d] text-white">
         <CardHeader>
           <CardTitle>Resumo do pedido</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           {(cart?.items ?? []).map((item) => (
             <div key={item._id} className="flex justify-between gap-3 text-sm text-white/75">
-              <span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
                 {item.quantity}x {item.product?.title ?? "Produto"}
               </span>
-              <span>{money(item.lineTotal)}</span>
+              <span className="shrink-0">{money(item.lineTotal)}</span>
             </div>
           ))}
           <div className="border-t border-white/15 pt-3 text-lg font-black">
             Subtotal {money(cart?.subtotal ?? 0)}
           </div>
           <p className="text-xs text-white/55">
-            Frete calculado por regra fixa no backend no momento do pedido.
+            O frete será incluído no total exibido no Mercado Pago.
           </p>
         </CardContent>
       </Card>
@@ -705,9 +867,9 @@ function OrderDetails({ orderNumber, signedIn }: { orderNumber: string; signedIn
 
   return (
     <main className="mx-auto min-h-[70vh] max-w-3xl px-4 py-10 sm:px-6">
-      <Card className="bg-white/85">
+      <Card className="bg-white/85 text-[#14251d]">
         <CardHeader>
-          <CardTitle className="text-2xl">Pedido {orderNumber}</CardTitle>
+          <CardTitle className="text-2xl [overflow-wrap:anywhere]">Pedido {orderNumber}</CardTitle>
         </CardHeader>
         <CardContent>
           {publicOrder ? (
@@ -719,10 +881,10 @@ function OrderDetails({ orderNumber, signedIn }: { orderNumber: string; signedIn
               </div>
               {publicOrder.items.map((item) => (
                 <div key={item.title} className="flex justify-between text-sm">
-                  <span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     {item.quantity}x {item.title}
                   </span>
-                  <span>{money(item.total)}</span>
+                  <span className="shrink-0">{money(item.total)}</span>
                 </div>
               ))}
               <div className="border-t pt-4 text-xl font-black">
@@ -735,12 +897,20 @@ function OrderDetails({ orderNumber, signedIn }: { orderNumber: string; signedIn
               {error ? (
                 <div className="flex flex-wrap gap-2">
                   {!signedIn && (
-                    <Button asChild>
-                      <Link href="/sign-in">Entrar</Link>
+                    <Button
+                      asChild
+                      className="bg-[#14251d] text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
+                    >
+                      <Link
+                        href={`/sign-in?redirect_url=${encodeURIComponent("/loja/pedido/" + encodeURIComponent(orderNumber))}`}
+                      >
+                        Entrar
+                      </Link>
                     </Button>
                   )}
                   <Button
                     variant="outline"
+                    className="border-[#14251d]/20 dark:border-[#14251d]/20"
                     onClick={() => {
                       setError("")
                       setAttempt((n) => n + 1)
@@ -770,8 +940,11 @@ export function AccountOrdersClient() {
     return (
       <main className="mx-auto min-h-[70vh] max-w-3xl px-4 py-10 text-center">
         <h1 className="text-3xl font-black text-[#14251d]">Entre para ver seus pedidos</h1>
-        <Button asChild className="mt-5 rounded-full">
-          <Link href="/sign-in">Entrar</Link>
+        <Button
+          asChild
+          className="mt-5 rounded-full bg-[#14251d] text-white hover:bg-[#223a2d] [a]:hover:bg-[#223a2d]"
+        >
+          <Link href="/sign-in?redirect_url=%2Floja%2Fminha-conta">Entrar</Link>
         </Button>
       </main>
     )
@@ -785,7 +958,7 @@ export function AccountOrdersClient() {
       <div className="mt-6 space-y-3">
         {!orders && <p role="status">Consultando seus pedidos…</p>}
         {(orders ?? []).map((row) => (
-          <Card key={row.order.orderNumber} className="bg-white/85">
+          <Card key={row.order.orderNumber} className="bg-white/85 text-[#14251d]">
             <CardContent className="flex items-center justify-between gap-4 p-4">
               <div>
                 <Link
@@ -879,7 +1052,7 @@ export function StoreAdminPage() {
         </Button>
       </div>
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
-        <Card className="bg-white/85">
+        <Card className="bg-white/85 text-[#14251d]">
           <CardHeader>
             <CardTitle>Produtos do estoque</CardTitle>
           </CardHeader>
@@ -900,7 +1073,7 @@ export function StoreAdminPage() {
           </CardContent>
         </Card>
         <div className="space-y-6">
-          <Card className="bg-white/85">
+          <Card className="bg-white/85 text-[#14251d]">
             <CardHeader>
               <CardTitle>Editar vitrine</CardTitle>
             </CardHeader>
@@ -988,7 +1161,7 @@ export function StoreAdminPage() {
               )}
             </CardContent>
           </Card>
-          <Card className="bg-white/85">
+          <Card className="bg-white/85 text-[#14251d]">
             <CardHeader>
               <CardTitle>Pedidos recentes</CardTitle>
             </CardHeader>

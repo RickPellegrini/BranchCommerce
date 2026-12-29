@@ -155,6 +155,63 @@ it("rejeita armazenamento corrompido, data inválida e preferência futura", () 
     expect(planIntent()).toBeUndefined()
   }
 })
+it("atualiza o plano no cadastro sem perder os dados digitados ao trocar o link", async () => {
+  go("/dashboard?plano=hunter")
+  const view = render(createElement(Onboarding))
+  expect(screen.getByText("Branch Hunter")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Nome da empresa"), { target: { value: "Loja" } })
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "Vou começar do zero" } })
+  go("/dashboard?plan=gestao")
+  view.rerender(createElement(Onboarding))
+  expect(screen.getByText("Branch Gestão")).toBeTruthy()
+  expect(screen.queryByText("Branch Hunter")).toBeNull()
+  fireEvent.click(screen.getByText("Criar empresa e ver planos"))
+  expect(await screen.findByText(/Não foi possível criar/)).toBeTruthy()
+  expect(state.create).toHaveBeenCalledExactlyOnceWith({
+    name: "Loja",
+    profile: { name: "Ana", experience: "Vou começar do zero", selected: "gestao" },
+  })
+  expect(state.checkout).not.toHaveBeenCalled()
+})
+
+it("não grava a preferência se a hora de validade acabar durante o cadastro", async () => {
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  try {
+    go("/sign-up?plano=hunter")
+    rememberPlan()
+    go("/dashboard")
+    render(createElement(Onboarding))
+    expect(screen.getByText("Branch Hunter")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Nome da empresa"), { target: { value: "Loja" } })
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Vou começar do zero" } })
+    clock.mockReturnValue(now + 3600000)
+    fireEvent.click(screen.getByText("Criar empresa e ver planos"))
+    expect(await screen.findByText(/Não foi possível criar/)).toBeTruthy()
+    expect(state.create).toHaveBeenCalledExactlyOnceWith({
+      name: "Loja",
+      profile: { name: "Ana", experience: "Vou começar do zero", selected: undefined },
+    })
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it("atualiza o destaque da assinatura ao navegar sem recarregar e rejeita planos ambíguos", () => {
+  const props = { organizationId: "org" as Id<"organizations">, name: "Loja" }
+  go("/assinatura?plan=hunter")
+  const view = render(createElement(Subscription, props))
+  const choice = () => screen.getByText("Sua escolha").closest("section")?.textContent
+  expect(choice()).toContain("Branch Hunter")
+  go("/assinatura?plano=mentoria")
+  view.rerender(createElement(Subscription, props))
+  expect(choice()).toContain("Mentoria Seller Growth")
+  go("/assinatura?plan=gestao&plano=mentoria")
+  view.rerender(createElement(Subscription, props))
+  expect(screen.queryByText("Sua escolha")).toBeNull()
+  expect(state.checkout).not.toHaveBeenCalled()
+})
+
 it("mostra o plano do link sem cobrar e usa exclusivamente o plano escolhido no checkout", async () => {
   const organizationId = "org" as Id<"organizations">
   go("/sign-up?plano=hunter")

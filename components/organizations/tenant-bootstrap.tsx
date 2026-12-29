@@ -1,6 +1,6 @@
 "use client"
 
-import { useAuth } from "@clerk/nextjs"
+import { useUser } from "@clerk/nextjs"
 import { usePathname } from "next/navigation"
 import { useAction, useConvexAuth, useMutation } from "convex/react"
 import { useEffect, useRef } from "react"
@@ -8,38 +8,39 @@ import { useEffect, useRef } from "react"
 import { api } from "@/convex/_generated/api"
 
 export function TenantBootstrap() {
-  const { isLoaded, isSignedIn, userId } = useAuth()
+  const { user } = useUser()
+  const email = user?.primaryEmailAddress
+  const identity =
+    user && email?.verification?.status === "verified" ? user.id + ":" + email.id : null
   const { isAuthenticated: isConvexAuthenticated } = useConvexAuth()
   const confirm = useAction(api.verifiedIdentity.confirm)
-  const admin = usePathname()?.startsWith("/admin")
+  const pathname = usePathname()
+  const admin = pathname === "/admin" || pathname?.startsWith("/admin/")
   const acceptPendingInvitations = useMutation(api.organizations.acceptPendingInvitations)
-  const bootstrappedUserIdRef = useRef<string | null>(null)
+  const completed = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn || !isConvexAuthenticated || !userId) {
-      bootstrappedUserIdRef.current = null
+    if (!isConvexAuthenticated || !identity) {
+      completed.current = null
       return
     }
-    if (admin || bootstrappedUserIdRef.current === userId) return
+    if (admin || completed.current === identity) return
 
-    bootstrappedUserIdRef.current = userId
+    // A result from an earlier account or route must not act on the new session.
+    let current = true
     void confirm({})
       .then(async (verified) => {
-        if (verified && bootstrappedUserIdRef.current === userId) await acceptPendingInvitations()
-        else if (bootstrappedUserIdRef.current === userId) bootstrappedUserIdRef.current = null
+        if (!verified || !current) return
+        await acceptPendingInvitations()
+        if (current) completed.current = identity
       })
       .catch(() => {
-        bootstrappedUserIdRef.current = null
+        // Leave the identity unconfirmed so a reconnect can retry.
       })
-  }, [
-    admin,
-    confirm,
-    acceptPendingInvitations,
-    isConvexAuthenticated,
-    isLoaded,
-    isSignedIn,
-    userId,
-  ])
+    return () => {
+      current = false
+    }
+  }, [admin, confirm, acceptPendingInvitations, isConvexAuthenticated, identity])
 
   return null
 }

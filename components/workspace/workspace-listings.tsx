@@ -1,5 +1,5 @@
 "use client"
-import { settingsHref } from "@/lib/tenant/navigation"
+import { allowedPage, settingsHref } from "@/lib/tenant/navigation"
 import { HelpHint } from "./help-hint"
 import Link from "next/link"
 import { useEffect, useState } from "react"
@@ -485,9 +485,13 @@ export function WorkspaceListings({
             {defaults?.length === 0 && (
               <p className="mt-2 text-sm text-muted-foreground">
                 Para preencher embalagem, imposto e custo Flex automaticamente,{" "}
-                <Link className="underline text-primary" href={settingsHref("custos")}>
-                  configure os custos padrão da empresa
-                </Link>
+                {allowedPage(current.membership.role, "settings") ? (
+                  <Link className="underline text-primary" href={settingsHref("custos")}>
+                    configure os custos padrão da empresa
+                  </Link>
+                ) : (
+                  "peça ao administrador que configure os custos padrão da empresa"
+                )}
                 .
               </p>
             )}

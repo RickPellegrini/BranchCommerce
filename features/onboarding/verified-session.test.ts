@@ -10,11 +10,23 @@ import { TenantBootstrap } from "@/components/organizations/tenant-bootstrap"
 const auth = vi.hoisted(() => ({
   id: "a",
   path: "/admin/assinaturas",
+  verified: true,
   accept: vi.fn(),
   confirm: vi.fn(),
 }))
 vi.mock("next/navigation", () => ({ usePathname: () => auth.path }))
 vi.mock("@clerk/nextjs", () => ({
+  useUser: () => ({
+    isLoaded: true,
+    isSignedIn: !!auth.id,
+    user: {
+      id: auth.id,
+      primaryEmailAddress: {
+        id: "email-" + auth.id,
+        verification: { status: auth.verified ? "verified" : "unverified" },
+      },
+    },
+  }),
   useAuth: () => ({ userId: auth.id, isLoaded: true, isSignedIn: !!auth.id }),
 }))
 vi.mock("convex/react", () => ({
@@ -29,6 +41,7 @@ const panel = () => createElement(AdminLayout, null, "Painel")
 beforeEach(() => {
   vi.useFakeTimers()
   auth.id = "a"
+  auth.verified = true
   auth.path = "/admin/assinaturas"
   auth.confirm.mockReset().mockResolvedValue(true)
   auth.accept.mockReset()
@@ -77,6 +90,85 @@ it("suspende a confirmação em segundo plano e confirma ao voltar e ao trocar d
   expect(screen.getByRole("alert")).toBeTruthy()
   expect(auth.confirm).toHaveBeenCalledTimes(3)
 })
+it.each(["/administrativo", "/administrativo/contratos"])(
+  "confirma convites ao entrar em %s e mantém o Super Admin separado",
+  async (path) => {
+    auth.path = "/admin"
+    const view = render(createElement(TenantBootstrap))
+    auth.path = "/admin/organizacoes"
+    view.rerender(createElement(TenantBootstrap))
+    await act(async () => {})
+    expect(auth.confirm).not.toHaveBeenCalled()
+    expect(auth.accept).not.toHaveBeenCalled()
+    auth.path = path
+    view.rerender(createElement(TenantBootstrap))
+    await act(async () => {})
+    expect(auth.confirm).toHaveBeenCalledOnce()
+    expect(auth.accept).toHaveBeenCalledOnce()
+    auth.path = "/dashboard"
+    view.rerender(createElement(TenantBootstrap))
+    await act(async () => {})
+    expect(auth.accept).toHaveBeenCalledOnce()
+  },
+)
+
+it("reavalia os convites ao verificar o e-mail sem sair da conta", async () => {
+  auth.path = "/dashboard"
+  auth.verified = false
+  auth.confirm.mockResolvedValue(false)
+  const view = render(createElement(TenantBootstrap))
+  await act(async () => {})
+  expect(auth.accept).not.toHaveBeenCalled()
+  auth.verified = true
+  auth.confirm.mockResolvedValue(true)
+  view.rerender(createElement(TenantBootstrap))
+  await act(async () => {})
+  expect(auth.accept).toHaveBeenCalledOnce()
+})
+
+it("ignora o retorno de uma verificação pendente ao entrar no Super Admin", async () => {
+  auth.path = "/dashboard"
+  let finish!: (verified: boolean) => void
+  auth.confirm.mockReturnValueOnce(
+    new Promise<boolean>((resolve) => {
+      finish = resolve
+    }),
+  )
+  const view = render(createElement(TenantBootstrap))
+  auth.path = "/admin/simulador"
+  view.rerender(createElement(TenantBootstrap))
+  await act(async () => finish(true))
+  expect(auth.accept).not.toHaveBeenCalled()
+  auth.path = "/dashboard"
+  view.rerender(createElement(TenantBootstrap))
+  await act(async () => {})
+  expect(auth.accept).toHaveBeenCalledOnce()
+})
+
+it("não perde os convites da nova conta se a verificação antiga falhar tarde", async () => {
+  auth.path = "/dashboard"
+  let rejectOld!: (e: Error) => void
+  let resolveNew!: (verified: boolean) => void
+  auth.confirm
+    .mockReturnValueOnce(
+      new Promise<boolean>((_, reject) => {
+        rejectOld = reject
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveNew = resolve
+      }),
+    )
+  const view = render(createElement(TenantBootstrap))
+  auth.id = "b"
+  view.rerender(createElement(TenantBootstrap))
+  await act(async () => rejectOld(new Error("offline")))
+  expect(auth.accept).not.toHaveBeenCalled()
+  await act(async () => resolveNew(true))
+  expect(auth.accept).toHaveBeenCalledOnce()
+})
+
 it("só aceita convites depois de confirmar o titular da sessão atual", async () => {
   auth.path = "/dashboard"
   auth.confirm.mockResolvedValueOnce(false)

@@ -38,9 +38,9 @@ export function rememberPlan(params?: PlanQuery) {
   }
 }
 
-export function planIntent(): Plan | undefined {
+export function planIntent(params?: PlanQuery): Plan | undefined {
   if (typeof window === "undefined") return
-  const explicit = queryPlan()
+  const explicit = queryPlan(params)
   if (explicit !== undefined) return explicit ?? undefined
   try {
     const item = JSON.parse(sessionStorage.getItem(key) ?? "null")

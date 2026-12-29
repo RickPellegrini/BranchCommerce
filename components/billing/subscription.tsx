@@ -1,5 +1,6 @@
 "use client"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { useUser } from "@clerk/nextjs"
 
 import type { FunctionReturnType } from "convex/server"
@@ -125,7 +126,7 @@ export function Subscription({
   const checkout = useAction(api.billing.checkout)
   const confirm = useAction(api.verifiedIdentity.confirm)
   const trial = useMutation(api.billing.startTrial)
-  const [fromLink] = useState(() => planIntent())
+  const fromLink = planIntent(useSearchParams() ?? undefined)
   const [coupon, setCoupon] = useState("")
   const mounted = useRef<Id<"organizations"> | null>(null)
   useEffect(() => {
