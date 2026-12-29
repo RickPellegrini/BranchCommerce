@@ -476,6 +476,7 @@ export function Workspace({
             canFinance &&
             activePage !== "home" &&
             activePage !== "settings" &&
+            !(activePage === "finance" && financeTab === "summary") &&
             !switching && (
               <PayableNotice
                 key={`due:${organizationId}`}

@@ -38,6 +38,13 @@ export const cardInput = {
   budgetCents: v.optional(v.number()),
 }
 export const cardsTables = {
+  // Statements settled before tracking started. Never a payable or a cash movement.
+  cardPaymentHistory: defineTable({
+    ...card,
+    month: v.string(),
+    payments: v.array(v.number()),
+    actor: v.string(),
+  }).index("by_organizationId_and_cardId_and_month", ["organizationId", "cardId", "month"]),
   cardLineCorrections: defineTable({
     ...org,
     actor: v.string(),

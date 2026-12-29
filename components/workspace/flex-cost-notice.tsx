@@ -1,6 +1,5 @@
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
 import type { SalesStatement } from "@/lib/finance/dre-statement"
-import { formatCurrency } from "@/lib/finance/calculations"
 
 export function FlexCostNotice({
   summary,
@@ -30,19 +29,10 @@ export function FlexCostNotice({
       )}
       {missingFlexCredits > 0 && (
         <p>
-          {missingFlexCredits === 1
-            ? "1 envio Flex aguarda"
-            : missingFlexCredits + " envios Flex aguardam"}{" "}
-          confirmação do crédito do Mercado Livre. Em Resultado e custos, filtre por “Crédito Flex
-          pendente” e abra os detalhes da venda.
-        </p>
-      )}
-      {statement.beforeCredit && (
-        <p>
-          <strong>
-            Resultado antes do crédito Flex · {formatCurrency(statement.beforeCredit.profit)}
-          </strong>
-          . O custo da transportadora já foi descontado. A DRE aguarda a confirmação do crédito.
+          O Mercado Livre ainda precisa confirmar quanto repassa pelo frete de{" "}
+          {missingFlexCredits === 1 ? "1 envio" : missingFlexCredits + " envios"}.
+          {statement.beforeCredit &&
+            " O custo da transportadora já foi descontado. Se houver repasse, o resultado aumenta."}
         </p>
       )}
     </>

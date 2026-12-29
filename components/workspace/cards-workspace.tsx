@@ -41,6 +41,7 @@ import { reconciliationSummary } from "@/lib/finance/statement-reconciliation"
 import { formatReais, useBusinessDay } from "./payable-notice"
 import { Button } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
+import { CardPaidHistory } from "./card-paid-history"
 import "./cards.css"
 
 type Overview = FunctionReturnType<typeof api.cards.overview>
@@ -756,6 +757,9 @@ function Panel({
             </article>
           )}
         </>
+      )}
+      {finance && card.ownership === "business" && card.payer === "company" && (
+        <CardPaidHistory key={card._id} card={card} today={today} />
       )}
       {canAdd && <Subscriptions card={card} />}
       <details className="cc-panel cc-settings">

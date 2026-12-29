@@ -1,27 +1,25 @@
 "use client"
 import { routes, settingsHref } from "@/lib/tenant/navigation"
-import { HomeResults } from "./home-results"
+import { ResultsOverview } from "./home-results"
+import { RevenueChart } from "./revenue-chart"
+import { RevenueCosts } from "./revenue-costs"
+import "./revenue.css"
 import { SalesReconciliation } from "./sales-reconciliation"
 import { OrderAudit } from "./order-audit"
 import { FlexCostNotice } from "./flex-cost-notice"
 import { DrePanel } from "./dre-panel"
 import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
-import { HelpHint } from "./help-hint"
 import { Fragment, useEffect, useState } from "react"
 import Link from "next/link"
 import {
-  RefreshCw,
+  SlidersHorizontal,
   TrendingUp,
   ShoppingBag,
-  Receipt,
   ChevronDown,
   ChevronRight,
-  ChartNoAxesCombined,
-  ChartPie,
   Trophy,
   CircleCheck,
   CircleAlert,
-  Wallet,
 } from "lucide-react"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
@@ -49,7 +47,9 @@ function RevenueNotice({
   statement,
   home,
   canConfigure,
+  showFreight,
 }: {
+  showFreight?: () => void
   summary: WorkspaceSalesSummary
   statement: SalesStatement
   home: boolean
@@ -64,6 +64,19 @@ function RevenueNotice({
   const sync = !summary.complete || !summary.monetaryComplete || !financial.complete
   const pending = profit == null
   if (home && !pending) return null
+  if (statement.beforeCredit)
+    return (
+      <section aria-label="Conferência do resultado" className="rv-freight">
+        <FlexCostNotice summary={summary} statement={statement} />
+        {home ? (
+          <Link href={routes.finance + "?month=" + month}>Ver vendas</Link>
+        ) : (
+          <Button type="button" size="sm" variant="outline" onClick={showFreight}>
+            Conferir frete
+          </Button>
+        )}
+      </section>
+    )
   const otherCosts = missingCosts
     .map((item) => item.label)
     .filter((label) => !(label === "Mercadorias" && uncovered > 0) && !conflicts.includes(label))
@@ -197,7 +210,7 @@ function RevenuePeriod({
   const [filter, setFilter] = useState("")
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [view, setView] = useState<"sales" | "ranking">("sales")
+  const [view, setView] = useState<"sales" | "ranking" | "costs">("sales")
   const [rankingMode, setRankingMode] = useState<"units" | "abc">("units")
   useEffect(() => {
     const controller = new AbortController()
@@ -244,24 +257,20 @@ function RevenuePeriod({
     ) ?? []
   const costs = useQuery(api.finance.getSaleCosts, { organizationId, month })
   const [statusFilter, setStatusFilter] = useState("all")
-  const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
-  const { chartDays, breakdown, known, total, profit, margin, beforeCredit } = statement
-  const displayedCosts = beforeCredit
-    ? breakdown.map((row) =>
-        row.value == null
-          ? { ...row, value: beforeCredit.logistics, source: "Antes do crédito Flex" }
-          : row,
-      )
-    : breakdown
-  const shownMargin = beforeCredit?.margin ?? margin
-  const shownProfit = beforeCredit?.profit ?? profit
-  const peak = Math.max(
-    1,
-    ...chartDays.flatMap((d) => [d.cost ?? d.charges ?? 0, Math.abs(d.profit ?? 0)]),
-  )
-  const day = chartDays.find((d) => d.date === selectedDay)
+  function showFreight() {
+    setView("sales")
+    setPage(0)
+    setFilter("")
+    setStatusFilter("flex-credit")
+    setExpanded(null)
+    requestAnimationFrame(() => {
+      const target = document.getElementById("rv-shipping-filter")
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView?.({ block: "center" })
+    })
+  }
   const filteredSales = sales.filter(
     (r) =>
       statusFilter === "all" ||
@@ -295,51 +304,29 @@ function RevenuePeriod({
     setError("")
     setAttempt((x) => x + 1)
   }
-  if (home)
-    return (
-      <HomeResults
-        month={month}
-        onMonthChange={onMonthChange}
-        summary={costs !== undefined ? summary : null}
-        statement={statement}
-        refresh={refresh}
-        error={error}
-        canConfigure={canConfigure}
-      >
-        {summary && costs !== undefined && (
-          <RevenueNotice summary={summary} statement={statement} home canConfigure={canConfigure} />
-        )}
-      </HomeResults>
-    )
-  const stats = [
-    {
-      title: beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas",
-      value: money(shownProfit),
-      icon: TrendingUp,
-    },
-    {
-      title: beforeCredit ? "Margem antes do crédito Flex" : "Margem das vendas",
-      value: shownMargin == null ? "Indisponível" : shownMargin.toFixed(1).replace(".", ",") + "%",
-      icon: TrendingUp,
-    },
-    {
-      title: beforeCredit
-        ? "Custos antes do crédito Flex"
-        : total == null
-          ? "Custos conhecidos (parcial)"
-          : "Custos totais",
-      value: breakdown.some((d) => d.value != null)
-        ? money(beforeCredit?.total ?? total ?? known)
-        : "Indisponível",
-      icon: Receipt,
-    },
-    {
-      title: "Pedidos completos",
-      value: financial?.completed?.toLocaleString("pt-BR") ?? "Indisponível",
-      icon: ShoppingBag,
-    },
-    { title: "Faturamento (entregues)", value: money(financial?.gross), icon: Receipt },
-  ]
+  const overview = (
+    <ResultsOverview
+      finance={!home}
+      month={month}
+      onMonthChange={onMonthChange}
+      summary={costs !== undefined ? summary : null}
+      statement={statement}
+      refresh={refresh}
+      error={error}
+      canConfigure={canConfigure}
+    >
+      {summary && costs !== undefined && (
+        <RevenueNotice
+          summary={summary}
+          statement={statement}
+          home={home}
+          canConfigure={canConfigure}
+          showFreight={showFreight}
+        />
+      )}
+    </ResultsOverview>
+  )
+  if (home) return overview
   if (dre) {
     return error ? (
       <p className="bc-alert error">{error}</p>
@@ -377,274 +364,24 @@ function RevenuePeriod({
     )
   }
   return (
-    <div className="bc-stack">
-      <div className="bc-row bc-between">
-        <p className="bc-subtle">
-          {summary
-            ? `Mercado Livre · atualizado ${new Date(summary.fetchedAt).toLocaleString("pt-BR")}`
-            : "Mercado Livre"}
-        </p>
-        <Button size="sm" variant="outline" onClick={refresh}>
-          <RefreshCw size={15} /> Atualizar
-        </Button>
-      </div>
-      {summary && costs !== undefined && (
-        <RevenueNotice
-          summary={summary}
-          statement={statement}
-          home={home}
-          canConfigure={canConfigure}
-        />
-      )}
-      {error ? (
-        <div className="bc-empty">
-          <ShoppingBag size={28} />
-          <strong>Vendas indisponíveis</strong>
-          <p role="alert">{error}</p>
-          <Link className="bc-button bc-button-outline" href="/mercado-livre?tab=listings">
-            Configurar custos em Anúncios
-          </Link>
-          {canConfigure ? (
-            <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
-              Ver integração
-            </Link>
-          ) : (
-            <p>Peça ao administrador da empresa que confira a integração com o Mercado Livre.</p>
-          )}
-        </div>
-      ) : !summary ? (
-        <p className="p-4 bc-subtle">Consultando vendas do período…</p>
-      ) : (
-        <div className="min-w-0 space-y-5">
-          <div className="bc-revenue-kpis">
-            {stats.map((stat, index) => (
-              <div
-                key={stat.title}
-                className={`bc-kpi bc-overview-kpi tone-${["green", "teal", "rose", "amber", "purple"][index]}`}
-              >
-                <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-                  {stat.title}
-                  <span className="bc-kpi-icon">
-                    <stat.icon size={19} />
-                  </span>
-                </div>
-                <strong className="mt-3 block tabular-nums">{stat.value}</strong>
-              </div>
-            ))}
+    <>
+      {overview}
+      {summary && costs !== undefined && !error && (
+        <div className="rv-body">
+          <div className="rv-charts">
+            <RevenueChart statement={statement} month={month} />
+            <RevenueCosts statement={statement} />
           </div>
           <SalesReconciliation summary={summary}>
             <OrderAudit summary={summary} />
           </SalesReconciliation>
-          {summary.outcomes &&
-            (summary.outcomes.pendingOrders > 0 || summary.outcomes.losses.length > 0) && (
-              <section className="bc-panel space-y-3">
-                {summary.outcomes.pendingOrders > 0 && (
-                  <div>
-                    <div className="bc-help-title">
-                      <h2 className="font-semibold">
-                        Aguardando entrega ({summary.outcomes.pendingOrders})
-                      </h2>
-                      <HelpHint label="Aguardando entrega">
-                        O resultado desses pedidos só entra no realizado após a entrega.
-                      </HelpHint>
-                    </div>
-                    <p>
-                      {summary.outcomes.pending == null
-                        ? "Estimativa pendente de custos ou sincronização."
-                        : "Resultado estimado de " + money(summary.outcomes.pending)}
-                    </p>
-                    <p className="bc-subtle">
-                      Esses pedidos ficam fora do resultado realizado até a entrega.
-                    </p>
-                  </div>
-                )}
-                {summary.outcomes.losses.length > 0 && (
-                  <details open>
-                    <summary className="cursor-pointer font-semibold text-red-700 dark:text-red-400">
-                      Anúncios com prejuízo nas entregas ({summary.outcomes.losses.length})
-                    </summary>
-                    {summary.outcomes.losses.map((loss) => (
-                      <div key={loss.id} className="bc-row bc-between py-2 gap-3">
-                        <span className="min-w-0 break-words">
-                          {loss.title} · {loss.id}
-                        </span>
-                        <strong className="shrink-0 text-red-700 dark:text-red-400">
-                          {money(loss.profit)}
-                        </strong>
-                      </div>
-                    ))}
-                  </details>
-                )}
-                <p className="bc-subtle">
-                  Valores antes de outras despesas. Os alertas consideram anúncios com custos
-                  completos e sem rateio entre produtos.
-                </p>
-              </section>
-            )}
-          {summary.paid === 0 && (
-            <p className="text-sm text-muted-foreground">
-              Nenhum pedido pago foi retornado neste mês. Se esperava vendas, confira a conta
-              conectada.
-            </p>
-          )}
-          <div className="bc-overview-grid">
-            <section className="bc-panel">
-              <h2 className="font-semibold bc-section-heading">
-                <span className="bc-section-icon">
-                  <ChartNoAxesCombined size={17} />
-                </span>
-                Evolução de custos e resultado
-              </h2>
-              <p className="bc-subtle">
-                Por dia de criação do pedido entregue. Verde: resultado positivo; vermelho:
-                prejuízo.
-              </p>
-              <div className="bc-finance-chart" aria-label="Gráfico de custos e resultado diário">
-                {chartDays.map((d) => (
-                  <button
-                    type="button"
-                    key={d.date}
-                    onClick={() => setSelectedDay(d.date)}
-                    title={d.date + ": custo " + money(d.cost) + ", resultado " + money(d.profit)}
-                    aria-label={d.date + ": " + money(d.profit)}
-                  >
-                    <div className="bar-pair">
-                      <span
-                        style={{
-                          height: ((d.cost ?? d.charges ?? 0) / peak) * 100 + "%",
-                          background: d.cost === null ? "#9aa4a3" : "#b38b47",
-                        }}
-                      />
-                      <span
-                        style={{
-                          height: (Math.abs(d.profit ?? 0) / peak) * 100 + "%",
-                          background: (d.profit ?? 0) < 0 ? "#bc5757" : "#61964c",
-                        }}
-                      />
-                    </div>
-                    <small className="bc-subtle">
-                      {Number(d.date.slice(8)) % 5 === 1 ? d.date.slice(8) : ""}
-                    </small>
-                  </button>
-                ))}
-              </div>
-              <p className="bc-subtle mt-3">
-                O cinza indica apenas tarifas + frete conhecidos. Resultado diário exige custos
-                diários registrados.
-              </p>
-              {day && (
-                <div className="bc-row bc-between mt-3">
-                  <strong>
-                    {day.date.slice(8)}/{day.date.slice(5, 7)}
-                  </strong>
-                  <span>Custos {money(day.cost)}</span>
-                  <span>Resultado {money(day.profit)}</span>
-                </div>
-              )}
-              <details className="mt-4">
-                <summary className="cursor-pointer">Ver apuração diária</summary>
-                <div className="bc-table-wrap">
-                  <table className="bc-table">
-                    <thead>
-                      <tr>
-                        <th>Dia</th>
-                        <th>Custos</th>
-                        <th>Resultado</th>
-                        <th>Margem</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {chartDays.map((d) => (
-                        <tr key={d.date}>
-                          <td>
-                            {d.date.slice(8)}/{d.date.slice(5, 7)}
-                          </td>
-                          <td>{money(d.cost)}</td>
-                          <td>{money(d.profit)}</td>
-                          <td>
-                            {d.profit != null && d.gross
-                              ? ((d.profit / d.gross) * 100).toFixed(1).replace(".", ",") + "%"
-                              : "—"}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
-            </section>
-            <section className="bc-panel bc-cost-card">
-              <div className="bc-panel-title">
-                <h2 className="bc-section-heading">
-                  <span className="bc-section-icon">
-                    <ChartPie size={17} />
-                  </span>
-                  Composição dos custos
-                </h2>
-                <p>Pedidos pagos e entregues</p>
-              </div>
-              <div className="bc-cost-list">
-                {displayedCosts.map((d) => (
-                  <div key={d.label}>
-                    <div className="bc-row bc-between">
-                      <span>
-                        {d.label} <small className="bc-subtle">· {d.source}</small>
-                      </span>
-                      <strong>{money(d.value)}</strong>
-                    </div>
-                    {d.value != null && financial?.gross ? (
-                      <div className="bc-cost-track">
-                        <div
-                          style={{
-                            width: Math.min(100, (d.value / financial.gross) * 100) + "%",
-                            background: d.color,
-                          }}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-                <div className="bc-row bc-between">
-                  <span>
-                    {beforeCredit ? "Subtotal antes do crédito Flex" : "Subtotal conhecido"}
-                  </span>
-                  <strong>
-                    {breakdown.some((d) => d.value != null)
-                      ? money(beforeCredit?.total ?? known)
-                      : "Indisponível"}
-                  </strong>
-                </div>
-                <div className="bc-cost-result">
-                  <span>
-                    {beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas"}
-                  </span>
-                  <strong>{money(shownProfit)}</strong>
-                  <p className="bc-subtle">
-                    Não é conciliação de repasses nem DRE. Inclui somente custos informados e
-                    valores confirmados pelo Mercado Livre.
-                  </p>
-                </div>
-              </div>
-            </section>
-          </div>
-          <SaleCostPanel
-            productCosts={summary.productCosts}
-            organizationId={organizationId}
-            month={month}
-            costs={costs ?? []}
-          />
-          <ShippingValidation
-            key={organizationId + month}
-            organizationId={organizationId}
-            month={month}
-          />
           {financial && !financial.complete && (
             <p className="bc-alert">
               Não foi possível verificar todos os envios. {financial.verified} entregas confirmadas;
               totais completos não estimados.
             </p>
           )}
-          <div className="bc-tabs">
+          <div className="bc-tabs" role="group" aria-label="Detalhes do período">
             <button type="button" aria-pressed={view === "sales"} onClick={() => setView("sales")}>
               <ShoppingBag size={17} /> Vendas detalhadas
             </button>
@@ -655,6 +392,40 @@ function RevenuePeriod({
             >
               <TrendingUp size={17} /> Ranking e Curva ABC
             </button>
+            <button type="button" aria-pressed={view === "costs"} onClick={() => setView("costs")}>
+              <SlidersHorizontal size={17} /> Custos e fretes
+            </button>
+          </div>
+          <div hidden={view !== "costs"}>
+            <div className="bc-stack">
+              <div className="bc-row">
+                <Link
+                  className="bc-button bc-button-outline bc-button-size-sm"
+                  href="/mercado-livre?tab=listings"
+                >
+                  Configurar custos em Anúncios
+                </Link>
+                {canConfigure && (
+                  <Link
+                    className="bc-button bc-button-outline bc-button-size-sm"
+                    href={settingsHref("custos")}
+                  >
+                    Ver custos padrão
+                  </Link>
+                )}
+              </div>
+              <SaleCostPanel
+                productCosts={summary.productCosts}
+                organizationId={organizationId}
+                month={month}
+                costs={costs ?? []}
+              />
+              <ShippingValidation
+                key={organizationId + month}
+                organizationId={organizationId}
+                month={month}
+              />
+            </div>
           </div>
           {view === "ranking" && (
             <div className="bc-panel">
@@ -749,13 +520,7 @@ function RevenuePeriod({
           )}
           {view === "sales" && (
             <div className="bc-panel bc-table-wrap">
-              <h3 className="mb-3 font-semibold bc-section-heading">
-                <span className="bc-section-icon">
-                  <Wallet size={17} />
-                </span>
-                Detalhamento das vendas
-              </h3>
-              <div className="bc-row mb-3">
+              <div className="rv-search">
                 <Input
                   value={filter}
                   onChange={(e) => {
@@ -766,6 +531,7 @@ function RevenuePeriod({
                   aria-label="Buscar vendas"
                 />
                 <select
+                  id="rv-shipping-filter"
                   aria-label="Situação do envio"
                   value={statusFilter}
                   onChange={(e) => {
@@ -776,7 +542,7 @@ function RevenuePeriod({
                   <option value="all">Todos os pagos</option>
                   <option value="delivered">Completos (entregues)</option>
                   <option value="other">Outros / não verificados</option>
-                  <option value="flex-credit">Crédito Flex pendente</option>
+                  <option value="flex-credit">Frete a confirmar</option>
                   <option value="no-cost">Sem custo de compra</option>
                 </select>
                 <span className="bc-subtle">
@@ -918,7 +684,8 @@ function RevenuePeriod({
                                       : money(financial?.orders[r.id]?.freight)}
                                   </strong>
                                   <p className="bc-subtle">
-                                    Frete total do envio; não duplicado quando compartilhado.
+                                    O frete entra uma vez por envio, mesmo em pedidos
+                                    compartilhados.
                                   </p>
                                 </div>
                               </div>
@@ -939,7 +706,7 @@ function RevenuePeriod({
                                 <strong>{money(summary.productCosts?.details[r.id]?.taxes)}</strong>
                               </div>
                               <div className="bc-row bc-between">
-                                <span>Custo próprio Flex / Turbo</span>
+                                <span>Custo da entrega própria</span>
                                 <strong>
                                   {financial?.orders[r.id]?.shared
                                     ? "Compartilhado"
@@ -947,7 +714,7 @@ function RevenuePeriod({
                                         summary.productCosts?.details[r.id]?.contract != null &&
                                         summary.productCosts.details[r.id].credit == null
                                       ? money(summary.productCosts.details[r.id].contract) +
-                                        " antes do crédito"
+                                        " · repasse a confirmar"
                                       : money(summary.productCosts?.details[r.id]?.flex)}
                                 </strong>
                               </div>
@@ -973,7 +740,7 @@ function RevenuePeriod({
                                           shipmentId: r.shipmentId,
                                           credit: raw === "" ? null : Number(raw),
                                         })
-                                        setCreditStatus("Crédito atualizado. Recalculando…")
+                                        setCreditStatus("Repasse atualizado. Recalculando…")
                                         setAttempt((n) => n + 1)
                                         setCreditStatus("")
                                       } catch {
@@ -984,7 +751,7 @@ function RevenuePeriod({
                                     }}
                                   >
                                     <label>
-                                      Crédito Flex confirmado por envio (R$)
+                                      Repasse de frete do Mercado Livre (R$)
                                       <Input
                                         type="number"
                                         min="0"
@@ -997,18 +764,18 @@ function RevenuePeriod({
                                       />
                                     </label>
                                     <small>
-                                      Contrato bruto ·{" "}
+                                      Valor da transportadora ·{" "}
                                       {money(summary.productCosts?.details[r.id]?.contract)}.
-                                      Informe 0 se não houve crédito. Em branco mantém pendente.
-                                      Aplica-se uma vez ao envio inteiro.
+                                      Informe 0 se não houve repasse. Deixe em branco se ainda não
+                                      souber. Aplica-se uma vez ao envio inteiro.
                                     </small>
                                     <Button type="submit" size="sm">
-                                      Salvar crédito
+                                      Salvar repasse
                                     </Button>
                                     <span role="status">{creditStatus}</span>
                                   </form>
                                 ) : (
-                                  <p>Consulta de crédito Flex indisponível. Resultado pendente.</p>
+                                  <p>Não foi possível consultar o repasse deste envio.</p>
                                 ))}
                               <div className="bc-row bc-between">
                                 <span>Resultado estimado antes de outras despesas</span>
@@ -1045,6 +812,6 @@ function RevenuePeriod({
           </Link>
         </div>
       )}
-    </div>
+    </>
   )
 }

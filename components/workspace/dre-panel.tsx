@@ -421,7 +421,7 @@ export function DrePanel({
                     {x.source}
                     {statement.beforeCredit && x.label === "Logística própria Flex / Turbo" && (
                       <span className="block">
-                        {money(statement.beforeCredit.logistics)} antes do crédito Flex
+                        {money(statement.beforeCredit.logistics)} com repasse de frete a confirmar
                       </span>
                     )}
                   </td>

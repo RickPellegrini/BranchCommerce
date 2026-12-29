@@ -137,6 +137,19 @@ export function WorkspaceFinance({
         onMonthChange={setMonth}
       />
     )
+  if (tab === "summary")
+    return (
+      <div className="rv-page">
+        <h1>{financeTitles[tab]}</h1>
+        <WorkspaceRevenue
+          organizationId={organizationId}
+          month={month}
+          home={false}
+          canConfigure={canConfigure}
+          onMonthChange={setMonth}
+        />
+      </div>
+    )
   if (tab === "payables") {
     return (
       <WorkspacePayables
@@ -162,9 +175,7 @@ export function WorkspaceFinance({
           <p className="mt-1 text-sm text-muted-foreground">
             {tab === "cash"
               ? "Registre as entradas e saídas da empresa e confira o saldo do período."
-              : tab === "dre"
-                ? "Confira a composição do resultado mensal e exporte o demonstrativo."
-                : "Acompanhe vendas, custos e margens do período."}
+              : "Confira a composição do resultado mensal e exporte o demonstrativo."}
           </p>
         </div>
         <label className="grid gap-1 text-xs text-muted-foreground">
@@ -183,7 +194,7 @@ export function WorkspaceFinance({
           />
         </label>
       </div>
-      {(tab === "summary" || tab === "dre") && (
+      {tab === "dre" && (
         <WorkspaceRevenue
           key={`${organizationId}:${month}:${tab}`}
           organizationId={organizationId}

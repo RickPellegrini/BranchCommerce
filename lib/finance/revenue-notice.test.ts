@@ -228,17 +228,25 @@ it("discrimina o contrato antes do crédito, a simulação tributária e o impos
   session.costs = [{ period: month, merchandise: 60, taxes: 6, other: 0 }]
   revenue(false)
   const box = await notice()
-  expect(box.textContent).toContain("1 envio Flex aguarda")
-  expect(box.textContent?.replace(/\s/g, " ")).toContain(
-    "Resultado antes do crédito Flex · R$ 94,00",
-  )
+  expect(box.closest("details")?.open).toBe(false)
+  expect(document.body.textContent).not.toMatch(/crédito flex/i)
+  expect(screen.getByText("Resultado parcial").parentElement?.textContent).toContain("94,00")
+  expect(screen.getByText("Margem").parentElement?.textContent).toContain("47,0%")
+  fireEvent.click(screen.getByText("Frete a confirmar", { selector: "summary" }))
+  expect(box.textContent).toContain("frete de 1 envio")
+  expect(box.textContent).toContain("transportadora já foi descontado")
+  fireEvent.click(screen.getByRole("button", { name: "Custos e fretes" }))
   expect(screen.getByText(/Simulação de imposto/).textContent?.replace(/\s/g, " ")).toContain(
     "R$ 8,00",
   )
   const costs = screen.getByText("Composição dos custos").closest("section")!
-  expect(costs.textContent?.replace(/\s/g, " ")).toContain("Antes do crédito FlexR$ 12,00")
+  fireEvent.click(within(costs).getByRole("button", { name: "Ver origens" }))
+  expect(costs.textContent?.replace(/\s/g, " ")).toContain(
+    "Transportadora · repasse a confirmarR$ 12,00",
+  )
   expect(costs.textContent?.replace(/\s/g, " ")).toContain("Total mensal informadoR$ 6,00")
-  fireEvent.change(screen.getByLabelText("Situação do envio"), { target: { value: "flex-credit" } })
+  fireEvent.click(within(box).getByRole("button", { name: "Conferir frete" }))
+  expect(screen.getByLabelText<HTMLSelectElement>("Situação do envio").value).toBe("flex-credit")
   expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
   expect(screen.getAllByLabelText("Detalhes da venda")).toHaveLength(1)
 })
@@ -270,7 +278,7 @@ it("identifica a prévia Flex e deixa a explicação recolhida no início", asyn
   const box = await notice()
   expect(screen.getByText("Resultado parcial").parentElement?.textContent).toContain("94,00")
   expect(box.closest("details")?.open).toBe(false)
-  fireEvent.click(screen.getByText("Aguardando crédito Flex"))
+  fireEvent.click(screen.getByText("Frete a confirmar"))
   expect(box.closest("details")?.open).toBe(true)
   expect(screen.getByRole("link", { name: "Ver DRE" }).getAttribute("href")).toBe(
     "/financeiro?tab=dre&month=2024-03",

@@ -184,6 +184,51 @@ function SalesChart({ summary, today }: { summary: WorkspaceSalesSummary; today:
   )
 }
 
+function OrderHighlights({ summary }: { summary: WorkspaceSalesSummary }) {
+  const { outcomes } = summary
+  if (!outcomes) return null
+  const count = outcomes.pendingOrders
+  const losses = outcomes.losses.length
+  return (
+    <>
+      {count > 0 && (
+        <details className="hr-review rv-pending">
+          <summary>
+            <ShoppingBag aria-hidden size={15} />
+            {count} aguardando entrega <ChevronDown aria-hidden size={15} />
+          </summary>
+          <p>
+            Essas vendas entram no resultado após a entrega.
+            {outcomes.pending != null &&
+              " Resultado estimado de " + money(outcomes.pending) + " antes das demais despesas."}
+          </p>
+        </details>
+      )}
+      {losses > 0 && (
+        <details className="hr-review rv-losses">
+          <summary>
+            <CircleAlert aria-hidden size={15} />
+            {losses === 1 ? "1 anúncio com prejuízo" : losses + " anúncios com prejuízo"}{" "}
+            <ChevronDown aria-hidden size={15} />
+          </summary>
+          {outcomes.losses.map((row) => (
+            <div className="hr-row" key={row.id}>
+              <span>
+                {row.title} · {row.id}
+              </span>
+              <b>{money(row.profit)}</b>
+            </div>
+          ))}
+          <p>
+            Somente entregas com custos completos, sem rateio entre produtos e antes das demais
+            despesas.
+          </p>
+        </details>
+      )}
+    </>
+  )
+}
+
 type Props = {
   summary: WorkspaceSalesSummary | null
   statement: SalesStatement
@@ -192,9 +237,11 @@ type Props = {
   onMonthChange?: (date: string) => void
   error: string
   canConfigure: boolean
+  finance?: boolean
   children: ReactNode
 }
-export function HomeResults({
+export function ResultsOverview({
+  finance = false,
   summary,
   statement,
   month,
@@ -213,7 +260,7 @@ export function HomeResults({
   const { financial, productCosts } = summary ?? {}
   const missing = productCosts ? productCosts.delivered - productCosts.covered : 0
   const prompt = statement.beforeCredit
-    ? "Aguardando crédito Flex"
+    ? "Frete a confirmar"
     : !financial?.complete || !summary?.monetaryComplete
       ? "Vendas em conferência"
       : missing > 0
@@ -243,42 +290,54 @@ export function HomeResults({
     { label: "Receita entregue", value: money(financial?.gross ?? null), icon: ShoppingBag },
     { label: partial ? "Custos parciais" : "Custos", value: money(cost), icon: ReceiptText },
   ]
+  const controls = (
+    <div className="hr-controls">
+      {summary && <small>Atualizado às {clock.format(new Date(summary.fetchedAt))}</small>}
+      <button
+        type="button"
+        disabled={loading}
+        aria-label="Atualizar vendas"
+        title="Atualizar vendas"
+        onClick={refresh}
+      >
+        <RefreshCw size={16} aria-hidden />
+      </button>
+      <label>
+        <CalendarDays size={16} aria-hidden />
+        {monthName.format(new Date(month + "-01T00:00:00Z")).replace(" de ", " ")}
+        <ChevronDown size={15} aria-hidden />
+        <input
+          aria-label="Período"
+          type="month"
+          value={month}
+          min="2000-01"
+          max={today.slice(0, 7)}
+          onChange={(e) => {
+            if (e.target.value && e.target.validity.valid) onMonthChange?.(e.target.value)
+          }}
+        />
+      </label>
+    </div>
+  )
   return (
     <>
-      <header className="hr-head hr-row">
-        <h1>Visão geral</h1>
-        <div className="hr-controls">
-          {summary && <small>Atualizado às {clock.format(new Date(summary.fetchedAt))}</small>}
-          <button
-            type="button"
-            disabled={loading}
-            aria-label="Atualizar vendas"
-            title="Atualizar vendas"
-            onClick={refresh}
-          >
-            <RefreshCw size={16} aria-hidden />
-          </button>
-          <label>
-            <CalendarDays size={16} aria-hidden />
-            {monthName.format(new Date(month + "-01T00:00:00Z")).replace(" de ", " ")}
-            <ChevronDown size={15} aria-hidden />
-            <input
-              aria-label="Período"
-              type="month"
-              value={month}
-              min="2000-01"
-              max={today.slice(0, 7)}
-              onChange={(e) => {
-                if (e.target.value && e.target.validity.valid) onMonthChange?.(e.target.value)
-              }}
-            />
-          </label>
-        </div>
-      </header>
+      {finance ? (
+        controls
+      ) : (
+        <header className="hr-head hr-row">
+          <h1>Visão geral</h1>
+          {controls}
+        </header>
+      )}
       {error ? (
-        <div role="alert" className="hr-unavailable">
+        <div className="hr-unavailable">
           <strong>Vendas indisponíveis</strong>
-          <p>{error}</p>
+          <p role="alert">{error}</p>
+          {finance && (
+            <Link className="mr-4" href="/mercado-livre?tab=listings">
+              Configurar custos em Anúncios
+            </Link>
+          )}
           {canConfigure && <Link href={settingsHref("integracao")}>Ver integração</Link>}
         </div>
       ) : (
@@ -310,6 +369,7 @@ export function HomeResults({
                     ? "1 pedido entregue"
                     : financial.completed + " pedidos entregues"}
               </span>
+              {finance && summary && <OrderHighlights summary={summary} />}
               {statement.profit == null ? (
                 <details className="hr-review">
                   <summary>
@@ -328,7 +388,8 @@ export function HomeResults({
           )}
         </section>
       )}
-      {!error &&
+      {!finance &&
+        !error &&
         (summary ? (
           <SalesChart summary={summary} today={today} />
         ) : (

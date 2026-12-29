@@ -187,6 +187,80 @@ export const archive = mutation({
     })
   },
 })
+// Historical declarations are deliberately separate from current invoices.
+// No synthetic purchase, approval, payment date or bank transaction.
+const historyFields = { month: v.string(), payments: v.array(v.number()) }
+export const paidHistory = query({
+  args: cardArg,
+  returns: v.array(v.object({ ...historyFields, total: v.number(), superseded: v.boolean() })),
+  handler: async (ctx, { organizationId, cardId }) => {
+    const org = await selectedOrg(ctx, organizationId, true)
+    const card = await loadCard(ctx, org, cardId)
+    guard(
+      card.ownership === "business" && card.payer === "company",
+      "Cartão empresarial necessário.",
+    )
+    const rows = await ctx.db
+      .query("cardPaymentHistory")
+      .withIndex("by_organizationId_and_cardId_and_month", (q) =>
+        q.eq("organizationId", organizationId).eq("cardId", cardId),
+      )
+      .order("desc")
+      .take(120)
+    return Promise.all(
+      rows.map(async ({ month, payments }) => ({
+        month,
+        payments,
+        total: payments.reduce((n, amount) => n + amount, 0),
+        superseded: !!(await findCycle(ctx, card, month)),
+      })),
+    )
+  },
+})
+export const recordHistory = mutation({
+  args: { ...cardArg, ...historyFields },
+  returns: v.id("cardPaymentHistory"),
+  handler: async (ctx, { organizationId, cardId, month, payments }) => {
+    const org = await selectedOrg(ctx, organizationId, true)
+    const card = await loadCard(ctx, org, cardId, true)
+    guard(
+      card.ownership === "business" && card.payer === "company",
+      "Cartão empresarial necessário.",
+    )
+    guard(payments.length > 0 && payments.length <= 20, "Informe de 1 a 20 pagamentos.")
+    money(payments.reduce((n, amount) => n + money(amount), 0))
+    guard(cycleDay(month, card.due) < businessDay(), "Escolha uma fatura com vencimento passado.")
+    const existing = await ctx.db
+      .query("cardPaymentHistory")
+      .withIndex("by_organizationId_and_cardId_and_month", (q) =>
+        q.eq("organizationId", organizationId).eq("cardId", cardId).eq("month", month),
+      )
+      .unique()
+    if (existing) {
+      guard(
+        existing.payments.length === payments.length &&
+          existing.payments.every((amount, i) => amount === payments[i]),
+        "Já existe um histórico com outros valores para este mês.",
+      )
+      return existing._id
+    }
+    const first = await ctx.db
+      .query("cardCycles")
+      .withIndex("by_organization_and_card_and_month", (q) =>
+        q.eq("organizationId", organizationId).eq("cardId", cardId),
+      )
+      .first()
+    guard(!first || month < first.month, "Escolha um mês anterior à primeira fatura cadastrada.")
+    return ctx.db.insert("cardPaymentHistory", {
+      organizationId,
+      cardId,
+      month,
+      payments,
+      actor: org.authUserId,
+    })
+  },
+})
+
 const cycleArgs = { ...cardArg, from: v.string() }
 async function readCycles(
   ctx: QueryCtx,

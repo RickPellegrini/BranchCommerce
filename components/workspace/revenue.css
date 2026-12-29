@@ -1,0 +1,229 @@
+.rv-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px 14px;
+  container: home / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.rv-page > * {
+  min-width: 0;
+}
+.rv-body,
+.rv-charts {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rv-body {
+  grid-column: 1/-1;
+}
+.rv-body > * {
+  min-width: 0;
+}
+.rv-page :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: 2px;
+}
+.rv-page .hr-controls {
+  justify-self: end;
+}
+.rv-page .hr-review.rv-pending summary {
+  color: var(--bc-muted);
+}
+.rv-page .hr-review.rv-losses :is(summary, b) {
+  color: var(--bc-danger);
+}
+.rv-page .hr-review p,
+.rv-freight p {
+  color: var(--bc-muted);
+  line-height: 1.55;
+  margin-top: 8px;
+}
+.rv-page .rv-losses .hr-row {
+  margin-top: 10px;
+  align-items: baseline;
+  flex-wrap: nowrap;
+}
+.rv-losses span {
+  overflow-wrap: anywhere;
+}
+.rv-losses b {
+  white-space: nowrap;
+}
+.rv-freight {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.rv-freight p {
+  max-width: 86ch;
+  flex: 1 1 310px;
+  margin: 0;
+}
+.rv-freight .bc-button {
+  color: var(--bc-text);
+}
+.rv-charts {
+  grid-template-columns: minmax(0, 1.5fr) minmax(350px, 1fr);
+  align-items: start;
+}
+.rv-charts .hr-sales {
+  min-width: 0;
+  min-height: 100%;
+}
+.rv-costs {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.rv-costs .hr-row {
+  min-height: 38px;
+}
+.rv-sources {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--bc-accent);
+  font-weight: 620;
+  padding-block: 5px;
+}
+.rv-sources[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.rv-strip {
+  display: flex;
+  overflow: hidden;
+  height: 12px;
+  gap: 2px;
+  border-radius: 5px;
+  margin: 18px 0 14px;
+  background: var(--bc-soft);
+}
+.rv-costs dl {
+  display: grid;
+  gap: 9px;
+  flex: 1;
+  align-content: space-between;
+  font-size: 13px;
+}
+.rv-costs dl > div,
+.rv-costs dt {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+.rv-costs dl > div {
+  justify-content: space-between;
+}
+.rv-costs dt {
+  color: var(--bc-muted);
+}
+.rv-costs dt i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.rv-costs small {
+  display: block;
+  font-size: 12px;
+  margin-top: 1px;
+}
+.rv-costs dd {
+  font-weight: 630;
+  white-space: nowrap;
+}
+.rv-costs dd[data-pending="true"] {
+  font-weight: 500;
+  color: var(--bc-muted);
+}
+.rv-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.rv-search .bc-input {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.rv-search .bc-subtle {
+  margin: 0;
+  font-size: 13px;
+}
+.rv-search select {
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  padding: 10px 12px;
+  border-radius: 9px;
+  max-width: 100%;
+}
+.rv-body > .bc-panel {
+  border-radius: 16px;
+}
+.rv-body .bc-tabs {
+  gap: 8px;
+}
+.rv-body .bc-tabs button {
+  border-radius: 0;
+  padding: 9px 12px 12px;
+}
+@container home (max-width:860px) {
+  .rv-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rv-body,
+  .rv-charts {
+    gap: 14px;
+  }
+  .rv-page .hr-controls small {
+    display: none;
+  }
+}
+@container home (max-width:620px) {
+  .rv-page > h1,
+  .rv-page > .hr-controls {
+    grid-column: 1/-1;
+    justify-self: start;
+  }
+  .rv-page .hr-controls {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    width: 100%;
+  }
+  .rv-page .hr-controls button {
+    min-width: 40px;
+  }
+  .rv-body .bc-tabs {
+    justify-content: space-between;
+    gap: 0;
+  }
+  .rv-body .bc-tabs button {
+    flex: 1;
+    white-space: normal;
+    font-size: 13px;
+    padding: 9px 6px;
+    line-height: 1.25;
+    justify-content: center;
+  }
+  .rv-body .bc-tabs svg {
+    display: none;
+  }
+  .rv-body > .bc-panel {
+    padding: 14px;
+  }
+  .rv-search select {
+    flex: 1 1 auto;
+  }
+  .rv-charts .hr-sales {
+    min-height: auto;
+  }
+}
