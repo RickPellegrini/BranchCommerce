@@ -5,12 +5,6 @@ import { isAdminEmail } from "@/lib/auth/admin"
 
 type ClerkUser = NonNullable<Awaited<ReturnType<typeof currentUser>>>
 
-function getSwitchAccountSignInUrl(signInUrl: string) {
-  const url = new URL(signInUrl, "https://branchcommercehub.com")
-  url.searchParams.set("switch_account", "1")
-  return `${url.pathname}${url.search}`
-}
-
 export function getPrimaryEmailFromUser(user: ClerkUser | null) {
   return (
     user?.emailAddresses.find((emailAddress) => emailAddress.id === user.primaryEmailAddressId)
@@ -54,22 +48,4 @@ export async function requireAdminAppUser() {
   }
 
   return { userId: user.id, email }
-}
-
-export async function requireAdminAppUserOrRedirect(signInUrl = "/sign-in") {
-  const { userId } = await auth()
-  if (!userId) {
-    redirect(signInUrl)
-  }
-
-  const user = await currentUser()
-  const email = getPrimaryEmailFromUser(user)
-  const verified =
-    user?.emailAddresses.find((address) => address.id === user.primaryEmailAddressId)?.verification
-      ?.status === "verified"
-  if (!user || !verified || !isAdminEmail(email)) {
-    redirect(getSwitchAccountSignInUrl(signInUrl))
-  }
-
-  return { userId, email }
 }

@@ -246,7 +246,9 @@ export function StoreHome() {
         ) : filtered.length === 0 ? (
           <Card className="border-dashed bg-white/70">
             <CardContent className="p-10 text-center text-sm text-[#5c6d61]">
-              Nenhum produto publicado encontrado.
+              {products.length
+                ? "Nenhum produto corresponde à busca."
+                : "Ainda não há produtos publicados nesta loja."}
             </CardContent>
           </Card>
         ) : (
@@ -984,7 +986,8 @@ export function AccountOrdersClient() {
 
 export function StoreAdminPage() {
   const { user } = useUser()
-  const userId = user?.id ?? ""
+  const { isAuthenticated } = useConvexAuth()
+  const userId = isAuthenticated ? (user?.id ?? "") : ""
   const rows = useQuery(
     api.storeCatalog.listAdminProducts,
     userId ? { userId, limit: 100 } : "skip",
@@ -999,7 +1002,7 @@ export function StoreAdminPage() {
 
   async function saveProduct(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!selected || !userId) return
+    if (!selected || !userId || saving) return
     setSaving(true)
     setMessage("")
     const form = new FormData(event.currentTarget)
@@ -1035,19 +1038,21 @@ export function StoreAdminPage() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+    <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6">
       <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#ce6d33]">
-            Backoffice
+          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[#80401d]">
+            <Link href="/dashboard" className="text-foreground underline">
+              Voltar ao painel
+            </Link>
           </p>
-          <h1 className="font-[var(--font-mobile-display)] text-4xl font-black tracking-[-0.04em] text-[#14251d]">
+          <h1 className="font-[var(--font-mobile-display)] text-4xl font-black tracking-[-0.04em] text-foreground">
             Loja
           </h1>
         </div>
         <Button asChild variant="outline" className="rounded-full">
           <Link href="/loja" target="_blank">
-            Abrir storefront
+            Ver loja
           </Link>
         </Button>
       </div>
@@ -1061,12 +1066,22 @@ export function StoreAdminPage() {
               <button
                 key={row.stockProduct._id}
                 type="button"
-                onClick={() => setSelectedId(row.stockProduct._id)}
-                className="w-full rounded-xl border border-[#14251d]/10 bg-white p-3 text-left text-sm hover:border-[#ce6d33]"
+                disabled={saving}
+                aria-pressed={selected?.stockProduct._id === row.stockProduct._id}
+                onClick={() => {
+                  setSelectedId(row.stockProduct._id)
+                  setMessage("")
+                }}
+                className="w-full rounded-xl border border-[#14251d]/10 bg-white p-3 text-left text-sm hover:border-[#ce6d33] aria-pressed:border-[#286448] aria-pressed:bg-[#eef7f0]"
               >
                 <span className="font-semibold">{row.stockProduct.name}</span>
                 <span className="mt-1 block text-xs text-[#5c6d61]">
-                  {row.storeProduct?.status ?? "nao publicado"} / {row.stockProduct.quantity} un.
+                  {row.storeProduct
+                    ? { draft: "Rascunho", published: "Publicado", archived: "Arquivado" }[
+                        row.storeProduct.status
+                      ]
+                    : "Não publicado"}{" "}
+                  / {row.stockProduct.quantity} un.
                 </span>
               </button>
             ))}
@@ -1079,11 +1094,15 @@ export function StoreAdminPage() {
             </CardHeader>
             <CardContent>
               {selected ? (
-                <form onSubmit={saveProduct} className="grid gap-3 sm:grid-cols-2">
+                <form
+                  key={selected.stockProduct._id}
+                  onSubmit={saveProduct}
+                  className="grid gap-3 sm:grid-cols-2"
+                >
                   <Input
                     name="title"
                     defaultValue={selected.storeProduct?.title ?? selected.stockProduct.name}
-                    placeholder="Titulo publico"
+                    placeholder="Título público"
                     required
                   />
                   <Input
@@ -1094,7 +1113,7 @@ export function StoreAdminPage() {
                   <Input
                     name="subtitle"
                     defaultValue={selected.storeProduct?.subtitle ?? ""}
-                    placeholder="Subtitulo"
+                    placeholder="Subtítulo"
                   />
                   <Input
                     name="price"
@@ -1103,7 +1122,7 @@ export function StoreAdminPage() {
                     defaultValue={
                       selected.storeProduct?.price ?? selected.stockProduct.sellingPrice ?? 0
                     }
-                    placeholder="Preco"
+                    placeholder="Preço"
                     required
                   />
                   <Input
@@ -1111,7 +1130,7 @@ export function StoreAdminPage() {
                     type="number"
                     step="0.01"
                     defaultValue={selected.storeProduct?.compareAtPrice ?? ""}
-                    placeholder="Preco de"
+                    placeholder="Preço anterior"
                   />
                   <Input
                     name="imageUrl"
@@ -1122,9 +1141,10 @@ export function StoreAdminPage() {
                     name="sortOrder"
                     type="number"
                     defaultValue={selected.storeProduct?.sortOrder ?? 1000}
-                    placeholder="Ordenacao"
+                    placeholder="Ordem na vitrine"
                   />
                   <select
+                    aria-label="Status da vitrine"
                     name="status"
                     defaultValue={selected.storeProduct?.status ?? "draft"}
                     className="h-9 rounded-xl border border-[#14251d]/15 bg-white px-3 text-sm"
@@ -1139,25 +1159,30 @@ export function StoreAdminPage() {
                       type="checkbox"
                       defaultChecked={selected.storeProduct?.featured ?? false}
                     />
-                    Destaque na home
+                    Destacar na loja
                   </label>
                   <Textarea
                     name="description"
                     defaultValue={selected.storeProduct?.description ?? ""}
-                    placeholder="Descricao comercial"
+                    placeholder="Descrição comercial"
                     className="sm:col-span-2"
                   />
                   <div className="sm:col-span-2">
-                    <Button disabled={saving} className="rounded-full bg-[#14251d]">
+                    <Button
+                      disabled={saving}
+                      className="rounded-full bg-[#14251d] text-white hover:bg-[#223a2d]"
+                    >
                       {saving ? "Salvando..." : "Salvar produto"}
                     </Button>
                     {message ? (
-                      <span className="ml-3 text-sm text-[#ce6d33]">{message}</span>
+                      <span className="ml-3 text-sm text-[#80401d]">{message}</span>
                     ) : null}
                   </div>
                 </form>
               ) : (
-                <p className="text-sm text-[#5c6d61]">Nenhum produto de estoque encontrado.</p>
+                <p className="text-sm text-[#5c6d61]">
+                  {rows ? "Nenhum produto de estoque encontrado." : "Carregando produtos…"}
+                </p>
               )}
             </CardContent>
           </Card>
@@ -1182,7 +1207,7 @@ export function StoreAdminPage() {
                 </div>
               ))}
               {orders?.length === 0 ? (
-                <p className="text-sm text-[#5c6d61]">Ainda nao ha pedidos da loja.</p>
+                <p className="text-sm text-[#5c6d61]">Ainda não há pedidos da loja.</p>
               ) : null}
             </CardContent>
           </Card>

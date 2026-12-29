@@ -7,7 +7,7 @@ function CapturePlan() {
   const params = useSearchParams()
 
   useEffect(() => {
-    rememberPlan(params)
+    if (params.get("switch_account") !== "1") rememberPlan(params)
   }, [params])
   return null
 }
