@@ -205,6 +205,45 @@ describe("Faturador de venda assistida", () => {
     expect((await (await call()).json()).state).toBe("review")
     expect(mock.check).not.toHaveBeenCalled()
   })
+  it("confere NF-e de venda Full pelo envio quando o pedido não retorna a nota", async () => {
+    data["/shipments/88"] = { ...shipment, logistic_type: "fulfillment" }
+    data["/users/33/invoices/shipments/88"] = {
+      ...invoice,
+      order_id: undefined,
+      shipment: { id: 88 },
+      items: [{ external_order_id: "555" }],
+    }
+    const result = await (await call()).json()
+    expect(result).toMatchObject({ state: "invoice", logistics: "Full", orderId: "555" })
+    expect(result.ticket).toBeUndefined()
+    expect(mock.check).not.toHaveBeenCalled()
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
+  it.each([
+    ["pedido divergente", { order_id: 987 }],
+    ["pedido ausente", { order_id: null }],
+    ["outra venda no pacote", { items: [{ external_order_id: "321" }] }],
+    ["remessa", { fiscal_data: { transaction_type: "inbound" } }],
+    ["outro envio", { shipment: { id: 43 } }],
+    ["outra empresa", { issuer: { user_id: 88 } }],
+  ])("não oferece XML Full com %s", async (_, overrides) => {
+    data["/shipments/88"] = { ...shipment, logistic_type: "fulfillment" }
+    data["/users/33/invoices/shipments/88"] = { ...invoice, ...overrides }
+    const result = await (await call()).json()
+    expect(result.state).toBe("full")
+    expect(result.ticket).toBeUndefined()
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
+  it("não mascara rejeição da consulta por pedido com uma segunda busca por envio", async () => {
+    const fetchData = mock.fetch.getMockImplementation()!
+    data["/shipments/88"] = { ...shipment, logistic_type: "fulfillment" }
+    mock.fetch.mockImplementation((url: string, init: RequestInit) =>
+      url.endsWith(invOrder) ? Response.json({}, { status: 403 }) : fetchData(url, init),
+    )
+    expect((await call()).status).toBe(403)
+    expect(mock.fetch.mock.calls.at(-1)?.[0]).toBe(apiRoot + invOrder)
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
   it("exige origem local, empresa ativa e confirmação explícita", async () => {
     expect((await call({}, "https://outro.test")).status).toBe(403)
     expect((await call({ organizationId: "outro" })).status).toBe(403)

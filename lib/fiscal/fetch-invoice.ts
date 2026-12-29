@@ -1,5 +1,6 @@
 import { identifier, object } from "@/lib/mercadolivre/full-api"
 import { apiRoot, checkResponse, loader, SyncIssue } from "@/lib/mercadolivre/full-reader"
+import { findFullInvoice } from "./fulfillment-invoice"
 import { parseFiscalUpload } from "./parse"
 
 const limit = 300 * 1024
@@ -55,13 +56,19 @@ export async function fetchInvoice(
   )
     throw invalid
   const root = "/users/" + sellerId + "/invoices/"
-  const invoice = await load(root + "orders/" + orderId)
+  const shipmentId = identifier(object(order.shipping).id)
+  const invoice = await load(root + "orders/" + orderId).catch(async (error: unknown) => {
+    if (!(error instanceof SyncIssue && error.status === 404 && numericId.test(shipmentId)))
+      throw error
+    const byShipment = await findFullInvoice(load, sellerId, orderId, shipmentId)
+    if (!byShipment) throw error
+    return byShipment
+  })
   const attrs = object(invoice.attributes)
   const issuer = object(invoice.issuer)
   const id = identifier(invoice.id)
   const cnpj = object(issuer.identifications).cnpj
   const key = attrs.invoice_key
-  const shipmentId = identifier(object(order.shipping).id)
   // Never issue a request to a URL from provider data. Even an absolute URL
   // must agree exactly with the known endpoint for this seller and invoice.
   const path = root + "documents/xml/" + id + "/authorized"

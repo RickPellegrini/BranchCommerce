@@ -1,3 +1,4 @@
+import { findFullInvoice } from "./fulfillment-invoice"
 import { createHash } from "node:crypto"
 import { identifier, lines, movement, object, shipmentOrders } from "../mercadolivre/full-api"
 import { apiRoot, type Load, SyncIssue, loader } from "../mercadolivre/full-reader"
@@ -100,7 +101,10 @@ export async function inspectSale(load: Load, scope: Scope, orderId: string): Pr
   const { logisticType, mode } = shippingFacts(shipment)
   view.logistics = logisticsLabels.get(logisticType ?? "") ?? "Outra modalidade"
   const root = "/users/" + sellerId + "/invoices/"
-  const existing = await lookup(load, root + "orders/" + orderId)
+  const isFull = kind === "full" || logisticType === "fulfillment"
+  const existing =
+    (await lookup(load, root + "orders/" + orderId)) ??
+    (isFull ? await findFullInvoice(load, sellerId, orderId, shipmentId, shipment) : null)
   if (existing) {
     if (authorized(existing, scope, orderId, shipmentId, false))
       return stop("O Faturador já autorizou uma nota. Confira o XML antes de importar.", "invoice")
@@ -116,7 +120,7 @@ export async function inspectSale(load: Load, scope: Scope, orderId: string): Pr
       "O Faturador já tem um registro para a venda. Confira a situação no Mercado Livre antes de continuar.",
     )
   }
-  if (kind === "full" || logisticType === "fulfillment")
+  if (isFull)
     return stop(
       "O Mercado Livre emite automaticamente no Full. O XML ainda não foi confirmado para este pedido.",
       "full",

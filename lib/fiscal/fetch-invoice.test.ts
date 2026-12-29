@@ -42,6 +42,14 @@ const account = {
   mlUserId: "33",
 }
 const request = vi.fn()
+const shipment = { id: 246, sender_id: 33, logistic_type: "fulfillment" }
+const byShipment = { ...invoice, shipment: { id: 246 }, items: [{ external_order_id: "555" }] }
+function respondByOrder(response: Response, shipping: unknown = { id: 246 }) {
+  request
+    .mockResolvedValueOnce(Response.json({ id: 33 }))
+    .mockResolvedValueOnce(Response.json({ id: 555, seller: { id: 33 }, shipping }))
+    .mockResolvedValueOnce(response)
+}
 function submit(orderId = "555") {
   return POST(
     new Request("https://app.test/api/fiscal/buscar", {
@@ -115,6 +123,84 @@ describe("Prévia do XML do Faturador", () => {
   it("recusa troca de organização durante a consulta", async () => {
     mock.current.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     expect((await submit()).status).toBe(403)
+  })
+  it("consulta o envio Full após 404 da nota por pedido e confere o XML original", async () => {
+    respondByOrder(new Response(null, { status: 404 }))
+    request
+      .mockResolvedValueOnce(Response.json(shipment))
+      .mockResolvedValueOnce(Response.json(byShipment))
+    const response = await submit()
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(bytes)
+    expect(request.mock.calls.map(([url]) => url)).toEqual(
+      [
+        "/users/me",
+        "/orders/555",
+        "/users/33/invoices/orders/555",
+        "/shipments/246",
+        "/users/33/invoices/shipments/246",
+        path,
+      ].map((suffix) => apiRoot + suffix),
+    )
+    expect(mock.parse).toHaveBeenCalledOnce()
+    expect(mock.query).toHaveBeenCalledTimes(2)
+    expect(mock.mutate).not.toHaveBeenCalled()
+  })
+  it.each([
+    [401, 409],
+    [403, 403],
+    [429, 429],
+    [500, 502],
+  ])("não procura por envio se o Faturador responde %i por pedido", async (status, expected) => {
+    respondByOrder(new Response(null, { status }))
+    expect((await submit()).status).toBe(expected)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+  it("não tenta outra consulta quando a nota do pedido já existe mas é inválida", async () => {
+    respondByOrder(Response.json({ ...invoice, status: "cancelled" }))
+    expect((await submit()).status).toBe(502)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+  it.each([null, { id: "../246" }, { id: 0 }])(
+    "mantém 404 sem um identificador de envio válido %j",
+    async (shipping) => {
+      respondByOrder(new Response(null, { status: 404 }), shipping)
+      expect((await submit()).status).toBe(404)
+      expect(request).toHaveBeenCalledTimes(3)
+    },
+  )
+  it("preserva 404 quando também não há nota pelo envio Full", async () => {
+    respondByOrder(new Response(null, { status: 404 }))
+    request
+      .mockResolvedValueOnce(Response.json(shipment))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    expect((await submit()).status).toBe(404)
+    expect(request).toHaveBeenCalledTimes(5)
+  })
+  it.each([{ sender_id: 34 }, { logistic_type: "self_service" }])(
+    "não busca nota de um envio de outra conta ou fora do Full %j",
+    async (patch) => {
+      respondByOrder(new Response(null, { status: 404 }))
+      request.mockResolvedValueOnce(Response.json({ ...shipment, ...patch }))
+      expect((await submit()).status).toBe(404)
+      expect(request).toHaveBeenCalledTimes(4)
+    },
+  )
+  it.each([
+    [{ items: [{ external_order_id: "556" }] }, 404],
+    [{ items: [{ external_order_id: "555" }, { external_order_id: "556" }] }, 404],
+    [{ items: [] }, 404],
+    [{ shipment: { id: 247 } }, 404],
+    [{ issuer: { user_id: 34 } }, 404],
+    [{ attributes: { ...invoice.attributes, invoice_source: "external" } }, 502],
+  ])("não baixa XML por envio com dados divergentes %j", async (patch, expected) => {
+    respondByOrder(new Response(null, { status: 404 }))
+    request
+      .mockResolvedValueOnce(Response.json(shipment))
+      .mockResolvedValueOnce(Response.json({ ...byShipment, ...patch }))
+    expect((await submit()).status).toBe(expected)
+    expect(request).toHaveBeenCalledTimes(5)
+    expect(mock.parse).not.toHaveBeenCalled()
   })
   it.each([
     { attributes: { ...invoice.attributes, xml_location: "https://other.test" + path } },

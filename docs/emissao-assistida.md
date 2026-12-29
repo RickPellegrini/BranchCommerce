@@ -1,6 +1,6 @@
 # NF-e no Mercado Livre
 
-Em **Notas fiscais**, proprietários e administradores com Gestão podem escolher **Vendas recentes** ou informar o número do pedido. A lista traz até 20 vendas pagas entre os últimos 20 pedidos. **Conferir pedido** consulta o vendedor, a venda, o envio e os documentos vinculados. O sistema pode renovar a autorização da conta para concluir a leitura. A conferência não solicita emissão.
+Em **Notas fiscais**, proprietários e administradores com Gestão podem escolher **Vendas recentes** ou informar o número do pedido. A lista traz até 20 vendas pagas em ordem de data. **Conferir pedido** consulta o vendedor, a venda, o envio e os documentos vinculados. O sistema pode renovar a autorização da conta para concluir a leitura. A conferência não solicita emissão.
 
 ## Conferir o histórico
 
@@ -11,7 +11,7 @@ Em **Notas fiscais**, proprietários e administradores com Gestão podem escolhe
 
 ## Primeira emissão assistida
 
-O Full permanece em consulta. O piloto cobre um único pedido por vez, com vendedor, emitente, envio, itens, valor e situação compatíveis. Pacotes de várias vendas, informação incompleta, divergências e envios sem indicação de nota pendente permanecem em revisão. Em particular, um envio Flex pode não ter esse indicador.
+O Full permanece em consulta. Quando não há registro pelo pedido (HTTP 404), a Branch procura também pelo envio Full. Só oferece o XML se a nota de venda estiver vinculada ao vendedor e ao pedido. Notas de transferência e vínculos ambíguos ficam de fora. O piloto cobre um único pedido por vez, com vendedor, emitente, envio, itens, valor e situação compatíveis. Pacotes de várias vendas, informação incompleta, divergências e envios sem indicação de nota pendente permanecem em revisão. Em particular, um envio Flex pode não ter esse indicador.
 
 1. Confira a habilitação do Faturador, certificado, dados fiscais dos produtos, série e numeração com o responsável fiscal. Confira o histórico e as pendências do emissor anterior. Impeça emissão simultânea por outro sistema para a venda selecionada.
 2. Escolha uma venda nova, paga, sem nota ou tentativa anterior. A liberação é do lado servidor. Só após essa validação configure `ML_NFE_PILOT_ORDER` na Vercel no formato `<organizationId>:<sellerId>:<CNPJ sem pontuação>:<orderId>` e aplique a configuração na implantação. A variável ausente ou divergente mantém a emissão bloqueada. Nunca inclua credenciais no valor.
