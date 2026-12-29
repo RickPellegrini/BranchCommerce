@@ -31,12 +31,14 @@ import {
   billStatus,
   brDate,
   calendarSummary,
+  expectedDasDate,
   stepMonth,
 } from "@/lib/finance/payment-calendar"
 import { paymentView, cardHref } from "./payment-view"
 import { Button, Input } from "./primitives"
 import { dueHref, formatReais, useBusinessDay } from "./payable-notice"
 import { BillDialog, type BillAction } from "./bill-dialog"
+import { DasReminder } from "./das-reminder"
 
 export type Payable = FunctionReturnType<typeof api.payables.list>["rows"][number]
 const icons = { tax: Landmark, boleto: Barcode, card: CreditCard, fixed: Repeat2, other: FileText }
@@ -155,7 +157,12 @@ export function WorkspacePayables({
     setMessage("")
     reset()
   }
-  const initialDate = due || month === today.slice(0, 7) ? today : month + "-01"
+  const initialDate =
+    action?.kind === "create" && action.dasPeriod
+      ? expectedDasDate(stepMonth(action.dasPeriod, 1))
+      : due || month === today.slice(0, 7)
+        ? today
+        : month + "-01"
   return (
     <div className="bc-payables">
       <div className="bp-heading">
@@ -256,6 +263,14 @@ export function WorkspacePayables({
               )}
             </div>
           )}
+          <DasReminder
+            key={organizationId}
+            organizationId={organizationId}
+            today={today}
+            month={month}
+            days={due ? (extended ? 30 : 7) : undefined}
+            register={(dasPeriod) => start({ kind: "create", dasPeriod })}
+          />
           {!!forecasts.length && (
             <p className="bp-help">
               Os totais incluem assinaturas previstas. Só os valores lançados podem ser pagos.

@@ -6,14 +6,15 @@ import { X } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
-import { billTypes, brDate } from "@/lib/finance/payment-calendar"
+import { cycleDay } from "@/lib/finance/cards"
+import { billTypes, brDate, dasTitle } from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Input } from "./primitives"
 import type { Payable } from "./workspace-payables"
 
 export type BillAction =
-  | { kind: "create" }
+  | { kind: "create"; dasPeriod?: string }
   | { kind: "pay" | "edit" | "remove" | "reopen" | "review" | "history"; row: Payable }
 
 const titles = {
@@ -56,10 +57,18 @@ export function BillDialog({
   const pay = useMutation(api.payables.pay)
   const reopen = useMutation(api.payables.reopen)
   const row = action.kind === "create" ? null : action.row
-  const [title, setTitle] = useState(row?.title ?? "")
+  const dasPeriod =
+    action.kind === "create"
+      ? action.dasPeriod
+      : action.kind === "edit"
+        ? action.row.dasPeriod
+        : undefined
+  const initialDueDate = row?.dueDate ?? initialDate
+  const dasMonth = dasPeriod && initialDueDate.slice(0, 7)
+  const [title, setTitle] = useState(row?.title ?? (dasPeriod ? dasTitle(dasPeriod) : ""))
   const [amount, setAmount] = useState(row ? String(row.amount) : "")
-  const [type, setType] = useState<Payable["type"]>(row?.type ?? "fixed")
-  const [dueDate, setDueDate] = useState(row?.dueDate ?? initialDate)
+  const [type, setType] = useState<Payable["type"]>(row?.type ?? (dasPeriod ? "tax" : "fixed"))
+  const [dueDate, setDueDate] = useState(initialDueDate)
   const [note, setNote] = useState(row?.note ?? "")
   const [repeatCount, setRepeatCount] = useState(1)
   const [paidOn, setPaidOn] = useState(today)
@@ -149,6 +158,7 @@ export function BillDialog({
         const count = await create({
           organizationId,
           ...fields,
+          ...(dasPeriod ? { dasPeriod } : {}),
           repeatCount,
           requestId: requestId.current,
         })
@@ -257,7 +267,13 @@ export function BillDialog({
         }}
       >
         <header>
-          <h2 id="bill-dialog-title">{titles[action.kind]}</h2>
+          <h2 id="bill-dialog-title">
+            {dasPeriod
+              ? action.kind === "create"
+                ? "Registrar guia do DAS"
+                : "Editar guia do DAS"
+              : titles[action.kind]}
+          </h2>
           <Button
             variant="ghost"
             type="button"
@@ -272,10 +288,17 @@ export function BillDialog({
         <fieldset disabled={busy}>
           {action.kind === "create" || action.kind === "edit" ? (
             <>
+              {dasPeriod && (
+                <p className="bp-note">
+                  Informe o valor da guia da competência {brDate(dasPeriod)} e confira o vencimento.
+                  Salvar a guia não movimenta o caixa.
+                </p>
+              )}
               <label>
                 Descrição
                 <Input
                   required
+                  readOnly={!!dasPeriod}
                   maxLength={140}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -285,7 +308,11 @@ export function BillDialog({
               <div className="bp-pair">
                 <label>
                   Tipo de despesa
-                  <select value={type} onChange={(e) => setType(e.target.value as Payable["type"])}>
+                  <select
+                    disabled={!!dasPeriod}
+                    value={type}
+                    onChange={(e) => setType(e.target.value as Payable["type"])}
+                  >
                     {Object.entries(billTypes).map(([id, label]) => (
                       <option key={id} value={id}>
                         {label}
@@ -294,7 +321,7 @@ export function BillDialog({
                   </select>
                 </label>
                 <label>
-                  Valor por conta (R$)
+                  {dasPeriod ? "Valor da guia (R$)" : "Valor por conta (R$)"}
                   <Input
                     type="number"
                     required
@@ -307,19 +334,19 @@ export function BillDialog({
                   />
                 </label>
               </div>
-              <div className="bp-pair">
+              <div className={dasPeriod ? undefined : "bp-pair"}>
                 <label>
                   Vencimento
                   <Input
                     type="date"
-                    min="2000-01-01"
-                    max="2099-12-31"
+                    min={dasMonth ? dasMonth + "-01" : "2000-01-01"}
+                    max={dasMonth ? cycleDay(dasMonth, 31) : "2099-12-31"}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
                     required
                   />
                 </label>
-                {action.kind === "create" && (
+                {action.kind === "create" && !dasPeriod && (
                   <label>
                     Repetição
                     <select
@@ -665,7 +692,11 @@ export function BillDialog({
               (legacyCard && pending.status === "LoadingFirstPage")
             }
           >
-            {busy ? "Salvando…" : actions[action.kind]}
+            {busy
+              ? "Salvando…"
+              : dasPeriod && action.kind === "create"
+                ? "Registrar guia"
+                : actions[action.kind]}
           </Button>
         </footer>
       </form>

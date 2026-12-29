@@ -261,7 +261,7 @@ export default defineSchema({
 
   transactions: defineTable({
     ...cardTxFields,
-    // Month of assessment for taxes posted directly in Cash. The date remains the actual payment.
+    // Month of assessment for tax payments. The date remains the actual payment.
     taxPeriod: v.optional(v.string()),
     userId: v.string(),
     organizationId: v.id("organizations"),
@@ -299,6 +299,7 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"])
     .index("by_organization_date", ["organizationId", "date"])
+    .index("by_organizationId_and_taxPeriod", ["organizationId", "taxPeriod"])
     .index("by_organization_category", ["organizationId", "categoryId"])
     .index("by_organization_plan_index", [
       "organizationId",
@@ -351,6 +352,7 @@ export default defineSchema({
     status: v.union(v.literal("paid"), v.literal("pending"), v.literal("overdue")),
     kind: v.union(v.literal("payable"), v.literal("receivable")),
     type: v.optional(payableType),
+    dasPeriod: v.optional(v.string()),
     note: v.optional(v.string()),
     repeatIndex: v.optional(v.number()),
     repeatCount: v.optional(v.number()),

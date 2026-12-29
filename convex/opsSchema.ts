@@ -91,6 +91,7 @@ export const opsTables = {
     organizationId,
     reviewAdjustments: v.boolean(),
     alertDays: v.array(v.number()),
+    dasStartMonth: v.optional(v.string()),
     changedBy: v.string(),
   }).index("by_org", ["organizationId"]),
 }

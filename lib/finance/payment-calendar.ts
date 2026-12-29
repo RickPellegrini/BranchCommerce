@@ -50,3 +50,15 @@ export function stepMonth(month: string, offset: number) {
 export function brDate(iso: string) {
   return iso.split("-").reverse().join("/")
 }
+
+export function dasTitle(period: string) {
+  return "DAS · Simples Nacional · " + brDate(period)
+}
+
+// Suggested date only. The issued guide takes precedence, including local extensions.
+export function expectedDasDate(month: string) {
+  const day = new Date(month + "-20T00:00:00Z")
+  if (month >= "2024-11" && month.endsWith("-11")) day.setUTCDate(21)
+  while ([0, 6].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1)
+  return day.toISOString().slice(0, 10)
+}

@@ -467,3 +467,31 @@
     grid-column: 2;
   }
 }
+
+.bp-das-control {
+  color: var(--bc-accent);
+  font-size: 13px;
+}
+.bp-das-control summary {
+  cursor: pointer;
+  width: fit-content;
+  font-weight: 650;
+}
+.bp-das-control summary svg {
+  display: inline;
+  margin-right: 6px;
+  vertical-align: text-bottom;
+}
+.bp-das-control > div {
+  padding-top: 10px;
+}
+.bp-das-control .bp-help {
+  flex: 1 1 330px;
+}
+.bc-due-banner.bp-das {
+  margin-bottom: 0;
+}
+.bp-das button {
+  grid-column: 2;
+  justify-self: start;
+}

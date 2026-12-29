@@ -14,6 +14,7 @@ import {
 } from "./cardsCore"
 import { payableType } from "./schema"
 import { isPendingCredit, isPaidCredit } from "../lib/finance/cash"
+import { dasTitle, stepMonth } from "../lib/finance/payment-calendar"
 import { type ActiveOrg } from "./tenant"
 
 const fields = {
@@ -31,6 +32,7 @@ const target = {
 const row = v.object({
   ...fields,
   _id: target.billId,
+  dasPeriod: v.optional(v.string()),
   cardId: v.optional(v.id("paymentCards")),
   status: v.union(v.literal("pending"), v.literal("overdue"), v.literal("paid")),
   paidOn: v.union(v.string(), v.null()),
@@ -127,6 +129,126 @@ export function validatePayable(input: Pick<Infer<typeof row>, keyof typeof fiel
   return { title, amount, dueDate, type, note }
 }
 
+function dasSettings(ctx: QueryCtx, organizationId: Id<"organizations">) {
+  return ctx.db
+    .query("opsSettings")
+    .withIndex("by_org", (q) => q.eq("organizationId", organizationId))
+    .unique()
+}
+
+export const setDasReminder = mutation({
+  args: { organizationId: target.organizationId, startMonth: v.union(v.null(), v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { organizationId, startMonth }) => {
+    const org = await selectedOrg(ctx, organizationId, true)
+    if (startMonth !== null) {
+      date(startMonth + "-01")
+      guard(startMonth >= "2000-02", "A competência do DAS deve começar em 2000 ou depois.")
+    }
+    const current = await dasSettings(ctx, organizationId)
+    if ((current?.dasStartMonth ?? null) === startMonth) return null
+    const patch = { dasStartMonth: startMonth ?? undefined, changedBy: org.authUserId }
+    if (current) await ctx.db.patch(current._id, patch)
+    else
+      await ctx.db.insert("opsSettings", {
+        organizationId,
+        reviewAdjustments: true,
+        alertDays: [7, 3, 1],
+        ...patch,
+      })
+    return null
+  },
+})
+
+// Legacy entries have no DAS identifier. Avoid mistaking the preposition in
+// descriptions such as "Imposto das vendas" for the tax document.
+function dasDescription(value: string) {
+  const text = value.trim()
+  return (
+    /\bsimples\s+nacional\b/i.test(text) ||
+    /^das\b/i.test(text) ||
+    /\b(?:guia|pagamento|imposto)[\s·:/-]+(?:do\s+)?das(?:$|[\s·:/-]+(?:\d|$))/i.test(text)
+  )
+}
+
+function matchesDas(bill: Bill, period: string) {
+  if (bill.dasPeriod !== undefined) return bill.dasPeriod === period
+  if (!dasDescription(bill.title)) return false
+  const br = /(?<!\d[/-])\b(0?[1-9]|1[0-2])[/-](20\d\d)\b/.exec(bill.title)
+  if (br) return br[2] + "-" + br[1].padStart(2, "0") === period
+  const iso = /\b(20\d\d)[/-](0[1-9]|1[0-2])\b(?![/-]\d)/.exec(bill.title)
+  return !iso || iso[1] + "-" + iso[2] === period
+}
+
+async function dasPayments(ctx: QueryCtx, organizationId: Id<"organizations">, period: string) {
+  const payments = await ctx.db
+    .query("transactions")
+    .withIndex("by_organizationId_and_taxPeriod", (q) =>
+      q.eq("organizationId", organizationId).eq("taxPeriod", period),
+    )
+    .take(pageLimit + 1)
+  return {
+    entries: payments.filter(
+      (t) => t.kind === "expense" && t.payStatus !== "pending" && dasDescription(t.description),
+    ),
+    partial: payments.length > pageLimit,
+  }
+}
+
+// The same indexed reads run inside create, so a concurrent guide or payment
+// invalidates the transaction before a duplicate can be committed.
+async function dasCoverage(ctx: QueryCtx, organizationId: Id<"organizations">, month: string) {
+  const period = stepMonth(month, -1)
+  const bills = await ctx.db
+    .query("bills")
+    .withIndex("by_organization_and_kind_and_dueDate", (q) =>
+      q
+        .eq("organizationId", organizationId)
+        .eq("kind", "payable")
+        .gte("dueDate", month + "-01")
+        .lt("dueDate", stepMonth(month, 1) + "-01"),
+    )
+    .take(pageLimit + 1)
+  const payments = await dasPayments(ctx, organizationId, period)
+  return {
+    covered: bills.some((b) => matchesDas(b, period)) || payments.entries.length > 0,
+    partial: bills.length > pageLimit || payments.partial,
+  }
+}
+
+export const dasReminder = query({
+  args: { organizationId: target.organizationId, month: v.string() },
+  returns: v.object({
+    startMonth: v.union(v.string(), v.null()),
+    covered: v.boolean(),
+    partial: v.boolean(),
+  }),
+  handler: async (ctx, { organizationId, month }) => {
+    await selectedOrg(ctx, organizationId, true)
+    date(month + "-01")
+    const startMonth = (await dasSettings(ctx, organizationId))?.dasStartMonth ?? null
+    if (!startMonth || month < startMonth) return { startMonth, covered: false, partial: false }
+    return { startMonth, ...(await dasCoverage(ctx, organizationId, month)) }
+  },
+})
+
+function validateDas(
+  input: ReturnType<typeof validatePayable>,
+  period: string,
+  repeatCount: number,
+) {
+  const month = input.dueDate.slice(0, 7)
+  guard(
+    month >= "2000-02" &&
+      period === stepMonth(month, -1) &&
+      input.type === "tax" &&
+      repeatCount === 1 &&
+      input.title === dasTitle(period),
+    "Confira o título do DAS, a competência e o vencimento no mês seguinte, sem repetição.",
+  )
+  return month
+}
+
 async function display(ctx: QueryCtx, bills: Bill[], today: string, org: ActiveOrg) {
   const rows = await Promise.all(
     bills.slice(0, pageLimit).map(async (b) => {
@@ -136,6 +258,7 @@ async function display(ctx: QueryCtx, bills: Bill[], today: string, org: ActiveO
       guard(!task || task.organizationId === org.organizationId, "Vínculo de aprovação inválido.")
       return {
         _id: b._id,
+        dasPeriod: b.dasPeriod,
         cardId: cycle?.cardId,
         title: b.title,
         amount:
@@ -279,13 +402,14 @@ async function expenseCategory(ctx: MutationCtx, org: ActiveOrg, type: Type) {
 export const create = mutation({
   args: {
     ...fields,
+    dasPeriod: v.optional(v.string()),
     organizationId: target.organizationId,
     repeatCount: v.number(),
     requestId: v.string(),
   },
   returns: v.number(),
   handler: async (ctx, args) => {
-    const { organizationId, repeatCount, requestId } = args
+    const { organizationId, repeatCount, requestId, dasPeriod } = args
     const org = await selectedOrg(ctx, organizationId, true)
     const input = validatePayable(args)
     if (!Number.isInteger(repeatCount) || repeatCount < 1 || repeatCount > 12)
@@ -312,6 +436,7 @@ export const create = mutation({
             !b ||
             b.organizationId !== organizationId ||
             b.kind !== "payable" ||
+            b.dasPeriod !== dasPeriod ||
             b.title !== input.title ||
             b.amount !== input.amount ||
             b.type !== input.type ||
@@ -324,6 +449,20 @@ export const create = mutation({
         )
       return repeatCount
     }
+    if (dasPeriod !== undefined) {
+      const month = validateDas(input, dasPeriod, repeatCount)
+      const settings = await dasSettings(ctx, organizationId)
+      guard(
+        settings?.dasStartMonth && settings.dasStartMonth <= month,
+        "O lembrete de DAS não está ativo para este mês.",
+      )
+      const coverage = await dasCoverage(ctx, organizationId, month)
+      guard(
+        !coverage.partial,
+        "Consulta incompleta. Confira as contas e o caixa antes de cadastrar o DAS.",
+      )
+      guard(!coverage.covered, "Já existe uma guia ou pagamento de DAS para esta competência.")
+    }
     const categoryId = await expenseCategory(ctx, org, input.type)
     const now = Date.now()
     const billIds: Id<"bills">[] = []
@@ -332,6 +471,7 @@ export const create = mutation({
         await ctx.db.insert("bills", {
           ...actor(org),
           ...input,
+          dasPeriod,
           categoryId,
           dueDate,
           kind: "payable",
@@ -387,6 +527,7 @@ export const edit = mutation({
     guard(!bill.sourcePurchase && !bill.cardCycleId, "Ajuste na origem da cobrança.")
     await invalidate(ctx, org, bill)
     const input = validatePayable(args)
+    if (bill.dasPeriod) validateDas(input, bill.dasPeriod, 1)
     const category = await ctx.db.get(bill.categoryId)
     const categoryId =
       (bill.type ?? "other") === args.type &&
@@ -555,6 +696,10 @@ export const pay = mutation({
     const { paidOn, recordCash, transactionId, proof } = args
     date(paidOn)
     guard(paidOn <= businessDay(), "A data do pagamento não pode ser futura.")
+    guard(
+      !bill.dasPeriod || paidOn.slice(0, 7) >= bill.dasPeriod,
+      "A data do pagamento não pode ser anterior à competência do DAS.",
+    )
     const ids = [...(args.installmentIds ?? bill.approvedInstallments ?? [])].sort()
     guard(!recordCash || !transactionId, "Não duplique a movimentação bancária.")
     const requestId = args.requestId ?? bill._id + ":" + args.expectedUpdatedAt
@@ -637,6 +782,17 @@ export const pay = mutation({
     const accounting = { stockCents: stockCents || undefined, feeCents: feeCents || undefined }
     let cashTransactionId = transactionId
     if (recordCash) {
+      if (bill.dasPeriod) {
+        const payments = await dasPayments(ctx, org.organizationId, bill.dasPeriod)
+        guard(
+          !payments.partial,
+          "Consulta incompleta. Confira o caixa antes de gerar a saída do DAS.",
+        )
+        guard(
+          payments.entries.every((entry) => entry.payableId === bill._id),
+          "Já existe uma saída de DAS para esta competência. Confira o caixa e concilie o pagamento.",
+        )
+      }
       const category = await ctx.db.get(bill.categoryId)
       guard(
         category?.organizationId === org.organizationId && category.kind === "expense",
@@ -648,6 +804,7 @@ export const pay = mutation({
         date: paidOn,
         amount: cents / 100,
         description: bill.title,
+        taxPeriod: bill.dasPeriod,
         payableId: bill._id,
         categoryId: category._id,
         origin: "Contas a pagar",
@@ -664,6 +821,7 @@ export const pay = mutation({
           tx.kind === "expense" &&
           !tx.payableId &&
           (!tx.taxPeriod || bill.type === "tax") &&
+          (!bill.dasPeriod || !tx.taxPeriod || bill.dasPeriod === tx.taxPeriod) &&
           !tx.installmentPlanId &&
           tx.paymentMethod !== "credit" &&
           tx.payStatus !== "pending" &&
