@@ -1,3 +1,4 @@
+import { getFunctionName } from "convex/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { POST } from "@/app/api/fiscal/buscar/route"
 import { apiRoot } from "@/lib/mercadolivre/full-reader"
@@ -5,15 +6,20 @@ import { apiRoot } from "@/lib/mercadolivre/full-reader"
 const mock = vi.hoisted(() => ({
   query: vi.fn(),
   connection: vi.fn(),
+  mutate: vi.fn(),
+  refresh: vi.fn(),
   access: vi.fn(),
   parse: vi.fn(),
   current: vi.fn(),
 }))
+vi.mock("server-only", () => ({}))
 vi.mock("@/lib/auth/server", () => ({ requireAuthenticatedAppUserId: async () => "admin" }))
 vi.mock("@/lib/store/server-key", () => ({ getStoreServerKey: () => "secret" }))
-vi.mock("@/lib/crypto/token-cipher", () => ({ isEncrypted: () => false, decryptToken: vi.fn() }))
+vi.mock("@/lib/auth/convex-http", () => ({
+  getConvexHttpClient: async () => ({ query: mock.connection, mutation: mock.mutate }),
+}))
+vi.mock("@/lib/mercadolivre/oauth", () => ({ refreshMlAccessToken: mock.refresh }))
 vi.mock("@/lib/mercadolivre/workspace-access", () => ({ marketplaceAccess: mock.access }))
-vi.mock("@/lib/mercadolivre/storage", () => ({ getMlConnectionByAppUser: mock.connection }))
 vi.mock("./parse", () => ({ parseFiscalUpload: mock.parse }))
 
 const issuer = "1".repeat(14)
@@ -27,6 +33,14 @@ const invoice = {
   attributes: { invoice_key: key, xml_location: path, protocol: "123", invoice_source: "internal" },
 }
 const bytes = "<xml>original</xml>"
+const account = {
+  _id: "ml-account",
+  organizationId: "org",
+  accessToken: "token",
+  refreshToken: "test-refresh",
+  updatedAt: 1,
+  mlUserId: "33",
+}
 const request = vi.fn()
 function submit(orderId = "555") {
   return POST(
@@ -41,6 +55,7 @@ function submit(orderId = "555") {
 describe("Prévia do XML do Faturador", () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    vi.stubEnv("TOKEN_ENCRYPTION_KEY", "test-key")
     vi.stubGlobal("fetch", request)
     mock.access.mockResolvedValue({
       organizationId: "org",
@@ -50,12 +65,8 @@ describe("Prévia do XML do Faturador", () => {
     })
     mock.current.mockResolvedValue(true)
     mock.query.mockResolvedValue({ sellerId: "33", issuer })
-    mock.connection.mockResolvedValue({
-      accessToken: "token",
-      expiresAt: Date.now() + 120000,
-      mlUserId: "33",
-    })
-    mock.parse.mockReturnValue([{ key, kind: "invoice", protocol: "123" }])
+    mock.connection.mockResolvedValue({ ...account, expiresAt: Date.now() + 900000 })
+    mock.parse.mockReturnValue([{ key, issuer, kind: "invoice", protocol: "123" }])
     request.mockImplementation(async (url: string) => {
       if (url === apiRoot + "/users/me") return Response.json({ id: 33 })
       if (url === apiRoot + "/orders/555") return Response.json({ id: 555, seller: { id: 33 } })
@@ -64,7 +75,10 @@ describe("Prévia do XML do Faturador", () => {
       throw Error("Unexpected URL")
     })
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
 
   it("confere o vínculo duas vezes e devolve os bytes originais sem cache", async () => {
     const res = await submit()
@@ -73,6 +87,12 @@ describe("Prévia do XML do Faturador", () => {
     expect(res.headers.get("cache-control")).toContain("no-store")
     expect(await res.text()).toBe(bytes)
     expect(mock.query).toHaveBeenCalledTimes(2)
+    expect(mock.mutate).not.toHaveBeenCalled()
+    expect(mock.refresh).not.toHaveBeenCalled()
+    expect(mock.connection.mock.calls[0][1]).toMatchObject({
+      appUserId: "admin",
+      organizationId: "org",
+    })
     expect(request).toHaveBeenCalledTimes(4)
     for (const [, init] of request.mock.calls) {
       expect(init.method ?? "GET").toBe("GET")
@@ -85,15 +105,15 @@ describe("Prévia do XML do Faturador", () => {
     mock.access.mockResolvedValueOnce({ organizationId: "org", manageIntegrations: false })
     expect((await submit()).status).toBe(403)
     mock.connection.mockResolvedValueOnce({
+      ...account,
       mlUserId: "99",
-      accessToken: "token",
-      expiresAt: Date.now() + 120000,
+      expiresAt: Date.now() + 900000,
     })
     expect((await submit()).status).toBe(409)
     expect(request).not.toHaveBeenCalled()
   })
   it("recusa troca de organização durante a consulta", async () => {
-    mock.current.mockResolvedValue(false)
+    mock.current.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     expect((await submit()).status).toBe(403)
   })
   it.each([
@@ -110,13 +130,15 @@ describe("Prévia do XML do Faturador", () => {
     expect((await submit()).status).toBe(502)
     expect(request).toHaveBeenCalledTimes(3)
   })
-  it.each([{ protocol: "456" }, { key: "0".repeat(44) }, { kind: "cancellation" }])(
-    "bloqueia XML divergente %j",
-    async (patch) => {
-      mock.parse.mockReturnValue([{ key, kind: "invoice", protocol: "123", ...patch }])
-      expect((await submit()).status).toBe(502)
-    },
-  )
+  it.each([
+    { issuer: "2".repeat(14) },
+    { protocol: "456" },
+    { key: "0".repeat(44) },
+    { kind: "cancellation" },
+  ])("bloqueia XML divergente %j", async (patch) => {
+    mock.parse.mockReturnValue([{ key, issuer, kind: "invoice", protocol: "123", ...patch }])
+    expect((await submit()).status).toBe(502)
+  })
   it("limita a leitura mesmo sem content-length", async () => {
     request
       .mockResolvedValueOnce(Response.json({ id: 33 }))
@@ -125,5 +147,88 @@ describe("Prévia do XML do Faturador", () => {
       .mockResolvedValueOnce(new Response(new Uint8Array(300 * 1024 + 1)))
     expect((await submit()).status).toBe(502)
     expect(mock.parse).not.toHaveBeenCalled()
+  })
+
+  it("renova uma conexão expirada uma única vez e só envia a credencial renovada ao ML", async () => {
+    mock.connection.mockResolvedValueOnce({ ...account, expiresAt: 1 })
+    mock.mutate.mockResolvedValueOnce({ status: "acquired" }).mockResolvedValueOnce(true)
+    mock.refresh.mockResolvedValueOnce({
+      user_id: 33,
+      access_token: "new",
+      refresh_token: "next",
+      expires_in: 1800,
+    })
+    const response = await submit()
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(bytes)
+    expect(mock.refresh).toHaveBeenCalledExactlyOnceWith(account.refreshToken)
+    expect(mock.mutate.mock.calls.map(([ref]) => getFunctionName(ref))).toEqual([
+      "mercadolivre:beginTokenRefresh",
+      "mercadolivre:updateTokens",
+    ])
+    for (const [, args] of mock.mutate.mock.calls)
+      expect(args).toMatchObject({ accountId: account._id, organizationId: "org", mlUserId: "33" })
+    expect(request).toHaveBeenCalledTimes(4)
+    for (const [, init] of request.mock.calls) {
+      expect(init.headers.Authorization).toBe("Bearer new")
+      expect(init.method ?? "GET").toBe("GET")
+    }
+  })
+
+  it("impede leitura se a renovação falha e oferece reconexão sem divulgar o erro do provedor", async () => {
+    mock.connection.mockResolvedValueOnce({ ...account, expiresAt: 1 })
+    mock.mutate.mockResolvedValueOnce({ status: "acquired" }).mockResolvedValueOnce(true)
+    mock.refresh.mockRejectedValueOnce(Error("credencial-secreta"))
+    const response = await submit()
+    expect(response.status).toBe(409)
+    const { message } = await response.json()
+    expect(message).toMatch(/reconecte/i)
+    expect(message).not.toContain("credencial-secreta")
+    expect(mock.mutate.mock.calls.map(([ref]) => getFunctionName(ref))).toEqual([
+      "mercadolivre:beginTokenRefresh",
+      "mercadolivre:releaseTokenRefresh",
+    ])
+    expect(request).not.toHaveBeenCalled()
+  })
+  it("recusa uma conexão que passou a pertencer a outra empresa", async () => {
+    mock.connection.mockResolvedValueOnce({
+      ...account,
+      organizationId: "other",
+      expiresAt: Date.now() + 900000,
+    })
+    expect((await submit()).status).toBe(403)
+    expect(request).not.toHaveBeenCalled()
+  })
+  it("descarta o XML quando o CNPJ muda durante a consulta", async () => {
+    mock.query
+      .mockResolvedValueOnce({ sellerId: "33", issuer })
+      .mockResolvedValueOnce({ sellerId: "33", issuer: "2".repeat(14) })
+    const response = await submit()
+    expect(response.status).toBe(403)
+    expect(await response.text()).not.toContain(bytes)
+  })
+  it.each([
+    [401, 409, /reconecte/i],
+    [403, 403, /permissões/i],
+    [404, 404, /não encontrado/i],
+    [429, 429, /limite/i],
+  ])("trata HTTP %i sem repetir a consulta", async (status, expected, reason) => {
+    request.mockResolvedValueOnce(new Response("corpo-interno", { status }))
+    const response = await submit()
+    expect(response.status).toBe(expected)
+    expect(response.headers.get("cache-control")).toContain("no-store")
+    const { message } = await response.json()
+    expect(message).toMatch(reason)
+    expect(message).not.toContain("corpo-interno")
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+  it("não tenta baixar XML de venda com cancelamento", async () => {
+    request
+      .mockResolvedValueOnce(Response.json({ id: 33 }))
+      .mockResolvedValueOnce(
+        Response.json({ id: 555, seller: { id: 33 }, cancel_detail: { reason: "cancel" } }),
+      )
+    expect((await submit()).status).toBe(502)
+    expect(request).toHaveBeenCalledTimes(2)
   })
 })

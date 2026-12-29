@@ -25,7 +25,29 @@ export const inputXml = v.object({
   eventSequence: v.string(),
   eventProtocol: v.string(),
 })
+export const issueSale = {
+  organizationId,
+  issuer: v.string(),
+  sellerId: v.string(),
+  orderId: v.string(),
+  shipmentId: v.string(),
+  packId: v.optional(v.string()),
+}
+export const issueOutcome = v.union(v.literal("confirmed"), v.literal("uncertain"))
+
 export const fiscalTables = {
+  // Locks follow a Mercado Livre seller across workspace changes. They never expire.
+  fiscalAttempts: defineTable({
+    ...issueSale,
+    actor: v.string(),
+    revision: v.number(),
+    fingerprint: v.string(),
+    outcome: v.optional(issueOutcome),
+    finishedAt: v.optional(v.number()),
+  })
+    .index("by_sellerId_and_orderId", ["sellerId", "orderId"])
+    .index("by_sellerId_and_shipmentId", ["sellerId", "shipmentId"])
+    .index("by_sellerId_and_packId", ["sellerId", "packId"]),
   fiscalProfiles: defineTable({
     organizationId,
     issuer: v.string(),
@@ -49,6 +71,8 @@ export const fiscalTables = {
     sellerId: v.optional(v.string()),
     source: v.optional(matchSource),
   })
+    .index("by_organizationId_and_reference", ["organizationId", "reference"])
+    .index("by_organizationId_and_orderId", ["organizationId", "orderId"])
     .index("by_organizationId_and_key", ["organizationId", "key"])
     .index("by_organizationId_and_canceledAt", ["organizationId", "canceledAt"])
     .index("by_organizationId_and_date", ["organizationId", "date"])

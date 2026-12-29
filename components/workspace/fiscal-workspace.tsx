@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useAction, usePaginatedQuery, useQuery } from "convex/react"
 import { ConvexError } from "convex/values"
 import {
@@ -24,6 +24,7 @@ import type { FiscalPreview, FiscalRow, FiscalSummary } from "@/lib/fiscal/types
 import { brDate, businessDay } from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { Button, Input, PageHeader } from "./primitives"
+import { Faturador } from "./fiscal-faturador"
 import "./fiscal.css"
 
 type FiscalProps = { organizationId: Id<"organizations">; canImport: boolean }
@@ -44,17 +45,19 @@ const counts = (p: FiscalPreview) =>
 function ImportPanel({
   organizationId,
   issuer,
+  initialOrder,
   onClose,
 }: {
   organizationId: FiscalProps["organizationId"]
   issuer?: string
+  initialOrder?: string
   onClose: (success?: string) => void
 }) {
   const upload = useAction(api.fiscalImport.upload)
   const picker = useRef<HTMLInputElement>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
-  const [order, setOrder] = useState("")
+  const [order, setOrder] = useState(initialOrder ?? "")
   const [searching, setSearching] = useState(false)
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -67,6 +70,13 @@ function ImportPanel({
     preview &&
     preview.issuer === confirmedIssuer &&
     (preview.newInvoices > 0 || preview.newCancellations > 0)
+
+  const fetchSelected = useEffectEvent((orderId: string) => void processBatch({ orderId }))
+  useEffect(() => {
+    if (!initialOrder) return
+    const start = setTimeout(() => fetchSelected(initialOrder), 0)
+    return () => clearTimeout(start)
+  }, [initialOrder])
 
   async function processBatch(file?: File | { orderId: string }) {
     if (lock.current || (!file && (!batch || !canConfirm))) return
@@ -272,7 +282,7 @@ function ImportPanel({
         <small>A importação preserva o estoque e os lançamentos financeiros.</small>
       </div>
       {!preview && (
-        <details className="nf-batch nf-market">
+        <details className="nf-batch nf-market" open={initialOrder ? true : undefined}>
           <summary>Buscar no Mercado Livre</summary>
           <form
             className="bc-row"
@@ -746,12 +756,17 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
 function FiscalContent(props: FiscalProps) {
   const summary = useQuery(api.fiscal.summary, { organizationId: props.organizationId })
   const [panel, setPanel] = useState<"import" | "export">()
+  const [initialOrder, setInitialOrder] = useState<string>()
   const [notice, setNotice] = useState("")
   return (
     <section className="bc-fiscal bc-stack">
       <PageHeader
         title="Notas fiscais"
-        description="Histórico de NF-e conforme os XMLs importados. A emissão está desativada."
+        description={
+          props.canImport
+            ? "Confira as vendas e guarde os XMLs de saída. A emissão assistida depende da liberação do pedido."
+            : "Consulte as notas de saída e os cancelamentos importados."
+        }
         action={
           !panel && (
             <div className="bc-row">
@@ -772,6 +787,7 @@ function FiscalContent(props: FiscalProps) {
                   disabled={!summary}
                   onClick={() => {
                     setNotice("")
+                    setInitialOrder(undefined)
                     setPanel("import")
                   }}
                 >
@@ -785,6 +801,17 @@ function FiscalContent(props: FiscalProps) {
       />
       {summary ? (
         <>
+          {props.canImport && !panel && (
+            <Faturador
+              organizationId={props.organizationId}
+              issuer={summary.issuer}
+              onImport={(orderId) => {
+                setInitialOrder(orderId)
+                setNotice("")
+                setPanel("import")
+              }}
+            />
+          )}
           {panel === "export" && (
             <ExportPanel
               organizationId={props.organizationId}
@@ -795,6 +822,7 @@ function FiscalContent(props: FiscalProps) {
             <ImportPanel
               organizationId={props.organizationId}
               issuer={summary.issuer}
+              initialOrder={initialOrder}
               onClose={(message) => {
                 setNotice(message || "")
                 setPanel(undefined)

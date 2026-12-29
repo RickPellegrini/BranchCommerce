@@ -11,8 +11,10 @@ async function readXml(response: Response) {
     response.status !== 200 ||
     !response.body ||
     Number(response.headers.get("content-length")) > limit
-  )
+  ) {
+    await response.body?.cancel()
     throw new SyncIssue("Confira o tamanho do arquivo XML.")
+  }
   const reader = response.body.getReader()
   const bytes = new Uint8Array(limit)
   let size = 0
@@ -39,6 +41,7 @@ export async function fetchInvoice(
 ) {
   const { sellerId } = scope
   const invalid = new SyncIssue("Não foi possível confirmar a nota de venda no Faturador.")
+  signal.throwIfAborted()
   if (!numericId.test(orderId) || !numericId.test(sellerId)) throw invalid
   const load = loader(token, signal)
   if (identifier((await load("/users/me")).id) !== sellerId) throw invalid
@@ -47,7 +50,8 @@ export async function fetchInvoice(
     identifier(order.id) !== orderId ||
     identifier(object(order.seller).id) !== sellerId ||
     order.status === "cancelled" ||
-    order.status === "canceled"
+    order.status === "canceled" ||
+    order.cancel_detail != null
   )
     throw invalid
   const root = "/users/" + sellerId + "/invoices/"
@@ -57,6 +61,7 @@ export async function fetchInvoice(
   const id = identifier(invoice.id)
   const cnpj = object(issuer.identifications).cnpj
   const key = attrs.invoice_key
+  const shipmentId = identifier(object(order.shipping).id)
   // Never issue a request to a URL from provider data. Even an absolute URL
   // must agree exactly with the known endpoint for this seller and invoice.
   const path = root + "documents/xml/" + id + "/authorized"
@@ -72,6 +77,9 @@ export async function fetchInvoice(
     (attrs.status_code != null && !["100", "150"].includes(String(attrs.status_code))) ||
     attrs.cancellation_protocol != null ||
     (invoice.order_id != null && identifier(invoice.order_id) !== orderId) ||
+    [invoice.shipment_id, object(invoice.shipment).id].some(
+      (id) => id != null && (!numericId.test(shipmentId) || identifier(id) !== shipmentId),
+    ) ||
     (invoice.seller_id != null && identifier(invoice.seller_id) !== sellerId) ||
     (issuer.user_id != null && identifier(issuer.user_id) !== sellerId) ||
     (cnpj != null && String(cnpj).replace(/[./-]/g, "") !== key.slice(6, 20)) ||
@@ -89,10 +97,13 @@ export async function fetchInvoice(
       headers: { Authorization: "Bearer " + token, Accept: "application/xml" },
     }),
   )
-  const [file] = parseFiscalUpload(bytes)
+  signal.throwIfAborted()
+  const [file, extra] = parseFiscalUpload(bytes)
   if (
+    extra ||
     file?.kind !== "invoice" ||
     file.key !== key ||
+    file.issuer !== key.slice(6, 20) ||
     (attrs.protocol != null && String(attrs.protocol) !== file.protocol)
   )
     throw invalid

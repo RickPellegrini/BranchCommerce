@@ -341,3 +341,87 @@
 .nf-market form {
   margin-top: 12px;
 }
+.nf-assist {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.nf-assist h2 svg {
+  color: var(--nf-green);
+}
+.nf-assist form {
+  display: grid;
+  grid-template-columns: minmax(0, 370px) max-content;
+  gap: 9px;
+  align-items: center;
+}
+.nf-assist form .bc-input {
+  min-width: 0;
+  width: 100%;
+}
+.nf-sales {
+  max-height: 238px;
+  overflow-y: auto;
+  border: 1px solid var(--bc-line);
+  border-radius: 10px;
+}
+.nf-sales button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  align-items: center;
+  color: inherit;
+  cursor: pointer;
+  padding: 10px 14px;
+}
+.nf-sales button + button {
+  border-top: 1px solid var(--bc-line);
+}
+.nf-sales button:hover,
+.nf-sales button:focus-visible {
+  background: color-mix(in srgb, var(--nf-green) 8%, var(--bc-panel));
+}
+.nf-sales button span,
+.nf-order-feedback [role="status"] {
+  display: grid;
+  gap: 4px;
+}
+.nf-sales b {
+  white-space: nowrap;
+}
+.nf-order-feedback {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  border-radius: 10px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--nf-color) 28%, var(--bc-line));
+  background: color-mix(in srgb, var(--nf-color) 5%, var(--bc-panel));
+}
+.nf-order-feedback strong {
+  color: var(--nf-color);
+}
+.nf-order-feedback label {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+.nf-order-feedback input {
+  accent-color: var(--nf-green);
+  margin-top: 3px;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+@container fiscal (max-width: 530px) {
+  .nf-assist form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nf-sales button {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+}

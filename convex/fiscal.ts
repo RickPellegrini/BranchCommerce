@@ -1,5 +1,5 @@
 import { paginationOptsValidator } from "convex/server"
-import { ConvexError, v } from "convex/values"
+import { ConvexError, v, type Infer } from "convex/values"
 import type { Doc, Id } from "./_generated/dataModel"
 import {
   internalMutation,
@@ -9,7 +9,7 @@ import {
   type QueryCtx,
   type MutationCtx,
 } from "./_generated/server"
-import { inputXml, matchSource, xmlKind } from "./fiscalSchema"
+import { inputXml, issueOutcome, issueSale, matchSource, xmlKind } from "./fiscalSchema"
 import { requireOrgPermission } from "./tenant"
 import { fullAccount } from "./fullAccount"
 import { requireIntegrationServerKey } from "./integrationAccess"
@@ -469,5 +469,169 @@ export const connection = query({
       return fail("Confira a conta do Mercado Livre vinculada à empresa.")
     const company = await profile(ctx, organizationId)
     return { sellerId: account.mlUserId, issuer: company?.issuer }
+  },
+})
+
+const issueArgs = { ...issueSale, serverKey: v.string() }
+const issueScope = v.object(issueArgs)
+type IssueScope = Infer<typeof issueScope>
+const blocked = v.union(
+  v.null(),
+  v.literal("history"),
+  v.literal("attempt"),
+  v.literal("confirmed"),
+)
+const marketId = /^[1-9]\d{0,23}$/
+const fingerprintPattern = /^[a-f0-9]{64}$/
+
+async function issueOwner(ctx: QueryCtx, a: IssueScope) {
+  requireIntegrationServerKey(a.serverKey)
+  const { authUserId, role } = await requireOrgPermission(
+    ctx,
+    "integrations:manage",
+    a.organizationId,
+  )
+  if (role !== "owner") return fail("Somente o proprietário pode solicitar a emissão.")
+  if (
+    !marketId.test(a.orderId) ||
+    !marketId.test(a.shipmentId) ||
+    !marketId.test(a.sellerId) ||
+    (a.packId !== undefined && !marketId.test(a.packId))
+  )
+    return fail("Identificadores fiscais inválidos.")
+  const company = await profile(ctx, a.organizationId)
+  if (!company || !/^[A-Z0-9]{12}\d{2}$/.test(a.issuer) || company.issuer !== a.issuer)
+    return fail("Confira o CNPJ do emitente vinculado à empresa.")
+  const { account, conflict } = await fullAccount(ctx, { organizationId: a.organizationId })
+  if (
+    !account ||
+    conflict ||
+    account.organizationId !== a.organizationId ||
+    account.mlUserId !== a.sellerId
+  )
+    return fail("Confira a conta do Mercado Livre vinculada à empresa.")
+  return { actor: authUserId, revision: company.revision }
+}
+
+async function issueBlock(ctx: QueryCtx, a: IssueScope): Promise<Infer<typeof blocked>> {
+  const { organizationId, orderId, sellerId, shipmentId, packId } = a
+  // Do not silently replace even a canceled sale or a note imported before linking the seller.
+  const matched = await ctx.db
+    .query("fiscalInvoices")
+    .withIndex("by_organizationId_and_orderId", (q) =>
+      q.eq("organizationId", organizationId).eq("orderId", orderId),
+    )
+    .first()
+  if (matched) return "history"
+  for (const reference of new Set([orderId, packId])) {
+    if (!reference) continue
+    const imported = await ctx.db
+      .query("fiscalInvoices")
+      .withIndex("by_organizationId_and_reference", (q) =>
+        q.eq("organizationId", organizationId).eq("reference", reference),
+      )
+      .first()
+    if (imported) return "history"
+  }
+
+  const attempt =
+    (await ctx.db
+      .query("fiscalAttempts")
+      .withIndex("by_sellerId_and_orderId", (q) =>
+        q.eq("sellerId", sellerId).eq("orderId", orderId),
+      )
+      .first()) ??
+    (await ctx.db
+      .query("fiscalAttempts")
+      .withIndex("by_sellerId_and_shipmentId", (q) =>
+        q.eq("sellerId", sellerId).eq("shipmentId", shipmentId),
+      )
+      .first()) ??
+    (packId
+      ? await ctx.db
+          .query("fiscalAttempts")
+          .withIndex("by_sellerId_and_packId", (q) =>
+            q.eq("sellerId", sellerId).eq("packId", packId),
+          )
+          .first()
+      : null)
+  if (!attempt) return null
+  // A collision must block the new operation without exposing a different sale's outcome.
+  return attempt.organizationId === organizationId &&
+    attempt.orderId === orderId &&
+    attempt.shipmentId === shipmentId &&
+    attempt.packId === packId &&
+    attempt.issuer === a.issuer &&
+    attempt.outcome === "confirmed"
+    ? "confirmed"
+    : "attempt"
+}
+
+export const issueCheck = query({
+  args: issueScope,
+  returns: v.object({ revision: v.number(), blocked }),
+  handler: async (ctx, a) => {
+    const { revision } = await issueOwner(ctx, a)
+    return { revision, blocked: await issueBlock(ctx, a) }
+  },
+})
+
+// Commit this reservation before contacting the issuer. Repeat every check inside the
+// write transaction, including the index reads, so concurrent confirmations cannot both win.
+export const issueClaim = mutation({
+  args: { ...issueArgs, revision: v.number(), fingerprint: v.string() },
+  returns: v.object({ attemptId: v.id("fiscalAttempts") }),
+  handler: async (ctx, a) => {
+    const { actor, revision } = await issueOwner(ctx, a)
+    if (
+      !Number.isSafeInteger(a.revision) ||
+      a.revision !== revision ||
+      !fingerprintPattern.test(a.fingerprint)
+    )
+      return fail("A conferência mudou. Consulte a venda novamente.")
+    if (await issueBlock(ctx, a))
+      return fail("Venda com nota ou tentativa anterior. Confira o histórico antes de prosseguir.")
+    const attemptId = await ctx.db.insert("fiscalAttempts", {
+      organizationId: a.organizationId,
+      issuer: a.issuer,
+      sellerId: a.sellerId,
+      orderId: a.orderId,
+      shipmentId: a.shipmentId,
+      packId: a.packId,
+      actor,
+      revision,
+      fingerprint: a.fingerprint,
+    })
+    return { attemptId }
+  },
+})
+
+export const issueFinish = mutation({
+  args: {
+    ...issueArgs,
+    attemptId: v.id("fiscalAttempts"),
+    outcome: issueOutcome,
+    fingerprint: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, a) => {
+    const { actor } = await issueOwner(ctx, a)
+    const attempt = await ctx.db.get(a.attemptId)
+    if (
+      !attempt ||
+      attempt.outcome !== undefined ||
+      attempt.finishedAt !== undefined ||
+      attempt.actor !== actor ||
+      attempt.organizationId !== a.organizationId ||
+      attempt.issuer !== a.issuer ||
+      attempt.sellerId !== a.sellerId ||
+      attempt.orderId !== a.orderId ||
+      attempt.shipmentId !== a.shipmentId ||
+      attempt.packId !== a.packId ||
+      attempt.fingerprint !== a.fingerprint
+    )
+      return fail("Tentativa fiscal indisponível ou já encerrada.")
+    await ctx.db.patch(attempt._id, { outcome: a.outcome, finishedAt: Date.now() })
+    return null
   },
 })
