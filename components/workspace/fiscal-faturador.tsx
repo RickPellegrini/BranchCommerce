@@ -38,6 +38,7 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState<"recent" | "check" | "issue">()
   const [ok, setOk] = useState(false)
+  const [expired, setExpired] = useState(false)
   const active = useRef<AbortController | null>(null)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => () => active.current?.abort(), [])
@@ -50,16 +51,33 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
   const unknownReference = result?.state === "review" && !packId && !hasSaleDetails && !result.title
   const canIssue =
     !!issuer &&
+    !expired &&
     !byPack &&
     result?.orderId === orderId &&
     result.state === "ready" &&
+    ["Agência", "Coleta", "Flex"].includes(result.logistics ?? "") &&
     !!result.ticket &&
     /^\d{13}\.[a-f0-9]{64}$/.test(result.ticket) &&
     typeof result.amountCents === "number" &&
+    Number.isSafeInteger(result.amountCents) &&
     result.amountCents > 0
+  useEffect(() => {
+    if (!canIssue || !result?.ticket) return
+    const duration = 5 * 60 * 1000
+    const remaining = Number(result.ticket.split(".")[0]) + duration - Date.now()
+    const timeout = setTimeout(
+      () => {
+        setExpired(true)
+        setOk(false)
+      },
+      Math.max(0, Math.min(duration, remaining)),
+    )
+    return () => clearTimeout(timeout)
+  }, [canIssue, result?.ticket])
   const found = result?.state === "invoice" || result?.state === "confirmed"
   function change(value: string) {
     setOk(false)
+    setExpired(false)
     setId(value)
     setResult(undefined)
     setError("")
@@ -155,8 +173,8 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
         </Button>
       </div>
       <p className="nf-muted" id={hint}>
-        Informe o número do pedido ou do pacote. Para emitir, consulte pelo pedido. No Full, o
-        Mercado Livre gera a nota automaticamente.
+        Consulte um pedido ou pacote. No Full, o Mercado Livre emite a nota automaticamente. Fora do
+        Full, só o proprietário pode solicitar a emissão pelo número do pedido.
       </p>
       {sales &&
         (sales.length ? (
@@ -230,9 +248,13 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
               ) : (
                 <CircleAlert size={17} aria-hidden />
               )}
-              {byPack && result.state === "ready" ? "Consulta por pacote" : headings[result.state]}
+              {expired
+                ? "Conferência expirada"
+                : byPack && result.state === "ready"
+                  ? "Consulta por pacote"
+                  : headings[result.state]}
             </strong>
-            {result.title && <b>{result.title}</b>}
+            {result.title && (!canIssue || !result.items?.length) && <b>{result.title}</b>}
             <small>
               {[
                 individualId && (unknownReference ? "Referência " : "Pedido ") + individualId,
@@ -252,10 +274,22 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
                   .join(" · ")}
               </small>
             )}
+            {canIssue &&
+              result.items?.map(({ itemId, variationId, title, quantity }) => (
+                <small key={itemId + ":" + variationId}>
+                  <b>
+                    {quantity} × {title || itemId}
+                  </b>
+                  {title && " · " + itemId}
+                  {variationId && " · Variação " + variationId}
+                </small>
+              ))}
             <p>
-              {byPack && result.state === "ready"
-                ? "Para solicitar a emissão, consulte pelo número do pedido."
-                : result.message}
+              {expired
+                ? "Confira o pedido novamente para solicitar a emissão."
+                : byPack && result.state === "ready"
+                  ? "Para solicitar a emissão, consulte pelo número do pedido."
+                  : result.message}
             </p>
           </div>
           {found && (
@@ -271,12 +305,13 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
           {canIssue && (
             <>
               <small>
-                Emitente · {issuer?.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5")}
+                Emitente · {issuer?.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5")} ·
+                Conferência válida por 5 minutos
               </small>
               <label>
                 <input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />
-                Conferi a venda e o emitente. Nenhum outro sistema emitiu ou está emitindo esta
-                nota. Autorizo a emissão real pelo Mercado Livre.
+                Conferi o emitente, a série e os itens do pedido {orderId}. Nenhum outro sistema
+                emitiu ou está emitindo esta nota. Autorizo a emissão real pelo Mercado Livre.
               </label>
               <Button disabled={!ok || !!busy} type="button" onClick={() => void run("issue")}>
                 Emitir NF-e

@@ -58,6 +58,7 @@ async function setup() {
       return { profile, account }
     })
   }
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", organizationId)
   const { account, profile } = await link(organizationId)
   const check = { ...sale, organizationId }
   const claim = { ...check, revision: 1, fingerprint }
@@ -228,10 +229,33 @@ it("apenas proprietário, na empresa ativa, com Gestão e chave de servidor", as
     await expect(user.query(api.fiscal.issueCheck, check)).rejects.toThrow()
     await expect(user.mutation(api.fiscal.issueClaim, claim)).rejects.toThrow()
   }
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", undefined)
   vi.stubEnv("BRANCH_BILLING_MODE", "enforced")
   vi.stubEnv("MP_BILLING_ENV", "live")
   await expect(reserve()).rejects.toThrow(/plano/)
   expect(await t.run((ctx) => ctx.db.query("fiscalAttempts").first())).toBeNull()
+})
+
+it("confere a empresa interna na consulta, reserva e finalização mesmo para proprietário com acesso", async () => {
+  const { owner, check, reserve } = await setup()
+  const connection = () =>
+    owner.query(api.fiscal.connection, { organizationId: check.organizationId, serverKey })
+  expect(await connection()).toMatchObject({ branch: true })
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", undefined)
+  expect(await connection()).toMatchObject({ branch: false })
+  await expect(owner.query(api.fiscal.issueCheck, check)).rejects.toThrow()
+  await expect(reserve()).rejects.toThrow()
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", check.organizationId)
+  const { attemptId } = await reserve()
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", "outra")
+  await expect(
+    owner.mutation(api.fiscal.issueFinish, {
+      ...check,
+      attemptId,
+      fingerprint,
+      outcome: "confirmed",
+    }),
+  ).rejects.toThrow()
 })
 
 it("impede conflitos e repetições mesmo se a conta do vendedor for transferida", async () => {
@@ -248,6 +272,8 @@ it("impede conflitos e repetições mesmo se a conta do vendedor for transferida
   ).rejects.toThrow()
   await t.run((ctx) => ctx.db.delete(account))
   await expect(owner.query(api.fiscal.issueCheck, check)).rejects.toThrow()
+  await expect(other.query(api.fiscal.issueCheck, { ...check, organizationId })).rejects.toThrow()
+  vi.stubEnv("BRANCH_ORGANIZATION_ID", organizationId)
   expect(await other.query(api.fiscal.issueCheck, { ...check, organizationId })).toEqual({
     revision: 1,
     blocked: "attempt",

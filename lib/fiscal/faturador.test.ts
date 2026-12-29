@@ -103,10 +103,11 @@ describe("Faturador de venda assistida", () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.stubGlobal("fetch", mock.fetch)
-    vi.stubEnv("ML_NFE_PILOT_ORDER", "org:33:" + issuer + ":555")
+    vi.stubEnv("VERCEL_ENV", "production")
+    vi.stubEnv("ML_NFE_PILOT_ORDER", undefined)
     mock.login.mockResolvedValue("operator")
     mock.current.mockResolvedValue(company())
-    mock.scope.mockResolvedValue({ sellerId: "33", issuer })
+    mock.scope.mockResolvedValue({ sellerId: "33", issuer, branch: true })
     mock.connection.mockResolvedValue({
       organizationId: "org",
       mlUserId: "33",
@@ -167,6 +168,128 @@ describe("Faturador de venda assistida", () => {
     expect(mock.fetch.mock.calls.at(-1)?.[0]).toBe(apiRoot + invOrder)
     expect((await (await issue(ticket)).json()).state).toBe("invoice")
     expect(mock.submit).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ["drop_off", "Agência"],
+    ["xd_drop_off", "Agência"],
+    ["cross_docking", "Coleta"],
+  ])("confere os itens e emite com pendência oficial em %s", async (logistic_type, label) => {
+    data["/shipments/88"] = { ...shipment, logistic_type }
+    data["/users/me"] = {
+      id: 33,
+      site_id: "MLB",
+      identification: { type: "CNPJ", number: "12.345.678/0001-95" },
+    }
+    data["/orders/555"] = {
+      ...order,
+      pack_id: 3,
+      order_items: [
+        ...order.order_items,
+        { item: { id: "MLB2222", variation_id: 234, title: "Broca" }, quantity: 2 },
+      ],
+    }
+    data["/packs/3"] = { id: 3, shipment: { id: 88 }, orders: [{ id: 555, seller_id: 33 }] }
+    data["/can_invoice/items/MLB2222/variations/234"] = {
+      status: true,
+      seller_id: "33",
+      item_id: "MLB2222",
+      variation_id: "234",
+    }
+    const result = await (await call()).json()
+    expect(result).toMatchObject({
+      state: "ready",
+      logistics: label,
+      items: [
+        { title: "Furadeira", itemId: "MLB1234", variationId: "", quantity: 1 },
+        { title: "Broca", itemId: "MLB2222", variationId: "234", quantity: 2 },
+      ],
+    })
+    expect(mock.submit).not.toHaveBeenCalled()
+    expect((await (await issue(result.ticket)).json()).state).toBe("confirmed")
+    expect(mock.submit).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    [false, "production"],
+    [undefined, "production"],
+    [true, "preview"],
+    [true, "development"],
+    [true, undefined],
+  ] as const)("nem mesmo o piloto habilita escopo inválido (%s, %s)", async (branch, env) => {
+    const ticket = await prepare()
+    vi.stubEnv("VERCEL_ENV", env)
+    vi.stubEnv("ML_NFE_PILOT_ORDER", "org:33:" + issuer + ":555")
+    mock.scope.mockResolvedValue({ sellerId: "33", issuer, branch })
+    mock.check.mockClear()
+    const check = await (await call()).json()
+    expect(check.state).toBe("review")
+    expect(check.ticket).toBeUndefined()
+    expect((await issue(ticket)).status).toBe(403)
+    expect(mock.check).not.toHaveBeenCalled()
+    expect(mock.claim).not.toHaveBeenCalled()
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
+  it("aceita a restrição opcional a uma única venda da Branch e rejeita forçar a empresa pelo corpo", async () => {
+    vi.stubEnv("ML_NFE_PILOT_ORDER", "org:33:" + issuer + ":555")
+    const ticket = await prepare()
+    expect((await call({ action: "issue", confirm: true, ticket, branch: true })).status).toBe(400)
+    expect(mock.submit).not.toHaveBeenCalled()
+    expect((await (await issue(ticket)).json()).state).toBe("confirmed")
+  })
+  it("revê a empresa na conferência e no último instante antes do envio", async () => {
+    const scope = { sellerId: "33", issuer, branch: true }
+    mock.scope.mockResolvedValueOnce(scope).mockResolvedValueOnce({ ...scope, branch: false })
+    expect((await call()).status).toBe(403)
+    const ticket = await prepare()
+    mock.scope
+      .mockResolvedValueOnce(scope)
+      .mockResolvedValueOnce(scope)
+      .mockResolvedValueOnce({ ...scope, branch: false })
+    expect((await issue(ticket)).status).toBe(403)
+    expect(mock.claim).toHaveBeenCalledTimes(1)
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
+  it.each([
+    undefined,
+    { type: "CNPJ", number: "12.***.***/0001-95" },
+    { type: "CPF", number: "12345678901" },
+    { type: "CNPJ", number: "12345678000196" },
+  ])(
+    "bloqueia o envio sem CNPJ confirmado e protege os dados do vendedor",
+    async (identification) => {
+      const ticket = await prepare()
+      data["/users/me"] = { id: 33, site_id: "MLB", identification }
+      const finding = await (await issue(ticket)).json()
+      expect(finding.state).toBe("review")
+      expect(finding.message).toContain("CNPJ")
+      if (identification) expect(JSON.stringify(finding)).not.toContain(identification.number)
+      expect(mock.claim).not.toHaveBeenCalled()
+      expect(mock.submit).not.toHaveBeenCalled()
+    },
+  )
+  it("não confirma o resultado sem vínculo explícito da nota com o pedido na nova consulta", async () => {
+    const ticket = await prepare()
+    mock.submit.mockImplementationOnce(() => {
+      data[invOrder] = { ...invoice, order_id: undefined }
+      return Response.json(invoice)
+    })
+    expect((await (await issue(ticket)).json()).state).toBe("uncertain")
+    expect(mock.submit).toHaveBeenCalledTimes(1)
+    expect(mock.finish).toHaveBeenCalledWith(expect.objectContaining({ outcome: "uncertain" }))
+  })
+  it("ignora uma confirmação anterior se a logística passar a Full ou o Flex perder a pendência oficial", async () => {
+    const ticket = await prepare()
+    data["/shipments/88"] = { ...shipment, logistic_type: "fulfillment" }
+    expect((await (await issue(ticket)).json()).state).toBe("full")
+    data["/shipments/88"] = { ...shipment, substatus: null }
+    expect((await (await issue(ticket)).json()).state).toBe("review")
+    expect(mock.claim).not.toHaveBeenCalled()
+    expect(mock.submit).not.toHaveBeenCalled()
+  })
+  it("não reserva a venda se o pacote indicar outro vendedor", async () => {
+    data["/orders/555"] = { ...order, pack_id: 3 }
+    data["/packs/3"] = { id: 3, shipment: { id: 88 }, orders: [{ id: 555, seller: { id: 123 } }] }
+    expect((await (await call()).json()).state).toBe("review")
+    expect(mock.check).not.toHaveBeenCalled()
   })
   it("concilia resposta imediata sem atributos opcionais com consulta completa", async () => {
     const ticket = await prepare()

@@ -26,6 +26,7 @@ import { brDate, businessDay } from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { Button, Input, PageHeader } from "./primitives"
 import { Faturador } from "./fiscal-faturador"
+import { FiscalSyncPanel } from "./fiscal-sync-panel"
 import "./fiscal.css"
 
 type FiscalProps = { organizationId: Id<"organizations">; canImport: boolean }
@@ -861,6 +862,7 @@ function FiscalContent(props: FiscalProps) {
       />
       {summary ? (
         <>
+          {props.canImport && !panel && <FiscalSyncPanel organizationId={props.organizationId} />}
           {props.canImport && !panel && (
             <Faturador
               organizationId={props.organizationId}

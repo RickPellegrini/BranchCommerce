@@ -1,7 +1,14 @@
-import { resolveFiscalOrder } from "./order-reference"
+import { onlyOrder, resolveFiscalOrder } from "./order-reference"
 import { findFullInvoice } from "./fulfillment-invoice"
 import { createHash } from "node:crypto"
-import { identifier, lines, movement, object, shipmentOrders } from "../mercadolivre/full-api"
+import {
+  identifier,
+  lines,
+  movement,
+  object,
+  shipmentOrders,
+  type OrderLine,
+} from "../mercadolivre/full-api"
 import { apiRoot, type Load, SyncIssue, loader } from "../mercadolivre/full-reader"
 import { shippingFacts } from "../mercadolivre/shipping-facts"
 
@@ -15,6 +22,7 @@ export type FiscalFinding = {
   amountCents?: number
   logistics?: string
   title?: string
+  items?: (OrderLine & { title?: string })[]
   ticket?: string
 }
 type Scope = { sellerId: string; issuer?: string }
@@ -71,6 +79,10 @@ function authorized(
     (cnpj == null || String(cnpj).replace(/[.\/-]/g, "") === key.slice(6, 20)) &&
     identifier(issuer.user_id) === scope.sellerId &&
     (invoice.seller_id == null || identifier(invoice.seller_id) === scope.sellerId) &&
+    (!requireProof ||
+      identifier(invoice.order_id) === orderId ||
+      (Array.isArray(invoice.items) &&
+        invoice.items.some((entry) => identifier(object(entry).external_order_id) === orderId))) &&
     (invoice.order_id == null || identifier(invoice.order_id) === orderId) &&
     (!Array.isArray(invoice.items) ||
       invoice.items.every(
@@ -180,13 +192,14 @@ export async function inspectSale(
     )
   if (packId) {
     const pack = await load("/packs/" + packId)
+    const entry = object(Array.isArray(pack.orders) ? pack.orders[0] : null)
     if (
-      identifier(pack.id) !== packId ||
+      packId === orderId ||
+      onlyOrder(pack, packId) !== orderId ||
       identifier(object(pack.shipment).id) !== shipmentId ||
-      ["cancelled", "canceled"].includes(String(pack.status)) ||
-      !Array.isArray(pack.orders) ||
-      pack.orders.length !== 1 ||
-      identifier(object(pack.orders[0]).id) !== orderId
+      [pack.seller_id, object(pack.seller).id, entry.seller_id, object(entry.seller).id].some(
+        (id) => id != null && identifier(id) !== sellerId,
+      )
     )
       return stop(
         "Carrinho com vários pedidos ou envio divergente. Confira o pacote inteiro no Mercado Livre.",
@@ -199,6 +212,7 @@ export async function inspectSale(
     return stop("Importe primeiro o XML de uma nota da empresa para confirmar o CNPJ do emitente.")
   const identity = object(user.identification)
   if (
+    !/^[A-Z0-9]{12}\d{2}$/.test(issuer) ||
     identity.type !== "CNPJ" ||
     typeof identity.number !== "string" ||
     identity.number.replace(/[.\s\/-]/g, "") !== issuer
@@ -221,6 +235,8 @@ export async function inspectSale(
     )
   if (
     order.status !== "paid" ||
+    [order.site_id, shipment.site_id].some((site) => site != null && site !== "MLB") ||
+    [order.seller_id, shipment.seller_id].some((id) => id != null && identifier(id) !== sellerId) ||
     order.cancel_detail != null ||
     order.currency_id !== "BRL" ||
     kind !== "reserve" ||
@@ -231,7 +247,7 @@ export async function inspectSale(
       object(order.shipping).mode,
     ].some((v) => v != null && v !== mode) ||
     !logisticType ||
-    !["self_service", "xd_drop_off", "drop_off"].includes(logisticType) ||
+    !["self_service", "xd_drop_off", "drop_off", "cross_docking"].includes(logisticType) ||
     shipment.status !== "ready_to_ship" ||
     shipment.substatus !== "invoice_pending" ||
     [
@@ -243,7 +259,7 @@ export async function inspectSale(
     ].some((v) => v != null && v !== logisticType)
   )
     return stop(
-      "A emissão assistida exige uma venda paga por Flex ou Agência, ainda aguardando a nota no envio.",
+      "A emissão assistida exige uma venda paga por Agência, Coleta ou Flex, ainda aguardando a nota no envio.",
     )
   const assoc = await load.association("/shipments/" + shipmentId + "/orders")
   if (
@@ -264,6 +280,7 @@ export async function inspectSale(
   const products = lines(order)
   if (
     products.length > 8 ||
+    products.some(({ quantity }) => !Number.isSafeInteger(quantity)) ||
     !Number.isSafeInteger(Number(orderId)) ||
     !view.amountCents ||
     !view.saleDate
@@ -286,6 +303,16 @@ export async function inspectSale(
           " no Faturador.",
       )
   }
+  const details = Array.isArray(order.order_items)
+    ? order.order_items.map((row) => object(object(row).item))
+    : []
+  const items = products.map((line) => {
+    const title = details.find(
+      (item) =>
+        identifier(item.id) === line.itemId && identifier(item.variation_id) === line.variationId,
+    )?.title
+    return typeof title === "string" ? { ...line, title: title.slice(0, 95) } : line
+  })
   const fingerprint = createHash("sha256")
     .update(
       JSON.stringify([
@@ -295,7 +322,7 @@ export async function inspectSale(
         packId,
         shipmentId,
         logisticType,
-        products,
+        items,
         order.total_amount,
         order.date_created,
         order.last_updated,
@@ -309,6 +336,7 @@ export async function inspectSale(
     finding: {
       ...view,
       state: "ready",
+      items,
       message:
         "Confira o pedido e o valor. A emissão será solicitada ao Faturador do Mercado Livre.",
     },
@@ -320,12 +348,14 @@ export async function inspectSale(
 // Do not retry this POST or infer authorization from its HTTP status.
 export async function requestInvoice(
   token: string,
-  scope: Scope,
+  scope: Scope & { branch: boolean },
   orderId: string,
   shipmentId: string,
 ) {
   const unknown = { state: "uncertain", orderId, message: uncertainMessage } as const
   if (
+    scope.branch !== true ||
+    process.env.VERCEL_ENV !== "production" ||
     !scope.issuer ||
     !numberId.test(scope.sellerId) ||
     !numberId.test(orderId) ||

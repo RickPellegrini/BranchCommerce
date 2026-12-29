@@ -11,6 +11,7 @@ crons.interval(
   {},
 )
 
+crons.interval("Conferir NF-e do Full", { minutes: 5 }, internal.fiscalSync.tick, {})
 crons.interval("Reconciliar pedidos e Full", { minutes: 15 }, internal.fullSync.tick, {})
 crons.interval("Remove unbound uploads", { hours: 6 }, internal.ops.cleanup, {})
 crons.interval(

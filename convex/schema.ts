@@ -1,6 +1,7 @@
 import { onboardingTables } from "./onboardingSchema"
 import { onboardingMailTables } from "./onboardingMailSchema"
 import { billingTables } from "./billingSchema"
+import { fiscalSyncTables } from "./fiscalSyncSchema"
 import { fiscalTables } from "./fiscalSchema"
 import { opsTables } from "./opsSchema"
 import { cardsTables, cardBillFields, cardTxFields } from "./cardsSchema"
@@ -90,6 +91,7 @@ export default defineSchema({
   ...supplyTables,
   ...fullTables,
   ...fiscalTables,
+  ...fiscalSyncTables,
   shipmentCredits: defineTable({
     organizationId: v.id("organizations"),
     shipmentId: v.string(),

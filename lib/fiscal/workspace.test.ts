@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { getFunctionName, type FunctionReference } from "convex/server"
 import { createElement } from "react"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
@@ -10,10 +11,14 @@ import { xmlPreviewTotals } from "./xml-preview"
 const state = vi.hoisted(() => ({
   rows: [] as FiscalRow[],
   summary: {} as FiscalSummary,
+  sync: null as unknown,
+  refresh: vi.fn(),
   upload: vi.fn(),
 }))
 vi.mock("convex/react", () => ({
-  useQuery: () => state.summary,
+  useQuery: (query: FunctionReference<"query">) =>
+    getFunctionName(query) === "fiscalSync:status" ? state.sync : state.summary,
+  useMutation: () => state.refresh,
   usePaginatedQuery: () => ({ results: state.rows, status: "Exhausted" }),
   useAction: () => state.upload,
 }))
@@ -60,6 +65,8 @@ function selectFile() {
   return bytes
 }
 beforeEach(() => {
+  state.sync = null
+  state.refresh.mockReset()
   state.rows = [
     row,
     {
@@ -350,4 +357,31 @@ it("separa o total de outros ajustes sem presumir que a diferença seja desconto
     total: 10123,
     remaining: 500,
   })
+})
+
+it("distingue vendas vinculadas, fila e casos em revisão, sem disparar emissão", async () => {
+  state.sync = {
+    enabled: true,
+    report: {
+      running: false,
+      history: true,
+      counts: { queued: 4, linked: 2, pending: 1, retry: 1, review: 1, canceled: 0 },
+    },
+    issues: [{ orderId: "2000000000000000", state: "review" }],
+  }
+  state.refresh.mockResolvedValue(false)
+  open()
+  expect(screen.getByText("Buscando histórico")).toBeTruthy()
+  expect(screen.getByText(/vendas vinculadas/).textContent).toMatch(/2 vendas vinculadas/)
+  fireEvent.click(screen.getByText("Ver pedidos pendentes"))
+  expect(screen.getByText("#2000000000000000")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Atualizar agora" }))
+  expect(await screen.findByText(/Já existe uma consulta/)).toBeTruthy()
+  expect(state.refresh).toHaveBeenCalledWith({ organizationId })
+  expect(state.upload).not.toHaveBeenCalled()
+})
+it("não exibe a fila ou a sincronização para o leitor", () => {
+  state.sync = { enabled: true, report: null, issues: [] }
+  open(false)
+  expect(screen.queryByText("Notas do Full")).toBeNull()
 })

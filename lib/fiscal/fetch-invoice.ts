@@ -1,6 +1,6 @@
 import { resolveFiscalOrder } from "./order-reference"
-import { identifier, object } from "@/lib/mercadolivre/full-api"
-import { apiRoot, checkResponse, loader, SyncIssue } from "@/lib/mercadolivre/full-reader"
+import { identifier, object } from "../mercadolivre/full-api"
+import { apiRoot, checkResponse, loader, SyncIssue } from "../mercadolivre/full-reader"
 import { findFullInvoice } from "./fulfillment-invoice"
 import { parseFiscalUpload } from "./parse"
 
@@ -61,6 +61,24 @@ export async function fetchInvoice(
     if (!byShipment) throw error
     return byShipment
   })
+  return downloadAuthorizedXml(token, signal, scope, invoice, orderId, shipmentId)
+}
+
+// Used after the individual or automatic lookup has validated the account,
+// order and shipment. Both paths apply the same URL and signed XML checks.
+export async function downloadAuthorizedXml(
+  token: string,
+  signal: AbortSignal,
+  scope: { sellerId: string; issuer?: string },
+  invoice: Record<string, unknown>,
+  orderId: string,
+  shipmentId: string,
+) {
+  signal.throwIfAborted()
+  const { sellerId } = scope
+  const invalid = new SyncIssue("Não foi possível confirmar a nota de venda no Faturador.")
+  if (!numericId.test(sellerId) || !numericId.test(orderId)) throw invalid
+  const root = "/users/" + sellerId + "/invoices/"
   const attrs = object(invoice.attributes)
   const issuer = object(invoice.issuer)
   const id = identifier(invoice.id)

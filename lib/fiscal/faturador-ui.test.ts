@@ -243,3 +243,41 @@ it("descarta a resposta de um pedido diferente do selecionado", async () => {
   expect(screen.queryByRole("checkbox")).toBeNull()
   expect(onImport).not.toHaveBeenCalled()
 })
+
+it.each(["Full", "Outra modalidade", undefined])(
+  "oculta a emissão quando a modalidade não é elegível (%s)",
+  async (logistics) => {
+    await consult({ ...ready(), logistics })
+    expect(emit()).toBeNull()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+  },
+)
+
+it("mostra quantidades e variações da venda junto com a confirmação do pedido", async () => {
+  await consult({
+    ...ready(),
+    logistics: "Coleta",
+    items: [
+      { itemId: "MLB1111", variationId: "233", title: "Mesa", quantity: 2 },
+      { itemId: "MLB2211", variationId: "", title: "Cadeira", quantity: 4 },
+    ],
+  })
+  expect(screen.getByText("2 × Mesa")).toBeTruthy()
+  expect(screen.getByText(/MLB1111 · Variação 233/)).toBeTruthy()
+  expect(screen.getByText("4 × Cadeira")).toBeTruthy()
+  expect(screen.getByRole("checkbox", { name: new RegExp("pedido " + orderId) })).toBeTruthy()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it("oculta a emissão após expirar a conferência sem enviar outro pedido", async () => {
+  send.mockResolvedValueOnce(
+    Response.json({ ...ready(), ticket: Date.now() - 300001 + "." + "b".repeat(64) }),
+  )
+  open()
+  select(orderId)
+  fireEvent.click(verify())
+  await screen.findByText("Conferência expirada")
+  expect(emit()).toBeNull()
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  expect(send).toHaveBeenCalledTimes(1)
+})

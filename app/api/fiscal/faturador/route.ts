@@ -54,13 +54,17 @@ export async function POST(request: Request) {
     const { userId, account, access, scope, recheck } = connection
     const { sellerId, issuer } = scope
     const { client } = access
+    const current = await client.query(api.organizations.getCurrent, {})
     const owner =
-      (await client.query(api.organizations.getCurrent, {}))?.membership.role === "owner"
-    // No wildcard. Pilot is restricted to a single independently reviewed sale, not an entire tenant.
-    const pilot =
+      current?.organization._id === access.organizationId && current.membership.role === "owner"
+    // Only Convex identifies the internal tenant. A legacy pin can narrow access, never grant it.
+    const pin = process.env.ML_NFE_PILOT_ORDER
+    const enabled =
+      scope.branch === true &&
+      process.env.VERCEL_ENV === "production" &&
       !!issuer &&
-      process.env.ML_NFE_PILOT_ORDER === [organizationId, sellerId, issuer, orderId].join(":")
-    if (input.action === "issue" && (!owner || !pilot))
+      (pin === undefined || pin === [organizationId, sellerId, issuer, orderId].join(":"))
+    if (input.action === "issue" && (!owner || !enabled))
       return fiscalError("Emissão não liberada para este pedido.", 403)
     const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(26000)])
     const { finding, candidate } = await inspectSale(
@@ -74,6 +78,10 @@ export async function POST(request: Request) {
       return send(finding)
     const hold = (message: string) => send({ ...finding, state: "review", message })
     if (!owner) return hold("A conferência terminou. Só o proprietário pode confirmar uma emissão.")
+    if (!enabled)
+      return hold(
+        "A emissão assistida está desativada para este pedido. Consulte o Faturador do Mercado Livre.",
+      )
     const { shipmentId, packId, fingerprint } = candidate
     const serverKey = getStoreServerKey()
     const sale = {
@@ -96,13 +104,9 @@ export async function POST(request: Request) {
           ? "Uma emissão já foi confirmada. Aguarde o XML e consulte a venda de novo."
           : "Já existe uma tentativa. Confira o retorno do Faturador sem reenviar.",
       )
-    if (!pilot)
-      return hold(
-        "Itens conferidos. A emissão continua em revisão até validar a série, a adesão ao Faturador e a ausência de nota em outro emissor.",
-      )
     const sign = (time: number) =>
       createHmac("sha256", serverKey)
-        .update(JSON.stringify(["ml-nfe-v1", time, sale, fingerprint, revision, userId]))
+        .update(JSON.stringify(["ml-nfe-v2", time, sale, fingerprint, revision, userId]))
         .digest("hex")
     const now = Date.now()
     if (input.action === "check") return send({ ...finding, ticket: now + "." + sign(now) })
@@ -110,7 +114,7 @@ export async function POST(request: Request) {
     const issued = Number(when)
     if (
       issued > now ||
-      now - issued > duration ||
+      now - issued >= duration ||
       !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(sign(issued), "hex"))
     )
       return stale()

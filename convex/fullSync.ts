@@ -58,7 +58,11 @@ function secret(value: string) {
     )
   }
 }
-async function accessToken(ctx: ActionCtx, lease: Lease, account: Doc<"mercadoLivreAccounts">) {
+export async function accessToken(
+  ctx: ActionCtx,
+  lease: Lease | { jobId: Id<"fiscalSyncJobs">; lease: number },
+  account: Doc<"mercadoLivreAccounts">,
+): Promise<string> {
   if (account.expiresAt > Date.now() + 300000) return secret(account.accessToken)
   const client_id = process.env.MERCADO_LIVRE_CLIENT_ID,
     client_secret = process.env.MERCADO_LIVRE_CLIENT_SECRET
@@ -69,7 +73,10 @@ async function accessToken(ctx: ActionCtx, lease: Lease, account: Doc<"mercadoLi
     )
   return withRefreshLease(
     account,
-    (guard) => ctx.runMutation(internal.fullChanges.beginRefresh, { ...lease, ...guard }),
+    (guard) =>
+      "jobId" in lease
+        ? ctx.runMutation(internal.fiscalSync.beginRefresh, { ...lease, ...guard })
+        : ctx.runMutation(internal.fullChanges.beginRefresh, { ...lease, ...guard }),
     (newer) => secret(newer.accessToken),
     async (guard) => {
       const response = await fetch(apiRoot + "/oauth/token", {

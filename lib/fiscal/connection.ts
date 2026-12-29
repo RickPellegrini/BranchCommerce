@@ -79,6 +79,7 @@ export async function fiscalConnection(organizationId: string) {
     const after = await readScope().catch(() => null)
     return (
       !!after &&
+      after.branch === scope.branch &&
       after.sellerId === scope.sellerId &&
       after.issuer === scope.issuer &&
       (await access.stillCurrent().catch(() => false))

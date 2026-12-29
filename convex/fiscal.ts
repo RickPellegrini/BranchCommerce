@@ -12,6 +12,8 @@ import {
 import { inputXml, issueOutcome, issueSale, matchSource, xmlKind } from "./fiscalSchema"
 import { requireOrgPermission } from "./tenant"
 import { fullAccount } from "./fullAccount"
+import { getBranchOrganizationId } from "./branchOrganization"
+import { validJob } from "./fiscalSync"
 import { requireIntegrationServerKey } from "./integrationAccess"
 import type { FiscalPreview, FiscalRow, FiscalSummary } from "../lib/fiscal/types"
 
@@ -105,6 +107,80 @@ export const importScope = internalQuery({
     return { actor, revision: p?.revision ?? 0 }
   },
 })
+type Document = Infer<typeof inputXml>
+
+async function storeInvoice(
+  ctx: MutationCtx,
+  organizationId: Id<"organizations">,
+  d: Document,
+  actor: string,
+  digest: string,
+) {
+  const {
+    key,
+    kind,
+    raw,
+    hash,
+    number,
+    series,
+    date,
+    protocol,
+    amountCents,
+    reference,
+    software,
+    items,
+  } = d
+  const invoiceFile = await ctx.db.insert("fiscalOriginals", {
+    organizationId,
+    key,
+    kind,
+    raw,
+    hash,
+  })
+  const id = await ctx.db.insert("fiscalInvoices", {
+    organizationId,
+    key,
+    number,
+    series,
+    date,
+    protocol,
+    amountCents,
+    reference,
+    software,
+    items,
+    invoiceFile,
+    hash,
+  })
+  await audit(ctx, organizationId, id, actor, kind, digest)
+  return id
+}
+
+async function storeCancellation(
+  ctx: MutationCtx,
+  organizationId: Id<"organizations">,
+  invoiceId: Id<"fiscalInvoices">,
+  d: Document,
+  actor: string,
+  digest: string,
+) {
+  const { key, kind, raw, hash, date, eventSequence, eventProtocol } = d
+  const cancelFile = await ctx.db.insert("fiscalOriginals", {
+    organizationId,
+    key,
+    kind,
+    raw,
+    hash,
+  })
+  await ctx.db.patch(invoiceId, {
+    canceledAt: date,
+    cancelFile,
+    cancelHash: hash,
+    cancelSequence: eventSequence,
+    cancelProtocol: eventProtocol,
+  })
+  await audit(ctx, organizationId, invoiceId, actor, kind, digest)
+}
+
 // No public client can submit parsed fields. Both preview and commit traverse the
 // same transaction, including a fresh tenant check and cross-document checks.
 export const applyBatch = internalMutation({
@@ -220,21 +296,7 @@ export const applyBatch = internalMutation({
         if (!Number.isSafeInteger(result.activeDeltaCents))
           return fail("O total do lote está fora do limite permitido.")
         if (commit && base.id) {
-          const cancelFile = await ctx.db.insert("fiscalOriginals", {
-            organizationId,
-            key,
-            kind,
-            raw,
-            hash,
-          })
-          await ctx.db.patch(base.id, {
-            canceledAt: date,
-            cancelFile,
-            cancelHash: hash,
-            cancelSequence: d.eventSequence,
-            cancelProtocol: d.eventProtocol,
-          })
-          await audit(ctx, organizationId, base.id, actor, kind, digest)
+          await storeCancellation(ctx, organizationId, base.id, d, actor, digest)
         }
       } else {
         const token = series + "-" + number
@@ -257,28 +319,7 @@ export const applyBatch = internalMutation({
           return fail("O total do lote está fora do limite permitido.")
         let id: Id<"fiscalInvoices"> | undefined
         if (commit) {
-          const invoiceFile = await ctx.db.insert("fiscalOriginals", {
-            organizationId,
-            key,
-            kind,
-            raw,
-            hash,
-          })
-          id = await ctx.db.insert("fiscalInvoices", {
-            organizationId,
-            key,
-            number,
-            series,
-            date,
-            protocol,
-            amountCents: d.amountCents,
-            reference: d.reference,
-            software: d.software,
-            items: d.items,
-            invoiceFile,
-            hash,
-          })
-          await audit(ctx, organizationId, id, actor, kind, digest)
+          id = await storeInvoice(ctx, organizationId, d, actor, digest)
         }
         bases.set(key, { date, id, protocol, hash, amount: d.amountCents, matched: false })
       }
@@ -362,8 +403,8 @@ export const recordMatch = mutation({
     if (!p) return fail("Empresa sem histórico fiscal.")
     const previous = await ctx.db
       .query("fiscalInvoices")
-      .withIndex("by_organizationId_and_sellerId_and_orderId", (q) =>
-        q.eq("organizationId", a.organizationId).eq("sellerId", sellerId).eq("orderId", a.orderId),
+      .withIndex("by_organizationId_and_orderId", (q) =>
+        q.eq("organizationId", a.organizationId).eq("orderId", a.orderId),
       )
       .take(3)
     if (previous.length === 3 || previous.some((r) => !r.canceledAt))
@@ -468,7 +509,11 @@ export const connection = query({
     if (!account || conflict || account.organizationId !== organizationId)
       return fail("Confira a conta do Mercado Livre vinculada à empresa.")
     const company = await profile(ctx, organizationId)
-    return { sellerId: account.mlUserId, issuer: company?.issuer }
+    return {
+      sellerId: account.mlUserId,
+      issuer: company?.issuer,
+      branch: organizationId === getBranchOrganizationId(),
+    }
   },
 })
 
@@ -492,6 +537,8 @@ async function issueOwner(ctx: QueryCtx, a: IssueScope) {
     a.organizationId,
   )
   if (role !== "owner") return fail("Somente o proprietário pode solicitar a emissão.")
+  if (a.organizationId !== getBranchOrganizationId())
+    return fail("Emissão não habilitada para esta empresa.")
   if (
     !marketId.test(a.orderId) ||
     !marketId.test(a.shipmentId) ||
@@ -633,5 +680,166 @@ export const issueFinish = mutation({
       return fail("Tentativa fiscal indisponível ou já encerrada.")
     await ctx.db.patch(attempt._id, { outcome: a.outcome, finishedAt: Date.now() })
     return null
+  },
+})
+
+const fullArchiveResult = v.union(
+  v.literal("imported"),
+  v.literal("linked"),
+  v.literal("duplicate"),
+  v.literal("canceled"),
+  v.literal("review"),
+)
+export type FullArchiveResult = Infer<typeof fullArchiveResult>
+
+// Only a server-side Full job can supply a document. Pin the worker, current seller
+// and issuer in the same transaction as the originals, audit records and totals.
+// Index reads conflict with a manual import/link even when both start concurrently.
+export const archiveFull = internalMutation({
+  args: {
+    jobId: v.id("fiscalSyncJobs"),
+    lease: v.number(),
+    organizationId: org,
+    accountId: v.id("mercadoLivreAccounts"),
+    sellerId: v.string(),
+    issuer: v.string(),
+    orderId: v.string(),
+    packId: v.optional(v.string()),
+    key: v.string(),
+    invoice: inputXml,
+    cancellation: v.optional(inputXml),
+  },
+  returns: fullArchiveResult,
+  handler: async (ctx, a): Promise<FullArchiveResult> => {
+    const {
+      jobId,
+      lease,
+      organizationId,
+      accountId,
+      sellerId,
+      issuer,
+      key,
+      orderId,
+      packId,
+      invoice: d,
+      cancellation: event,
+    } = a
+    if (!(await validJob(ctx, { jobId, lease, organizationId, accountId, sellerId, issuer })))
+      throw new Error("A sincronização fiscal perdeu a autorização. Aguarde a próxima consulta.")
+    const p = await profile(ctx, organizationId)
+    if (
+      !p ||
+      p.issuer !== issuer ||
+      d.kind !== "invoice" ||
+      key !== d.key ||
+      d.issuer !== issuer ||
+      !/^\d{6}[0-9A-Z]{12}\d{26}$/.test(key) ||
+      key.slice(6, 20) !== issuer ||
+      key.slice(20, 22) !== "55" ||
+      String(Number(key.slice(22, 25))) !== d.series ||
+      String(Number(key.slice(25, 34))) !== d.number ||
+      !marketId.test(orderId) ||
+      !marketId.test(sellerId) ||
+      (packId !== undefined && !marketId.test(packId)) ||
+      (d.reference && d.reference !== orderId && d.reference !== packId) ||
+      !Number.isSafeInteger(d.amountCents) ||
+      d.amountCents < 0 ||
+      !d.items.length ||
+      d.items.length > 200 ||
+      !/^\d{15,17}$/.test(d.protocol) ||
+      [d, event].some(
+        (doc) =>
+          doc &&
+          (!doc.raw.byteLength ||
+            doc.raw.byteLength > 300 * 1024 ||
+            !fingerprintPattern.test(doc.hash)),
+      ) ||
+      (event &&
+        (event.kind !== "cancel" ||
+          event.key !== key ||
+          event.issuer !== issuer ||
+          event.protocol !== d.protocol ||
+          event.date < d.date ||
+          !/^[1-9]\d?$/.test(event.eventSequence) ||
+          !/^\d{15,17}$/.test(event.eventProtocol)))
+    )
+      return "review"
+    const stored = await ctx.db
+      .query("fiscalInvoices")
+      .withIndex("by_organizationId_and_key", (q) =>
+        q.eq("organizationId", organizationId).eq("key", key),
+      )
+      .unique()
+    if (
+      stored &&
+      (stored.hash !== d.hash ||
+        stored.amountCents !== d.amountCents ||
+        stored.protocol !== d.protocol ||
+        stored.series !== d.series ||
+        stored.number !== d.number ||
+        stored.date !== d.date ||
+        (stored.orderId && stored.orderId !== orderId) ||
+        (stored.sellerId && stored.sellerId !== sellerId))
+    )
+      return "review"
+    // Never restore a canceled document from a stale authorized response.
+    if (stored?.canceledAt || stored?.cancelFile)
+      return event && stored.cancelHash === event.hash ? "duplicate" : "review"
+    if (stored?.orderId && !event) return "duplicate"
+
+    if (
+      !stored &&
+      (await ctx.db
+        .query("fiscalInvoices")
+        .withIndex("by_organizationId_and_series_and_number", (q) =>
+          q.eq("organizationId", organizationId).eq("series", d.series).eq("number", d.number),
+        )
+        .first())
+    )
+      return "review"
+    // A cancelled NF-e may have been superseded. Never create a second active sale.
+    if (!event) {
+      const conflict = (rows: Doc<"fiscalInvoices">[]) =>
+        rows.length === 3 || rows.some((row) => row.key !== key && !row.canceledAt)
+      const matches = await ctx.db
+        .query("fiscalInvoices")
+        .withIndex("by_organizationId_and_orderId", (q) =>
+          q.eq("organizationId", organizationId).eq("orderId", orderId),
+        )
+        .take(3)
+      if (conflict(matches)) return "review"
+      for (const ref of new Set([orderId, packId])) {
+        if (!ref) continue
+        const related = await ctx.db
+          .query("fiscalInvoices")
+          .withIndex("by_organizationId_and_reference", (q) =>
+            q.eq("organizationId", organizationId).eq("reference", ref),
+          )
+          .take(3)
+        if (conflict(related)) return "review"
+      }
+    }
+    const total = p.total + Number(!stored)
+    const canceled = p.canceled + Number(!!event)
+    const activeCents = p.activeCents + (Number(!stored) - Number(!!event)) * d.amountCents
+    const matched = p.matched + Number(!event) - Number(!!stored?.orderId)
+    if (
+      !Number.isSafeInteger(activeCents) ||
+      activeCents < 0 ||
+      matched < 0 ||
+      matched > total - canceled
+    )
+      return "review"
+
+    const actor = "system:fiscal-full"
+    const id = stored?._id ?? (await storeInvoice(ctx, organizationId, d, actor, d.hash))
+    if (!stored?.orderId) {
+      await ctx.db.patch(id, { sellerId, orderId, source: "faturador" })
+      await audit(ctx, organizationId, id, actor, "match")
+    }
+    if (event) await storeCancellation(ctx, organizationId, id, event, actor, event.hash)
+    await ctx.db.patch(p._id, { total, canceled, activeCents, matched, revision: p.revision + 1 })
+    if (event) return "canceled"
+    return stored ? "linked" : "imported"
   },
 })
