@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Id } from "@/convex/_generated/dataModel"
 import { FiscalWorkspace } from "@/components/workspace/fiscal-workspace"
 import type { FiscalPreview, FiscalRow, FiscalSummary } from "./types"
+import { xmlPreviewTotals } from "./xml-preview"
 
 const state = vi.hoisted(() => ({
   rows: [] as FiscalRow[],
@@ -279,4 +280,74 @@ it("não encaminha erro da consulta do ML para a importação", async () => {
   expect(await screen.findByText("Sem documento nesta venda.")).toBeTruthy()
   expect(state.upload).not.toHaveBeenCalled()
   expect(screen.queryByText("Confirmar importação")).toBeNull()
+})
+
+function sampleXML(desc = "<vDesc>10.00</vDesc>") {
+  return `<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe>
+    <ide><serie>002</serie><nNF>47</nNF></ide><emit><CNPJ>${issuer}</CNPJ></emit>
+    <dest><xNome>Nome reservado</xNome></dest>
+    <det><prod><vDesc>4.00</vDesc></prod></det>
+    <total><ICMSTot><vProd>110.23</vProd>${desc}<vFrete>1.00</vFrete><vNF>101.23</vNF></ICMSTot></total>
+    </infNFe></NFe></nfeProc>`
+}
+
+it("compara o pedido com os totais do XML antes de salvar, sem expor o comprador", async () => {
+  state.summary.issuer = issuer
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        state: "invoice",
+        orderId: row.reference,
+        amountCents: 11123,
+        message: "Autorizada",
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(sampleXML(), { headers: { "Content-Type": "application/octet-stream" } }),
+    )
+  vi.stubGlobal("fetch", fetch)
+  open()
+  fireEvent.change(screen.getByLabelText("Pedido para conferir"), {
+    target: { value: row.reference },
+  })
+  fireEvent.click(screen.getByText("Conferir pedido"))
+  fireEvent.click(await screen.findByText("Buscar XML"))
+  const summary = await screen.findByRole("region", { name: "Valores do XML" })
+  const text = summary.textContent.replaceAll("\u00a0", " ")
+  expect(text).toContain("Pedido no Mercado LivreR$ 111,23")
+  expect(text).toContain("ProdutosR$ 110,23")
+  expect(text).toContain("DescontoR$ 10,00")
+  expect(text).toContain("Frete na notaR$ 1,00")
+  expect(text).toContain("Total da NF-eR$ 101,23")
+  expect(text).toContain("R$ 10,00 a menos")
+  expect(text).not.toMatch(/Nome reservado|Outros ajustes|cupom/i)
+  expect(state.upload).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  fireEvent.click(screen.getByText("Descartar prévia"))
+  expect(screen.queryByRole("region", { name: "Valores do XML" })).toBeNull()
+  expect(state.upload).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  sampleXML(""),
+  sampleXML("<vDesc>1.001</vDesc>"),
+  sampleXML("<vDesc>1.00</vDesc><vDesc>2.00</vDesc>"),
+  sampleXML().replace("101.23", "100.00"),
+  sampleXML().replace(issuer, "12345678000195"),
+  sampleXML().replace(">47<", ">48<"),
+  "<!DOCTYPE nfeProc>" + sampleXML(),
+])("omite a composição incompleta ou incompatível com a prévia validada", (xml) => {
+  expect(xmlPreviewTotals(new TextEncoder().encode(xml).buffer, preview)).toBeUndefined()
+})
+
+it("separa o total de outros ajustes sem presumir que a diferença seja desconto", () => {
+  const xml = sampleXML("<vDesc>15.00</vDesc>")
+  expect(xmlPreviewTotals(new TextEncoder().encode(xml).buffer, preview)).toEqual({
+    products: 11023,
+    discount: 1500,
+    freight: 100,
+    total: 10123,
+    remaining: 500,
+  })
 })

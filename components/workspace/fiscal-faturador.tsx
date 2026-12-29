@@ -7,7 +7,11 @@ import { businessDay, brDate } from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { Button } from "./primitives"
 
-type Props = { organizationId: string; issuer?: string; onImport: (orderId: string) => void }
+type Props = {
+  organizationId: string
+  issuer?: string
+  onImport: (orderId: string, amountCents?: number) => void
+}
 type Sale = { orderId: string; date: string; title: string; amountCents: number }
 const headings = {
   invoice: "Nota localizada",
@@ -255,7 +259,11 @@ function OrderPanel({ organizationId, issuer, onImport }: Props) {
             </p>
           </div>
           {found && (
-            <Button size="sm" variant="outline" onClick={() => onImport(orderId)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onImport(orderId, result.amountCents)}
+            >
               <FileSearch size={16} aria-hidden />
               Buscar XML
             </Button>

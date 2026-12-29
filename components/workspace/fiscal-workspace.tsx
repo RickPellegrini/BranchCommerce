@@ -21,6 +21,7 @@ import {
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import type { FiscalPreview, FiscalRow, FiscalSummary } from "@/lib/fiscal/types"
+import { xmlPreviewTotals } from "@/lib/fiscal/xml-preview"
 import { brDate, businessDay } from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { Button, Input, PageHeader } from "./primitives"
@@ -28,7 +29,13 @@ import { Faturador } from "./fiscal-faturador"
 import "./fiscal.css"
 
 type FiscalProps = { organizationId: Id<"organizations">; canImport: boolean }
-type Batch = { bytes: ArrayBuffer; preview: FiscalPreview; orderId?: string }
+type SelectedOrder = { id: string; amountCents?: number }
+type Batch = {
+  bytes: ArrayBuffer
+  preview: FiscalPreview
+  orderId?: string
+  totals?: ReturnType<typeof xmlPreviewTotals>
+}
 const quantity = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 4 })
 const money = (cents: number) => formatReais(cents / 100)
 const cnpj = (value: string) => value.replace(/^(..)(...)(...)(....)(..)$/, "$1.$2.$3/$4-$5")
@@ -42,6 +49,44 @@ const counts = (p: FiscalPreview) =>
     p.duplicates + (p.duplicates === 1 ? " repetido" : " repetidos"),
   ].join(" · ")
 
+function XmlSummary({ totals, sale }: { totals: NonNullable<Batch["totals"]>; sale?: number }) {
+  const amounts: [string, number][] = [
+    ["Produtos", totals.products],
+    ["Desconto", totals.discount],
+    ["Frete na nota", totals.freight],
+  ]
+  if (totals.remaining) amounts.push(["Outros ajustes", totals.remaining])
+  const difference = sale != null ? totals.total - sale : undefined
+  return (
+    <section aria-label="Valores do XML">
+      <div className="nf-preview">
+        {sale != null && (
+          <div>
+            <small>Pedido no Mercado Livre</small>
+            <b>{money(sale)}</b>
+          </div>
+        )}
+        {amounts.map(([label, amount]) => (
+          <div key={label}>
+            <small>{label}</small>
+            <b>{money(amount)}</b>
+          </div>
+        ))}
+        <div>
+          <small>Total da NF-e</small>
+          <strong>{money(totals.total)}</strong>
+        </div>
+      </div>
+      {difference !== undefined && difference !== 0 && (
+        <p className="bc-alert">
+          A nota tem {money(Math.abs(difference))} a {difference < 0 ? "menos" : "mais"} que o
+          pedido. Confira os valores antes de importar.
+        </p>
+      )}
+    </section>
+  )
+}
+
 function ImportPanel({
   organizationId,
   issuer,
@@ -50,14 +95,14 @@ function ImportPanel({
 }: {
   organizationId: FiscalProps["organizationId"]
   issuer?: string
-  initialOrder?: string
+  initialOrder?: SelectedOrder
   onClose: (success?: string) => void
 }) {
   const upload = useAction(api.fiscalImport.upload)
   const picker = useRef<HTMLInputElement>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
-  const [order, setOrder] = useState(initialOrder ?? "")
+  const [order, setOrder] = useState(initialOrder?.id ?? "")
   const [searching, setSearching] = useState(false)
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -74,7 +119,7 @@ function ImportPanel({
   const fetchSelected = useEffectEvent((orderId: string) => void processBatch({ orderId }))
   useEffect(() => {
     if (!initialOrder) return
-    const start = setTimeout(() => fetchSelected(initialOrder), 0)
+    const start = setTimeout(() => fetchSelected(initialOrder.id), 0)
     return () => clearTimeout(start)
   }, [initialOrder])
 
@@ -129,7 +174,12 @@ function ImportPanel({
           bytes = await file.arrayBuffer()
         }
         const result = await upload({ organizationId, bytes })
-        setBatch({ bytes, preview: result, orderId })
+        setBatch({
+          bytes,
+          preview: result,
+          orderId,
+          totals: orderId ? xmlPreviewTotals(bytes, result) : undefined,
+        })
       } else if (batch) {
         const result = await upload({
           organizationId,
@@ -139,7 +189,11 @@ function ImportPanel({
         })
         if (result.confirmed) onClose("Importação concluída. " + counts(result) + ".")
         else {
-          setBatch({ ...batch, preview: result })
+          setBatch({
+            ...batch,
+            preview: result,
+            totals: batch.orderId ? xmlPreviewTotals(batch.bytes, result) : undefined,
+          })
           setError("A prévia mudou. Confira os documentos antes de confirmar.")
         }
       }
@@ -209,6 +263,12 @@ function ImportPanel({
               <strong>{money(preview.activeDeltaCents)}</strong>
             </div>
           </div>
+          {batch.totals && (
+            <XmlSummary
+              totals={batch.totals}
+              sale={batch.orderId === initialOrder?.id ? initialOrder?.amountCents : undefined}
+            />
+          )}
           <details className="nf-batch">
             <summary>
               Conferir {preview.rows.length}{" "}
@@ -756,7 +816,7 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
 function FiscalContent(props: FiscalProps) {
   const summary = useQuery(api.fiscal.summary, { organizationId: props.organizationId })
   const [panel, setPanel] = useState<"import" | "export">()
-  const [initialOrder, setInitialOrder] = useState<string>()
+  const [initialOrder, setInitialOrder] = useState<SelectedOrder>()
   const [notice, setNotice] = useState("")
   return (
     <section className="bc-fiscal bc-stack">
@@ -805,8 +865,8 @@ function FiscalContent(props: FiscalProps) {
             <Faturador
               organizationId={props.organizationId}
               issuer={summary.issuer}
-              onImport={(orderId) => {
-                setInitialOrder(orderId)
+              onImport={(orderId, amountCents) => {
+                setInitialOrder({ id: orderId, amountCents })
                 setNotice("")
                 setPanel("import")
               }}

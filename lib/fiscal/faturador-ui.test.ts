@@ -102,7 +102,7 @@ it("mantém o número de pacote informado ao buscar o XML de seu único pedido",
   expect(screen.getByText(/Data do pedido 25\/01\/2026/)).toBeTruthy()
   expect(emit()).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Buscar XML" }))
-  expect(onImport).toHaveBeenCalledExactlyOnceWith(packId)
+  expect(onImport).toHaveBeenCalledExactlyOnceWith(packId, sample.amountCents)
   expect(send).toHaveBeenCalledTimes(1)
 })
 
@@ -156,7 +156,7 @@ it.each(["invoice", "confirmed"] as const)(
     expect(emit()).toBeNull()
     expect(onImport).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Buscar XML" }))
-    expect(onImport).toHaveBeenCalledExactlyOnceWith(orderId)
+    expect(onImport).toHaveBeenCalledExactlyOnceWith(orderId, sample.amountCents)
     expect(send).toHaveBeenCalledTimes(1)
   },
 )
