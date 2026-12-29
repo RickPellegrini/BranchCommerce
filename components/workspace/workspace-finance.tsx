@@ -1,5 +1,6 @@
 "use client"
 import { HelpHint } from "./help-hint"
+import { CalendarDays, ChevronDown } from "lucide-react"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import { financeTitles, type FinanceTab } from "@/lib/tenant/navigation"
 import { useRef, useState, type FormEvent } from "react"
@@ -10,6 +11,12 @@ import { Input } from "./primitives"
 import { useSearchParams } from "next/navigation"
 import { WorkspacePayables } from "./workspace-payables"
 import { WorkspaceRevenue } from "./workspace-revenue"
+
+const monthName = new Intl.DateTimeFormat("pt-BR", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+})
 
 export function money(value: number | null | undefined) {
   return value == null
@@ -33,15 +40,14 @@ export function WorkspaceFinance({
   const params = useSearchParams()
   const due = params.get("due") === "1"
   const currentMonth = today().slice(0, 7)
-  const requestedMonth = !home && (tab === "dre" || tab === "summary") ? params.get("month") : null
+  const requestedMonth =
+    !home && (tab === "dre" || tab === "summary" || tab === "cash") ? params.get("month") : null
+  const maxMonth = tab === "cash" ? "2099-12" : currentMonth
   const [selectedMonth, setMonth] = useState(
-    requestedMonth &&
-      /^20\d{2}-(0[1-9]|1[0-2])$/.test(requestedMonth) &&
-      requestedMonth <= currentMonth
+    requestedMonth && /^20\d{2}-(0[1-9]|1[0-2])$/.test(requestedMonth) && requestedMonth <= maxMonth
       ? requestedMonth
       : currentMonth,
   )
-  const maxMonth = tab === "cash" ? "2099-12" : currentMonth
   const month = selectedMonth > maxMonth ? maxMonth : selectedMonth
   const [year, mm] = month.split("-").map(Number)
   const endDate = `${month}-${new Date(year, mm, 0).getDate()}`
@@ -147,6 +153,7 @@ export function WorkspaceFinance({
           home={false}
           canConfigure={canConfigure}
           onMonthChange={setMonth}
+          showFreightFilter={requestedMonth === month && params.get("frete") === "conferir"}
         />
       </div>
     )
@@ -160,8 +167,8 @@ export function WorkspaceFinance({
     )
   }
   return (
-    <div className="space-y-7">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className={tab === "dre" ? "grid min-w-0 gap-5" : "space-y-7"}>
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="bc-help-title">
             <h1 className="text-3xl font-semibold tracking-tight">{financeTitles[tab]}</h1>
@@ -175,25 +182,38 @@ export function WorkspaceFinance({
           <p className="mt-1 text-sm text-muted-foreground">
             {tab === "cash"
               ? "Registre as entradas e saídas da empresa e confira o saldo do período."
-              : "Confira a composição do resultado mensal e exporte o demonstrativo."}
+              : "Resultado do mês com base nos pedidos entregues."}
           </p>
         </div>
-        <label className="grid gap-1 text-xs text-muted-foreground">
-          Período
-          <Input
-            type="month"
-            min="2000-01"
-            max={maxMonth}
-            value={month}
-            onChange={(e) => {
-              if (e.target.value && e.target.validity.valid) {
-                setShowCredit(false)
-                setMonth(e.target.value)
-              }
-            }}
-          />
-        </label>
-      </div>
+        <div className={tab === "dre" ? "hr-controls" : undefined}>
+          <label
+            className={tab === "cash" ? "grid gap-1 text-xs text-muted-foreground" : undefined}
+          >
+            {tab === "dre" ? (
+              <>
+                <CalendarDays size={16} aria-hidden />
+                {monthName.format(new Date(month + "-01T00:00:00Z")).replace(" de ", " ")}
+                <ChevronDown size={15} aria-hidden />
+              </>
+            ) : (
+              "Período"
+            )}
+            <Input
+              aria-label="Período"
+              type="month"
+              min="2000-01"
+              max={maxMonth}
+              value={month}
+              onChange={(e) => {
+                if (e.target.value && e.target.validity.valid) {
+                  setShowCredit(false)
+                  setMonth(e.target.value)
+                }
+              }}
+            />
+          </label>
+        </div>
+      </header>
       {tab === "dre" && (
         <WorkspaceRevenue
           key={`${organizationId}:${month}:${tab}`}
@@ -203,6 +223,7 @@ export function WorkspaceFinance({
           canConfigure={canConfigure}
           dre={tab === "dre"}
           showListingCosts={requestedMonth === month && params.get("custos") === "1"}
+          showDas={requestedMonth === month && params.get("das") === "1"}
         />
       )}
       {tab === "cash" && (

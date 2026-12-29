@@ -8,8 +8,9 @@ import { SalesReconciliation } from "./sales-reconciliation"
 import { OrderAudit } from "./order-audit"
 import { FlexCostNotice } from "./flex-cost-notice"
 import { DrePanel } from "./dre-panel"
+import { DasForecast } from "./das-forecast"
 import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
-import { Fragment, useEffect, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import {
   SlidersHorizontal,
@@ -40,7 +41,14 @@ type RevenueProps = {
   canConfigure: boolean
   dre?: boolean
   showListingCosts?: boolean
+  showDas?: boolean
+  showFreightFilter?: boolean
   onMonthChange?: (month: string) => void
+}
+function focusFreightFilter() {
+  const target = document.getElementById("rv-shipping-filter")
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView?.({ block: "center" })
 }
 function RevenueNotice({
   summary,
@@ -187,7 +195,9 @@ function RevenueNotice({
 export function WorkspaceRevenue(props: RevenueProps) {
   return (
     <RevenuePeriod
-      key={[props.organizationId, props.month, props.home, props.dre].join("/")}
+      key={[props.organizationId, props.month, props.home, props.dre, props.showFreightFilter].join(
+        "/",
+      )}
       {...props}
     />
   )
@@ -199,6 +209,8 @@ function RevenuePeriod({
   canConfigure,
   dre = false,
   showListingCosts,
+  showDas = false,
+  showFreightFilter = false,
   onMonthChange,
 }: RevenueProps) {
   const saveCredit = useMutation(api.finance.saveFlexCredit)
@@ -256,7 +268,13 @@ function RevenuePeriod({
           ].some((value) => value?.toLowerCase().includes(search)),
     ) ?? []
   const costs = useQuery(api.finance.getSaleCosts, { organizationId, month })
-  const [statusFilter, setStatusFilter] = useState("all")
+  const [statusFilter, setStatusFilter] = useState(showFreightFilter ? "flex-credit" : "all")
+  const freightFocused = useRef(false)
+  useEffect(() => {
+    if (!showFreightFilter || !summary || costs === undefined || freightFocused.current) return
+    freightFocused.current = true
+    focusFreightFilter()
+  }, [showFreightFilter, summary, costs])
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
   function showFreight() {
@@ -265,11 +283,7 @@ function RevenuePeriod({
     setFilter("")
     setStatusFilter("flex-credit")
     setExpanded(null)
-    requestAnimationFrame(() => {
-      const target = document.getElementById("rv-shipping-filter")
-      target?.focus({ preventScroll: true })
-      target?.scrollIntoView?.({ block: "center" })
-    })
+    requestAnimationFrame(focusFreightFilter)
   }
   const filteredSales = sales.filter(
     (r) =>
@@ -329,7 +343,12 @@ function RevenuePeriod({
   if (home) return overview
   if (dre) {
     return error ? (
-      <p className="bc-alert error">{error}</p>
+      <div className="bc-alert error bc-row bc-between">
+        <p role="alert">{error}</p>
+        <Button type="button" size="sm" variant="outline" onClick={refresh}>
+          Tentar novamente
+        </Button>
+      </div>
     ) : summary && costs ? (
       <div className="bc-stack">
         {costReceipt && (
@@ -351,12 +370,23 @@ function RevenuePeriod({
           statement={statement}
           summary={summary}
           showListingCosts={showListingCosts}
-        />
-        <SaleCostPanel
-          productCosts={summary.productCosts}
-          organizationId={organizationId}
-          month={month}
-          costs={costs}
+          taxForecast={
+            <DasForecast
+              organizationId={organizationId}
+              month={month}
+              summary={summary}
+              canConfigure={canConfigure}
+              initiallyOpen={showDas}
+            />
+          }
+          additionalCosts={
+            <SaleCostPanel
+              productCosts={summary.productCosts}
+              organizationId={organizationId}
+              month={month}
+              costs={costs}
+            />
+          }
         />
       </div>
     ) : (

@@ -6,7 +6,7 @@ import { validatePayable } from "./payables"
 import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
 import { selectProductCost } from "../lib/mercadolivre/product-costs"
 import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
-import { businessDay } from "../lib/finance/payment-calendar"
+import { brDate, businessDay, stepMonth } from "../lib/finance/payment-calendar"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
 import { workspaceMlAccount } from "./integrationAccess"
 
@@ -1349,6 +1349,169 @@ export const listWorkspaceTransactions = query({
       ...result,
       page: result.page.filter(args.pendingCreditOnly ? isPendingCredit : countsInCash),
     }
+  },
+})
+
+const taxHistoryArgs = { organizationId: v.id("organizations"), month: v.string() }
+const taxHistoryRows = v.array(
+  v.object({
+    month: v.string(),
+    cents: v.number(),
+    source: v.union(v.literal("manual"), v.literal("ml")),
+  }),
+)
+
+// One revision per organization also protects edits in overlapping reporting windows.
+async function readTaxHistory(ctx: FinanceCtx, organizationId: Id<"organizations">, month: string) {
+  const [profile, rows] = await Promise.all([
+    ctx.db
+      .query("financeTaxProfiles")
+      .withIndex("by_organizationId", (q) => q.eq("organizationId", organizationId))
+      .unique(),
+    ctx.db
+      .query("financeTaxHistory")
+      .withIndex("by_organizationId_and_month", (q) =>
+        q
+          .eq("organizationId", organizationId)
+          .gte("month", stepMonth(month, -13))
+          .lte("month", month),
+      )
+      .take(14),
+  ])
+  return { profile, rows }
+}
+
+function guideAmount(amount: number) {
+  const cents = Math.round(amount * 100)
+  return Number.isSafeInteger(cents) && cents > 0 && cents / 100 === amount ? cents : null
+}
+
+async function dasGuideCents(ctx: QueryCtx, organizationId: Id<"organizations">, month: string) {
+  // The guide is the full assessed amount, even when its payment also appears in cash.
+  const guides = await ctx.db
+    .query("bills")
+    .withIndex("by_organizationId_and_dasPeriod", (q) =>
+      q.eq("organizationId", organizationId).eq("dasPeriod", month),
+    )
+    .take(2)
+  if (guides.length) {
+    const [guide] = guides
+    return guides.length === 1 && guide.kind === "payable" && guide.type === "tax"
+      ? guideAmount(guide.amount)
+      : null
+  }
+  // taxPeriod can also refer to other taxes. Only accept an unambiguous standalone DAS.
+  const payments = await ctx.db
+    .query("transactions")
+    .withIndex("by_organizationId_and_taxPeriod", (q) =>
+      q.eq("organizationId", organizationId).eq("taxPeriod", month),
+    )
+    .take(2)
+  const [payment] = payments
+  if (
+    payments.length !== 1 ||
+    payment.kind !== "expense" ||
+    payment.payStatus === "pending" ||
+    payment.payableId ||
+    payment.linkedSourceTransactionId ||
+    payment.stockCents ||
+    payment.feeCents ||
+    isCreditExpense(payment) ||
+    payment.date > businessDay() ||
+    payment.date.slice(0, 7) < month
+  )
+    return null
+  const match = /^DAS(?:[\s·:-]+Simples\s+Nacional)?(?:[\s·:-]+(\d{2}\/\d{4}|\d{4}-\d{2}))?$/i.exec(
+    payment.description.trim(),
+  )
+  if (!match || (match[1] && match[1] !== brDate(month) && match[1] !== month)) return null
+  const reversal = await ctx.db
+    .query("transactionReturns")
+    .withIndex("by_organization_source_transaction", (q) =>
+      q.eq("organizationId", organizationId).eq("sourceTransactionId", payment._id),
+    )
+    .first()
+  return reversal ? null : guideAmount(payment.amount)
+}
+
+export const taxHistory = query({
+  args: taxHistoryArgs,
+  returns: v.object({
+    opening: v.union(v.string(), v.null()),
+    revision: v.number(),
+    rows: taxHistoryRows,
+    guideCents: v.union(v.number(), v.null()),
+  }),
+  handler: async (ctx, { organizationId, month }) => {
+    await requireOrgPermission(ctx, "reports:view", organizationId)
+    dreRange(month)
+    const [{ profile, rows }, guideCents] = await Promise.all([
+      readTaxHistory(ctx, organizationId, month),
+      dasGuideCents(ctx, organizationId, month),
+    ])
+    return {
+      opening: profile?.opening ?? null,
+      revision: profile?.revision ?? 0,
+      rows: rows.map(({ month, cents, source }) => ({ month, cents, source })),
+      guideCents,
+    }
+  },
+})
+
+export const saveTaxHistory = mutation({
+  args: { ...taxHistoryArgs, opening: v.string(), revision: v.number(), rows: taxHistoryRows },
+  returns: v.number(),
+  handler: async (ctx, { organizationId, month, opening, revision, rows }) => {
+    const scope = await requireOrgPermission(ctx, "finance:manage", organizationId)
+    dreRange(month)
+    const current = businessDay().slice(0, 7)
+    const validMonth = /^(19|20)\d{2}-(0[1-9]|1[0-2])$/
+    if (!validMonth.test(opening) || opening > month || opening > current)
+      throw new ConvexError("Confira o mês de abertura do CNPJ.")
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new ConvexError("Revisão inválida.")
+    if (rows.length > 13 || new Set(rows.map((r) => r.month)).size !== rows.length)
+      throw new ConvexError("Informe cada mês uma única vez, em até 13 meses.")
+    const first = stepMonth(month, -13)
+    for (const row of rows) {
+      if (
+        !validMonth.test(row.month) ||
+        row.month < first ||
+        row.month < opening ||
+        row.month >= month ||
+        row.month >= current
+      )
+        throw new ConvexError(
+          "Informe apenas meses encerrados dentro do período, a partir da abertura.",
+        )
+      if (!Number.isSafeInteger(row.cents) || row.cents < 0 || row.cents > 100_000_000_000)
+        throw new ConvexError("Faturamento mensal inválido.")
+    }
+
+    const { profile, rows: existing } = await readTaxHistory(ctx, organizationId, month)
+    if (profile && profile.opening !== opening)
+      throw new ConvexError("O mês de abertura já foi registrado e não pode ser alterado aqui.")
+    const saved = new Map(existing.map((r) => [r.month, r]))
+    const changes = rows.filter((row) => {
+      const previous = saved.get(row.month)
+      if (previous?.source === "manual" && row.source === "ml")
+        throw new ConvexError("O Mercado Livre não pode substituir um faturamento manual.")
+      return previous?.cents !== row.cents || previous.source !== row.source
+    })
+    const latest = profile?.revision ?? 0
+    if (profile && !changes.length && revision <= latest) return latest
+    if (revision !== latest)
+      throw new ConvexError("O histórico mudou. Atualize a página e confira os valores.")
+
+    const audit = { updatedAt: Date.now(), updatedBy: scope.authUserId }
+    const next = { ...audit, revision: latest + 1 }
+    if (profile) await ctx.db.patch(profile._id, next)
+    else await ctx.db.insert("financeTaxProfiles", { ...next, organizationId, opening })
+    for (const row of changes) {
+      const previous = saved.get(row.month)
+      if (previous) await ctx.db.patch(previous._id, { ...row, ...audit })
+      else await ctx.db.insert("financeTaxHistory", { ...row, ...audit, organizationId })
+    }
+    return next.revision
   },
 })
 

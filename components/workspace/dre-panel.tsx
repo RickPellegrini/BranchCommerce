@@ -1,11 +1,17 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useMutation, useQuery } from "convex/react"
 import {
   CircleCheck,
-  ClipboardList,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  PackageCheck,
+  Percent,
+  ShoppingBag,
+  SlidersHorizontal,
   Columns2,
   Download,
   Receipt,
@@ -27,6 +33,8 @@ import { Button } from "./primitives"
 import { FlexCostNotice } from "./flex-cost-notice"
 import { MissingPurchaseCosts } from "./missing-purchase-costs"
 import { money } from "./workspace-finance"
+import "./home-results.css"
+import "./dre-panel.css"
 
 type Scope = { organizationId: Id<"organizations">; month: string }
 function useCash({ organizationId, month }: Scope) {
@@ -87,7 +95,7 @@ function Comparison({
   const previous = salesStatement(data, prior, costs)
   const rows = [
     ...statement.rows.slice(0, -1).map((row, i) => ({
-      label: row.label,
+      label: row.label === "Logística própria Flex / Turbo" ? "Entrega própria" : row.label,
       current: row.value,
       previous: previous.rows[i].value,
     })),
@@ -99,7 +107,12 @@ function Comparison({
   ]
   return (
     <div>
-      <div className="bc-table-wrap">
+      <div
+        className="bc-table-wrap dre-comparison"
+        tabIndex={0}
+        role="region"
+        aria-label="Comparação mensal"
+      >
         <table className="bc-table">
           <caption className="text-left pb-2 bc-subtle">
             Comparação dos meses até a última atualização de cada período
@@ -152,7 +165,11 @@ export function DrePanel({
   summary,
   showListingCosts,
   onCostsSaved,
+  taxForecast,
+  additionalCosts,
 }: Scope & {
+  taxForecast?: ReactNode
+  additionalCosts?: ReactNode
   onCostsSaved?: (notice: string) => void
   statement: SalesStatement
   summary: WorkspaceSalesSummary
@@ -183,9 +200,55 @@ export function DrePanel({
     cash,
     draft?.groups,
   )
-  const salesIncomplete = statement.profit == null
+  const preview = statement.beforeCredit
+  const result = preview ?? statement
+  const cost =
+    result.total ?? (statement.breakdown.some((row) => row.value != null) ? statement.known : null)
+  const other = statement.breakdown.find((row) => row.label === "Outras despesas / Ads")
+  const reviewStatus =
+    !audit || audit.needsReview || conflict || audit.stale
+      ? "Revisar caixa"
+      : draft
+        ? "Alterações sem salvar"
+        : !reviewed
+          ? "Confirmar seleção"
+          : !audit.groups.length
+            ? "Sem ajustes"
+            : "Seleção salva"
+  const cashAction = !reviewed || !!draft
+  const metrics = [
+    {
+      label: preview ? "Resultado parcial" : "Resultado das vendas",
+      value: result.profit == null ? "Em apuração" : money(result.profit),
+      negative: (result.profit ?? 0) < 0,
+      Icon: TrendingUp,
+    },
+    {
+      label: "Margem",
+      value:
+        result.margin == null
+          ? "—"
+          : result.margin.toLocaleString("pt-BR", {
+              minimumFractionDigits: 1,
+              maximumFractionDigits: 1,
+            }) + "%",
+      negative: (result.margin ?? 0) < 0,
+      Icon: Percent,
+    },
+    { label: "Receita entregue", value: currency(summary.financial.gross), Icon: ShoppingBag },
+    {
+      label: result.total == null ? "Custos parciais" : "Custos",
+      value: currency(cost),
+      Icon: Receipt,
+    },
+  ]
   const canSave = audit && !audit.needsReview && !saving && !conflict && (!!draft || !reviewed)
-  const pending = statement.missingCosts.map((c) => c.label)
+  const pending = statement.missingCosts
+    .map((c) => c.label)
+    .filter(
+      (label) => !statement.conflicts.includes(label) && label !== "Logística própria Flex / Turbo",
+    )
+  const delivered = summary.financial.completed
   const coverage = summary.productCosts
   const previousAvailable = month > "2000-01"
   const exportCsv = () => {
@@ -220,67 +283,110 @@ export function DrePanel({
     }
   }
   return (
-    <div className="bc-stack min-w-0">
-      <div className="bc-row bc-between">
-        <div className="bc-row">
-          <h2 className="text-xl font-semibold">DRE gerencial</h2>
-          <span className={operating == null ? "bc-tag warn" : "bc-tag good"}>
-            {operating == null ? "Apuração parcial" : "Resultado calculado"}
-          </span>
-        </div>
-        <div className="bc-row">
-          {previousAvailable && (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-expanded={compare}
-              onClick={() => setCompare(!compare)}
-            >
-              <Columns2 size={16} />
-              {compare ? "Ocultar comparação" : "Comparar com " + period(previousMonth(month))}
-            </Button>
-          )}
-          <Button size="sm" disabled={!!draft || saving} onClick={exportCsv}>
-            <Download size={16} />
-            Exportar CSV
-          </Button>
-        </div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[
-          {
-            label: "Receita de entregues",
-            amount: summary.financial.gross,
-            Icon: Receipt,
-            tone: "green",
-          },
-          {
-            label: "Resultado das vendas",
-            amount: statement.profit,
-            Icon: TrendingUp,
-            tone: "teal",
-          },
-          { label: "Resultado gerencial", amount: operating, Icon: ClipboardList, tone: "purple" },
-        ].map(({ label, amount, Icon, tone }) => (
-          <div
-            className={"bc-kpi tone-" + (amount != null && amount < 0 ? "rose" : tone)}
-            key={label}
-          >
-            <div className="bc-row">
-              <Icon size={17} />
-              <span className="text-sm">{label}</span>
+    <div className="dre-panel">
+      <section aria-label="Resumo do mês" className="bc-home-result">
+        <div className="hr-stats">
+          {metrics.map(({ label, value, negative, Icon }) => (
+            <div className="hr-stat" key={label}>
+              <div>
+                <Icon size={16} aria-hidden />
+                {label}
+              </div>
+              <strong data-negative={negative}>{value}</strong>
             </div>
-            <strong
-              className={
-                "block mt-2 tabular-nums " +
-                (amount == null ? "bc-subtle" : amount < 0 ? "bc-value-negative" : "")
-              }
-            >
-              {currency(amount)}
-            </strong>
+          ))}
+        </div>
+        <div className="hr-status">
+          <span>
+            <PackageCheck size={16} aria-hidden />
+            {delivered == null
+              ? "Entregas em conferência"
+              : delivered === 1
+                ? "1 pedido entregue"
+                : delivered + " pedidos entregues"}
+          </span>
+          {preview ? (
+            <div className="dre-warning">
+              <CircleAlert size={15} aria-hidden />
+              Frete a confirmar
+            </div>
+          ) : operating != null ? (
+            <span>
+              <CircleCheck size={15} aria-hidden /> Resultado calculado
+            </span>
+          ) : (
+            <div className="dre-warning">
+              <CircleAlert size={15} aria-hidden />
+              {statement.profit == null ? "Vendas em conferência" : "Caixa a conferir"}
+            </div>
+          )}
+          <div className="dre-actions">
+            {previousAvailable && (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={compare}
+                onClick={() => setCompare(!compare)}
+              >
+                <Columns2 size={16} aria-hidden />
+                {compare ? "Ocultar comparação" : "Comparar com " + period(previousMonth(month))}
+              </Button>
+            )}
+            <Button size="sm" disabled={!!draft || saving} onClick={exportCsv}>
+              <Download size={16} aria-hidden /> Exportar CSV
+            </Button>
           </div>
-        ))}
-      </div>
+        </div>
+        {preview ? (
+          <div className="dre-check">
+            <div>
+              <FlexCostNotice summary={summary} statement={statement} />
+              <small>A comparação e o CSV mantêm o resultado em aberto até a confirmação.</small>
+            </div>
+            <Link href={"/financeiro?month=" + month + "&frete=conferir"}>
+              Conferir frete <ChevronRight size={15} aria-hidden />
+            </Link>
+          </div>
+        ) : (
+          statement.profit == null && (
+            <div className="dre-check" role="status">
+              <div>
+                {!summary.financial.complete ? (
+                  <p>
+                    Algumas vendas ou entregas ainda não foram confirmadas. Atualize os dados do
+                    mês.
+                  </p>
+                ) : (
+                  <>
+                    {pending.length > 0 && <p>Falta conferir · {pending.join(" · ")}</p>}
+                    <FlexCostNotice summary={summary} statement={statement} />
+                  </>
+                )}
+                {statement.conflicts.length > 0 && (
+                  <p>
+                    Confira os totais do mês e os lançamentos diários de{" "}
+                    {statement.conflicts.join(", ")}. Há valores divergentes.
+                  </p>
+                )}
+                {!!coverage?.pendingDays?.length && (
+                  <p>Valide o preço de compra nos recebimentos para atualizar o custo médio.</p>
+                )}
+                {coverage && coverage.covered < coverage.delivered && (
+                  <p>
+                    {coverage.delivered - coverage.covered} de {coverage.delivered} pedidos sem
+                    custo de compra na data da venda.
+                  </p>
+                )}
+              </div>
+              {coverage && coverage.covered < coverage.delivered && (
+                <Link href="/mercado-livre?tab=listings">
+                  Conferir anúncios <ChevronRight size={15} aria-hidden />
+                </Link>
+              )}
+            </div>
+          )
+        )}
+      </section>
       {compare && (
         <section className="bc-panel min-w-0">
           <Comparison
@@ -290,39 +396,6 @@ export function DrePanel({
             operating={operating}
           />
         </section>
-      )}
-      {salesIncomplete && (
-        <div className="bc-alert" role="status">
-          <strong>O que falta para calcular o resultado</strong>
-          {!summary.financial.complete && <p>A consulta das vendas ou entregas está incompleta.</p>}
-          {statement.conflicts.length > 0 && (
-            <p>
-              Confira os totais de {statement.conflicts.join(", ")}. Os valores diários e mensais
-              precisam ser compatíveis entre si e cobrir os custos já conhecidos.
-            </p>
-          )}
-          {!!coverage?.pendingDays?.length && (
-            <p>
-              Há vendas com preço de compra pendente. Valide o recebimento para atualizar a média
-              desde a entrada no estoque.
-            </p>
-          )}
-          {pending.length > 0 && <p>{pending.join(" · ")}</p>}
-          <FlexCostNotice summary={summary} statement={statement} />
-          {coverage && coverage.covered < coverage.delivered && (
-            <p>
-              {coverage.delivered - coverage.covered} de {coverage.delivered} pedidos entregues sem
-              custo de mercadoria identificado pela data da venda.{" "}
-              <Link href="/mercado-livre?tab=listings" className="underline">
-                Conferir custos em Anúncios
-              </Link>
-            </p>
-          )}
-          <p className="bc-subtle">
-            Revise a vigência dos custos e os registros complementares do período. Campos pendentes
-            ficam sem valor até a confirmação.
-          </p>
-        </div>
       )}
       {!!coverage?.missingByListing?.length && (
         <details className="bc-panel min-w-0 scroll-mt-20" ref={listings}>
@@ -334,7 +407,12 @@ export function DrePanel({
             vigência a partir da primeira venda indicada. Uma compra com vários produtos pode
             aparecer em mais de uma linha.
           </p>
-          <div className="bc-table-wrap max-h-96">
+          <div
+            className="bc-table-wrap max-h-96"
+            tabIndex={0}
+            role="region"
+            aria-label="Custos de compra por anúncio"
+          >
             <table className="bc-table">
               <thead>
                 <tr>
@@ -394,222 +472,264 @@ export function DrePanel({
           </Link>
         </details>
       )}
-      <section className="bc-panel bc-stack min-w-0">
-        <div>
-          <h3 className="font-semibold">Vendas e custos</h3>
-          <p className="bc-subtle">
-            Pedidos criados em {period(month)} com entrega confirmada. Cada custo entra uma vez,
-            pela origem indicada.
-          </p>
+      <section className="dre-lines" aria-label="Vendas e custos">
+        <div className="dre-heading">
+          <h2>Vendas e custos</h2>
+          <p>Pedidos criados em {period(month)} e já entregues.</p>
         </div>
-        <div className="bc-table-wrap">
-          <table className="bc-table">
-            <thead>
-              <tr>
-                <th>Conta</th>
-                <th>Origem</th>
-                <th className="text-right">Valor</th>
-              </tr>
-            </thead>
-            <tbody>
-              {statement.rows.map((x, i) => (
-                <tr key={x.label}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Conta</th>
+              <th scope="col" className="dre-origin">
+                Origem
+              </th>
+              <th scope="col">Valor</th>
+            </tr>
+          </thead>
+          <tbody>
+            {statement.rows.slice(0, -2).map((row) => {
+              const freight = row.label === "Logística própria Flex / Turbo"
+              const source =
+                freight && preview
+                  ? "Transportadora · repasse a confirmar"
+                  : row.label === "Impostos" && row.source === "Alíquota configurada"
+                    ? "Estimativa sobre as vendas entregues"
+                    : row.source
+              const amount = freight && preview ? -preview.logistics : row.value
+              return (
+                <tr key={row.label}>
+                  <th scope="row">
+                    {freight ? "Entrega própria" : row.label}
+                    <small>{source}</small>
+                  </th>
+                  <td className="dre-origin">{source}</td>
                   <td>
-                    <strong>{x.label}</strong>
-                  </td>
-                  <td className="bc-subtle">
-                    {x.source}
-                    {statement.beforeCredit && x.label === "Logística própria Flex / Turbo" && (
-                      <span className="block">
-                        {money(statement.beforeCredit.logistics)} com repasse de frete a confirmar
-                      </span>
-                    )}
-                  </td>
-                  <td
-                    className={
-                      "text-right tabular-nums whitespace-nowrap " +
-                      (i >= statement.rows.length - 2 && x.value != null
-                        ? x.value < 0
-                          ? "bc-value-negative"
-                          : "bc-value-positive"
-                        : "")
-                    }
-                  >
-                    {x.value == null ? (
-                      <span className="bc-tag warn">Pendente</span>
-                    ) : i === statement.rows.length - 1 ? (
-                      x.value.toFixed(2).replace(".", ",") + "%"
+                    {amount == null ? (
+                      <span className="dre-warning">A conferir</span>
                     ) : (
-                      money(x.value)
+                      money(amount)
                     )}
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              )
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row">{preview ? "Resultado parcial" : "Resultado das vendas"}</th>
+              <td className="dre-origin">Receita menos custos</td>
+              <td data-negative={(result.profit ?? 0) < 0}>
+                {result.profit == null ? "Em apuração" : money(result.profit)}
+              </td>
+            </tr>
+            {reviewed && !draft && !!selection.length && (
+              <tr>
+                <th scope="row">Ajustes do caixa</th>
+                <td className="dre-origin">Complementos selecionados</td>
+                <td>{money(adjustment)}</td>
+              </tr>
+            )}
+            {(!reviewed || !!draft || !!selection.length) && (
+              <tr>
+                <th scope="row">Resultado gerencial</th>
+                <td className="dre-origin">Vendas e ajustes do caixa</td>
+                <td data-negative={(operating ?? 0) < 0}>
+                  {cashAction
+                    ? "Revisar caixa"
+                    : operating == null
+                      ? "Em apuração"
+                      : money(operating)}
+                </td>
+              </tr>
+            )}
+          </tfoot>
+        </table>
       </section>
-      <section className="bc-panel bc-stack min-w-0">
-        <div className="bc-row bc-between">
-          <h3 className="bc-row font-semibold">
-            <Wallet size={18} />
-            Conciliação com o caixa
-          </h3>
-          <Link href="/financeiro?tab=cash" className="text-sm underline">
-            Conferir caixa
-          </Link>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3 text-sm">
-          {[
-            { name: "Entradas", value: cash.income },
-            { name: "Saídas", value: cash.expense },
-            { name: "Saldo do período", value: cash.result },
-          ].map((r) => (
-            <div key={r.name}>
-              <span className="bc-subtle">{r.name}</span>
-              <strong className="block">{currency(r.value)}</strong>
-            </div>
-          ))}
-        </div>
-        <p className="bc-subtle">
-          O caixa segue as datas das movimentações. Só os complementos selecionados abaixo ajustam o
-          resultado das vendas. Repasses do marketplace e apuração fiscal dependem de conferência
-          separada.
-        </p>
-        {!audit ? (
-          <p className="bc-alert error">
-            A conferência excedeu o limite mensal de 2.000 lançamentos, 200 categorias ou 500
-            contas. O resultado gerencial fica pendente.
+      {taxForecast}
+      <details className="dre-disclosure" open={cashAction}>
+        <summary className="dre-summary">
+          <Wallet size={18} aria-hidden />
+          <span>Conciliação com o caixa</span>
+          <small data-action={cashAction}>{reviewStatus}</small>
+          <ChevronDown size={16} aria-hidden />
+        </summary>
+        <div className="dre-content">
+          <div className="dre-cash-totals">
+            {[
+              { name: "Entradas", value: cash.income },
+              { name: "Saídas", value: cash.expense },
+              { name: "Saldo do período", value: cash.result },
+            ].map((r) => (
+              <div key={r.name}>
+                <span>{r.name}</span>
+                <strong className="block">{currency(r.value)}</strong>
+              </div>
+            ))}
+            <Link href={"/financeiro?tab=cash&month=" + month}>
+              Conferir caixa <ChevronRight size={15} aria-hidden />
+            </Link>
+          </div>
+          <p className="dre-hint">
+            O caixa considera quando o dinheiro entrou ou saiu. Só os ajustes confirmados aqui
+            entram na DRE.
           </p>
-        ) : (
-          <>
-            {audit.excluded.length > 0 && (
-              <details>
-                <summary className="cursor-pointer text-sm font-semibold">
-                  Valores separados para evitar duplicidade
-                </summary>
-                {audit.excluded.map((x) => (
-                  <div className="bc-row bc-between py-2 text-sm" key={x.reason}>
-                    <span>
-                      {excludedReasons[x.reason]} ({x.count})
-                    </span>
-                    <strong>{x.reason === "invalid" ? "A conferir" : money(x.amount)}</strong>
-                  </div>
-                ))}
-              </details>
-            )}
-            {audit.needsReview && (
-              <p className="bc-alert error" role="alert">
-                Há{" "}
-                {audit.excluded.some((x) => x.reason === "invalid")
-                  ? "lançamentos inconsistentes"
-                  : "parcelas de crédito sem vínculo confirmado"}
-                . Confira o caixa e as faturas antes de incluir complementos.
-              </p>
-            )}
-            {audit.stale && (
-              <p role="alert" className="bc-alert">
-                O caixa mudou após a última conferência. Revise a seleção e salve novamente.
-              </p>
-            )}
-            {audit.groups.length > 0 || audit.stale || !!draft ? (
-              <>
-                <div>
-                  <h4 className="font-semibold">Complementos do mês</h4>
-                  <p className="bc-subtle">
-                    Marque só o que ainda falta no resultado. Exclua aportes, retiradas, repasses e
-                    despesas já registradas. Se nada se aplica, confirme sem marcar.
-                  </p>
-                </div>
-                {audit.groups.map((c) => (
-                  <label className="bc-row bc-between cursor-pointer text-sm" key={c.id}>
-                    <span className="bc-row">
-                      <input
-                        type="checkbox"
-                        disabled={!!audit.needsReview || saving || conflict}
-                        checked={selection.includes(c.id)}
-                        onChange={(e) => {
-                          setNotice("")
-                          setDraft({
-                            revision: audit.revision,
-                            basis: audit.basis,
-                            groups: e.target.checked
-                              ? [...selection, c.id]
-                              : selection.filter((id) => id !== c.id),
-                          })
-                        }}
-                      />
+          {!audit ? (
+            <p className="bc-alert error">
+              A conferência excedeu o limite mensal de 2.000 lançamentos, 200 categorias ou 500
+              contas. O resultado gerencial fica pendente.
+            </p>
+          ) : (
+            <>
+              {audit.excluded.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-sm font-semibold">
+                    Valores separados para evitar duplicidade
+                  </summary>
+                  {audit.excluded.map((x) => (
+                    <div className="bc-row bc-between py-2 text-sm" key={x.reason}>
                       <span>
-                        {c.name}
-                        <small className="block bc-subtle">
-                          {c.source} · {c.count} {c.count === 1 ? "lançamento" : "lançamentos"}
-                        </small>
+                        {excludedReasons[x.reason]} ({x.count})
                       </span>
-                    </span>
-                    <strong
-                      className={c.kind === "expense" ? "bc-value-negative" : "bc-value-positive"}
-                    >
-                      {money(c.kind === "expense" ? -c.amount : c.amount)}
-                    </strong>
-                  </label>
-                ))}
-                {conflict && !saving && (
-                  <p role="alert" className="bc-alert">
-                    A seleção ou o caixa mudou durante a edição. Descarte o rascunho para conferir a
-                    versão atual.
-                  </p>
-                )}
-                {!conflict && !audit.needsReview && (
-                  <div className="bc-alert">
-                    <div className="bc-row bc-between">
-                      <span>Ajuste dos complementos</span>
-                      <strong>{money(adjustment)}</strong>
+                      <strong>{x.reason === "invalid" ? "A conferir" : money(x.amount)}</strong>
                     </div>
-                    <div className="bc-row bc-between">
-                      <span>
-                        {reviewed && !draft
-                          ? "Resultado gerencial"
-                          : "Prévia do resultado gerencial"}
-                      </span>
-                      <strong>{currency(estimate)}</strong>
-                    </div>
+                  ))}
+                </details>
+              )}
+              {audit.needsReview && (
+                <p className="bc-alert error" role="alert">
+                  Há{" "}
+                  {audit.excluded.some((x) => x.reason === "invalid")
+                    ? "lançamentos inconsistentes"
+                    : "parcelas de crédito sem vínculo confirmado"}
+                  . Confira o caixa e as faturas antes de incluir complementos.
+                </p>
+              )}
+              {audit.stale && (
+                <p role="alert" className="bc-alert">
+                  O caixa mudou após a última conferência. Revise a seleção e salve novamente.
+                </p>
+              )}
+              {audit.groups.length > 0 || audit.stale || !!draft ? (
+                <>
+                  <div>
+                    <h4 className="font-semibold">Complementos do mês</h4>
+                    <p className="bc-subtle">
+                      Marque só o que ainda falta no resultado. Exclua aportes, retiradas, repasses
+                      e despesas já registradas. Se nada se aplica, confirme sem marcar.
+                    </p>
                   </div>
-                )}
-                <div className="bc-row">
-                  <Button disabled={!canSave} onClick={commit}>
-                    <CircleCheck size={16} />
-                    {saving
-                      ? "Salvando…"
-                      : !draft && reviewed
-                        ? "Seleção salva"
-                        : "Confirmar seleção"}
-                  </Button>
-                  {draft && (
-                    <Button
-                      variant="outline"
-                      disabled={saving}
-                      onClick={() => {
-                        setDraft(undefined)
-                        setNotice("")
-                      }}
-                    >
-                      Descartar rascunho
-                    </Button>
+                  {audit.groups.map((c) => (
+                    <label className="dre-cash-option" key={c.id}>
+                      <span className="bc-row">
+                        <input
+                          type="checkbox"
+                          disabled={!!audit.needsReview || saving || conflict}
+                          checked={selection.includes(c.id)}
+                          onChange={(e) => {
+                            setNotice("")
+                            setDraft({
+                              revision: audit.revision,
+                              basis: audit.basis,
+                              groups: e.target.checked
+                                ? [...selection, c.id]
+                                : selection.filter((id) => id !== c.id),
+                            })
+                          }}
+                        />
+                        <span>
+                          {c.name}
+                          <small className="block bc-subtle">
+                            {c.source} · {c.count} {c.count === 1 ? "lançamento" : "lançamentos"}
+                          </small>
+                        </span>
+                      </span>
+                      <strong
+                        className={c.kind === "expense" ? "bc-value-negative" : "bc-value-positive"}
+                      >
+                        {money(c.kind === "expense" ? -c.amount : c.amount)}
+                      </strong>
+                    </label>
+                  ))}
+                  {conflict && !saving && (
+                    <p role="alert" className="bc-alert">
+                      A seleção ou o caixa mudou durante a edição. Descarte o rascunho para conferir
+                      a versão atual.
+                    </p>
                   )}
-                  {draft && <span className="bc-subtle">Salve ou descarte antes de exportar.</span>}
-                </div>
-              </>
-            ) : (
-              <p className="bc-subtle">Nenhuma movimentação adicional para incluir neste mês.</p>
-            )}
-            {notice && (
-              <p role="status" className="bc-subtle">
-                {notice}
-              </p>
-            )}
-          </>
-        )}
-      </section>
+                  {!conflict && !audit.needsReview && (
+                    <div className="bc-alert">
+                      <div className="bc-row bc-between">
+                        <span>Ajuste dos complementos</span>
+                        <strong>{money(adjustment)}</strong>
+                      </div>
+                      {estimate != null && (
+                        <div className="bc-row bc-between">
+                          <span>
+                            {reviewed && !draft
+                              ? "Resultado gerencial"
+                              : "Prévia do resultado gerencial"}
+                          </span>
+                          <strong>{money(estimate)}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="bc-row">
+                    <Button disabled={!canSave} onClick={commit}>
+                      <CircleCheck size={16} />
+                      {saving
+                        ? "Salvando…"
+                        : !draft && reviewed
+                          ? "Seleção salva"
+                          : "Confirmar seleção"}
+                    </Button>
+                    {draft && (
+                      <Button
+                        variant="outline"
+                        disabled={saving}
+                        onClick={() => {
+                          setDraft(undefined)
+                          setNotice("")
+                        }}
+                      >
+                        Descartar rascunho
+                      </Button>
+                    )}
+                    {draft && (
+                      <span className="bc-subtle">Salve ou descarte antes de exportar.</span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="dre-hint">Nenhum ajuste adicional disponível para este mês.</p>
+              )}
+              {notice && (
+                <p role="status" className="bc-subtle">
+                  {notice}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </details>
+      {additionalCosts && (
+        <details className="dre-disclosure">
+          <summary className="dre-summary">
+            <SlidersHorizontal size={18} aria-hidden />
+            <span>Outras despesas e Ads</span>
+            <small data-action={other?.value == null}>
+              {other?.value == null
+                ? statement.conflicts.includes("Outras despesas / Ads")
+                  ? "Revisar valores"
+                  : "Informar total"
+                : money(other.value)}
+            </small>
+            <ChevronDown size={16} aria-hidden />
+          </summary>
+          <div className="dre-content">{additionalCosts}</div>
+        </details>
+      )}
     </div>
   )
 }

@@ -7,7 +7,7 @@ import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-s
 import { Button } from "./primitives"
 
 type Totals = { orders: number; amount: number | null; units: number | null }
-type Report = {
+export type Report = {
   organizationId: string
   month: string
   fetchedAt: string
@@ -26,7 +26,7 @@ const labels = new Map([
   ["invalid", "Inválidos"],
   ["pending_cancel", "Cancelamento pendente"],
 ])
-function consistent({ total, byStatus }: Report) {
+export function consistent({ total, byStatus }: Report) {
   if (
     !Array.isArray(byStatus) ||
     new Set(byStatus.map((row) => row.status)).size !== byStatus.length

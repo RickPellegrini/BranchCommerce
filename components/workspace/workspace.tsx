@@ -225,7 +225,7 @@ export function Workspace({
   else if (activePage === "finance")
     content = (
       <WorkspaceFinance
-        key={organizationId}
+        key={JSON.stringify([organizationId, financeTab, params.get("month")])}
         organizationId={organizationId}
         home={false}
         canConfigure={managers}
@@ -476,7 +476,7 @@ export function Workspace({
             canFinance &&
             activePage !== "home" &&
             activePage !== "settings" &&
-            !(activePage === "finance" && financeTab === "summary") &&
+            !(activePage === "finance" && (financeTab === "summary" || financeTab === "dre")) &&
             !switching && (
               <PayableNotice
                 key={`due:${organizationId}`}

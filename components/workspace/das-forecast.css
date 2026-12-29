@@ -1,0 +1,119 @@
+.das-panel {
+  scroll-margin-block-start: 80px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.das-figures,
+.das-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.das-figures {
+  background: color-mix(in srgb, var(--bc-accent) 5%, var(--bc-panel));
+  padding: 16px;
+  border-radius: 12px;
+}
+.das-figures span,
+.das-panel label,
+.das-panel small {
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.das-figures strong {
+  display: block;
+  font-size: clamp(18px, 2cqw, 23px);
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+.das-figures div:last-child strong,
+.das-tools a,
+.das-settings summary {
+  color: var(--bc-accent);
+  font-weight: 620;
+}
+.das-tools {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.das-tools a {
+  font-size: 13px;
+  margin-left: auto;
+  padding-block: 8px;
+}
+.das-tools a:hover {
+  text-decoration: underline;
+}
+.das-copy,
+.das-panel label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.das-copy {
+  justify-items: start;
+  color: var(--bc-muted);
+}
+.das-settings summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.das-settings {
+  border-block: 1px solid var(--bc-line);
+}
+.das-settings .das-copy {
+  padding: 4px 0 16px;
+  gap: 14px;
+}
+.das-grid {
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+}
+.das-grid label span {
+  display: flex;
+  justify-content: space-between;
+  color: var(--bc-text);
+  font-weight: 600;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.das-grid small {
+  font-weight: 400;
+}
+.das-panel input {
+  width: 100%;
+  min-width: 0;
+  color: var(--bc-text);
+}
+.das-panel input[aria-invalid="true"] {
+  border-color: var(--bc-danger);
+}
+.das-note {
+  color: var(--dre-amber);
+  font-weight: 550;
+}
+@container home (max-width: 630px) {
+  .das-figures {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 12px;
+  }
+  .das-figures > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .das-tools a {
+    margin-left: 0;
+  }
+  .das-panel .bc-button {
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+    max-width: 100%;
+  }
+}

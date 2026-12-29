@@ -249,6 +249,22 @@ export default defineSchema({
     updatedAt: v.number(),
     updatedBy: v.string(),
   }).index("by_organizationId_and_month", ["organizationId", "month"]),
+  // Inputs for estimates only. Missing revenue and an explicit zero are distinct.
+  financeTaxProfiles: defineTable({
+    organizationId: v.id("organizations"),
+    opening: v.string(),
+    revision: v.number(),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }).index("by_organizationId", ["organizationId"]),
+  financeTaxHistory: defineTable({
+    organizationId: v.id("organizations"),
+    month: v.string(),
+    cents: v.number(),
+    source: v.union(v.literal("manual"), v.literal("ml")),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }).index("by_organizationId_and_month", ["organizationId", "month"]),
   financeSaleCosts: defineTable({
     organizationId: v.id("organizations"),
     period: v.string(),
@@ -366,6 +382,7 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_organization", ["organizationId"])
+    .index("by_organizationId_and_dasPeriod", ["organizationId", "dasPeriod"])
     .index("by_organization_and_kind_and_dueDate", ["organizationId", "kind", "dueDate"])
     .index("by_organization_and_kind_and_status_and_dueDate", [
       "organizationId",

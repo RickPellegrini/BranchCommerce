@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery } from "convex/react"
 import { useState } from "react"
+import Link from "next/link"
 import { CalendarClock, Landmark } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
@@ -83,6 +84,14 @@ export function DasReminder({ organizationId, month, today, days, register }: Pr
               : "Valor a confirmar, fora dos totais."}
           </p>
         </div>
+        {period <= current && (
+          <Link
+            className="bc-button bc-button-outline bc-button-size-sm"
+            href={"/financeiro?tab=dre&month=" + period + "&das=1"}
+          >
+            Ver previsão
+          </Link>
+        )}
         {!state.partial && (
           <Button variant="outline" size="sm" type="button" onClick={() => register(period)}>
             Registrar guia

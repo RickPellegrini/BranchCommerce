@@ -1,0 +1,282 @@
+.dre-panel {
+  --dre-space: clamp(16px, 2.1cqw, 32px);
+  --dre-amber: #8e5004;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container: home / inline-size;
+  gap: 14px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dark .dre-panel {
+  --dre-amber: #ffd396;
+}
+.dre-panel > * {
+  min-width: 0;
+}
+.dre-panel :is(a, button, summary, .bc-table-wrap):focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: 2px;
+}
+.dre-panel .hr-status {
+  padding-block: 10px;
+}
+.dre-warning,
+.dre-actions,
+.dre-check,
+.dre-heading,
+.dre-check a,
+.dre-cash-totals a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dre-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dre-warning,
+.dre-summary > small[data-action="true"] {
+  color: var(--dre-amber);
+  font-weight: 600;
+}
+.dre-check {
+  font-size: 13px;
+  line-height: 1.55;
+  justify-content: space-between;
+  padding: 12px var(--dre-space);
+  border-top: 1px solid var(--bc-line);
+  border-radius: 0 0 15px 15px;
+  background: color-mix(in srgb, var(--dre-amber) 4%, var(--bc-panel));
+}
+.dre-check small,
+.dre-hint,
+.dre-heading p,
+.dre-lines tbody th small,
+.dre-origin {
+  color: var(--bc-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.dre-check a,
+.dre-cash-totals a {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--bc-accent);
+  white-space: nowrap;
+}
+.dre-check a:hover,
+.dre-cash-totals a:hover {
+  text-decoration: underline;
+}
+.dre-lines,
+.dre-disclosure {
+  background: var(--bc-panel);
+  border: 1px solid var(--bc-line);
+  border-radius: 16px;
+  box-shadow: 0 2px 5px #183c2305;
+}
+.dre-heading {
+  padding: 16px var(--dre-space);
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: space-between;
+}
+.dre-heading h2 {
+  font-size: 18px;
+  font-weight: 660;
+  letter-spacing: -0.035em;
+}
+.dre-lines table {
+  width: 100%;
+  text-align: left;
+  font-size: 14px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.dre-lines th,
+.dre-lines td {
+  padding: 9px var(--dre-space);
+  font-weight: 520;
+  text-align: left;
+}
+.dre-lines thead th {
+  padding-block: 8px;
+  background: var(--bc-bg);
+  color: var(--bc-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dre-lines tr > :last-child,
+.dre-comparison tr > :not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+.dre-lines td .dre-warning {
+  justify-content: flex-end;
+  font-size: 13px;
+}
+.dre-lines tbody tr + tr > * {
+  border-top: 1px solid var(--bc-line);
+}
+.dre-lines td.dre-origin {
+  font-weight: 400;
+}
+.dre-lines tbody th small {
+  display: none;
+}
+.dre-lines tfoot tr > * {
+  border-top: 1px solid var(--bc-line);
+  padding-block: 12px;
+}
+.dre-lines tfoot tr:last-child > * {
+  background: var(--bc-soft);
+}
+.dre-lines tfoot tr:last-child > :first-child {
+  border-bottom-left-radius: 15px;
+}
+.dre-lines tfoot tr:last-child > :last-child {
+  border-bottom-right-radius: 15px;
+}
+.dre-lines tfoot tr > :is(th, td:last-child) {
+  font-size: 15px;
+  font-weight: 670;
+}
+.dre-lines tfoot [data-negative="true"] {
+  color: var(--bc-danger);
+}
+.dre-summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 10px;
+  align-items: center;
+  list-style: none;
+  padding: 17px var(--dre-space);
+  cursor: pointer;
+  font-weight: 620;
+  font-size: 15px;
+}
+.dre-summary::-webkit-details-marker {
+  display: none;
+}
+.dre-summary > svg {
+  color: var(--bc-accent);
+}
+.dre-summary > small {
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--bc-muted);
+}
+.dre-summary:hover > span {
+  color: var(--bc-accent);
+}
+.dre-disclosure[open] > .dre-summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.dre-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 16px var(--dre-space);
+  gap: 14px;
+  border-top: 1px solid var(--bc-line);
+}
+.dre-content > .bc-panel {
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.dre-cash-totals {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.dre-cash-totals span {
+  color: var(--bc-muted);
+  font-size: 13px;
+}
+.dre-cash-option {
+  cursor: pointer;
+  border: 1px solid var(--bc-line);
+  padding: 12px;
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.dre-cash-option:has(input:checked) {
+  border-color: var(--bc-accent);
+  background: var(--bc-soft);
+}
+.dre-cash-option > span {
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
+}
+.dre-cash-option input {
+  accent-color: var(--bc-accent);
+}
+@container home (max-width: 740px) {
+  .dre-actions {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  .dre-actions button {
+    flex: 1 1 auto;
+  }
+  .dre-check {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .dre-lines .dre-origin {
+    display: none;
+  }
+  .dre-lines tbody th small {
+    display: block;
+    font-size: 12px;
+  }
+  .dre-lines tr > :last-child {
+    padding-left: 0;
+  }
+  .dre-lines tr > :first-child {
+    padding-right: 8px;
+  }
+  .dre-lines th,
+  .dre-lines td {
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+  .dre-lines tfoot tr > :is(th, td:last-child) {
+    font-size: 14px;
+  }
+  .dre-cash-totals {
+    grid-template-columns: 1fr;
+    font-size: 14px;
+  }
+  .dre-cash-totals > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+}
+@container home (max-width: 470px) {
+  .dre-panel .hr-status {
+    column-gap: 10px;
+    font-size: 12px;
+  }
+  .dre-summary {
+    grid-template-columns: auto 1fr auto;
+    row-gap: 3px;
+  }
+  .dre-summary > small {
+    grid-column: 2;
+  }
+  .dre-summary > svg:last-child {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+}
