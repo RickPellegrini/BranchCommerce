@@ -231,6 +231,13 @@ function RevenuePeriod({
   const financial = summary?.financial
   const statement = salesStatement(summary, month, costs)
   const { chartDays, breakdown, known, total, profit, margin, beforeCredit } = statement
+  const displayedCosts = beforeCredit
+    ? breakdown.map((row) =>
+        row.value == null
+          ? { ...row, value: beforeCredit.logistics, source: "Antes do crédito Flex" }
+          : row,
+      )
+    : breakdown
   const shownMargin = beforeCredit?.margin ?? margin
   const shownProfit = beforeCredit?.profit ?? profit
   const peak = Math.max(
@@ -320,7 +327,7 @@ function RevenuePeriod({
           showListingCosts={showListingCosts}
         />
         <SaleCostPanel
-          automaticTax={summary.productCosts?.taxes}
+          productCosts={summary.productCosts}
           organizationId={organizationId}
           month={month}
           costs={costs}
@@ -576,7 +583,7 @@ function RevenuePeriod({
                     <p>Pedidos pagos e entregues</p>
                   </div>
                   <div className="bc-cost-list">
-                    {breakdown.map((d) => (
+                    {displayedCosts.map((d) => (
                       <div key={d.label}>
                         <div className="bc-row bc-between">
                           <span>
@@ -597,9 +604,13 @@ function RevenuePeriod({
                       </div>
                     ))}
                     <div className="bc-row bc-between">
-                      <span>Subtotal conhecido</span>
+                      <span>
+                        {beforeCredit ? "Subtotal antes do crédito Flex" : "Subtotal conhecido"}
+                      </span>
                       <strong>
-                        {breakdown.some((d) => d.value != null) ? money(known) : "Indisponível"}
+                        {breakdown.some((d) => d.value != null)
+                          ? money(beforeCredit?.total ?? known)
+                          : "Indisponível"}
                       </strong>
                     </div>
                     <div className="bc-cost-result">
@@ -616,7 +627,7 @@ function RevenuePeriod({
                 </section>
               </div>
               <SaleCostPanel
-                automaticTax={summary.productCosts?.taxes}
+                productCosts={summary.productCosts}
                 organizationId={organizationId}
                 month={month}
                 costs={costs ?? []}
@@ -784,7 +795,11 @@ function RevenuePeriod({
                   <option value="other">Outros / não verificados</option>
                   <option value="flex-credit">Crédito Flex pendente</option>
                 </select>
-                <span className="bc-subtle">{filteredSales.length} pedidos encontrados</span>
+                <span className="bc-subtle">
+                  {filteredSales.length === 1
+                    ? "1 pedido encontrado"
+                    : filteredSales.length + " pedidos encontrados"}
+                </span>
               </div>
               <table className="bc-table">
                 <thead>
@@ -933,7 +948,12 @@ function RevenuePeriod({
                                 <strong>
                                   {financial?.orders[r.id]?.shared
                                     ? "Compartilhado"
-                                    : money(summary.productCosts?.details[r.id]?.flex)}
+                                    : summary.flexCreditsAvailable &&
+                                        summary.productCosts?.details[r.id]?.contract != null &&
+                                        summary.productCosts.details[r.id].credit == null
+                                      ? money(summary.productCosts.details[r.id].contract) +
+                                        " antes do crédito"
+                                      : money(summary.productCosts?.details[r.id]?.flex)}
                                 </strong>
                               </div>
                               {financial?.orders[r.id]?.logisticType === "self_service" &&

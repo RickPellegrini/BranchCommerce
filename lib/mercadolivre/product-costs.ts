@@ -121,6 +121,12 @@ export function summarizeProductCosts(
     }
   >()
   const delivered = summary.recent.filter((r) => financial.orders[r.id]?.status === "delivered")
+  // The first rate in this month can explain a gap, never change the historical ledger.
+  const month = financial.days[0]?.date.slice(0, 7)
+  const firstTax = month
+    ? rules.filter((r) => r.validFrom.startsWith(month + "-") && r.taxRate != null).at(-1)
+    : undefined
+  const previewTaxes: (number | null)[] = []
   const byShipment = new Map<string, typeof delivered>()
   for (const row of summary.recent) {
     const date = day.format(new Date(row.date))
@@ -188,11 +194,15 @@ export function summarizeProductCosts(
       const pack = price?.packaging ?? defaultPackaging(rule, logistics)
       packaging.push(pack != null && qty != null ? cents(pack) * qty : null)
       const tax = price?.taxRate ?? rule?.taxRate
-      taxes.push(
-        tax != null && qty != null && line.unit_price != null
-          ? cents((line.unit_price * qty * tax) / 100)
-          : null,
-      )
+      const lineTax = (rate?: number | null) =>
+        rate != null && qty != null && line.unit_price != null
+          ? cents((line.unit_price * qty * rate) / 100)
+          : null
+      taxes.push(lineTax(tax))
+      if (firstTax && financial.orders[row.id]?.status === "delivered") {
+        const rate = tax ?? (date < firstTax.validFrom ? firstTax.taxRate : null)
+        previewTaxes.push(valid ? lineTax(rate) : null)
+      }
       flexCosts.push(flex ? (price?.flexCost ?? rule?.flexCost ?? null) : logistics ? 0 : null)
     }
     const uniqueFlex = [...new Set(flexCosts)]
@@ -265,6 +275,13 @@ export function summarizeProductCosts(
     }
   }
   const monthly = totals(delivered)
+  const preview =
+    financial.complete &&
+    monthly.taxes == null &&
+    previewTaxes.length > 0 &&
+    delivered.every((row) => row.items.length > 0)
+      ? sum(previewTaxes)
+      : null
   const dailyTotals = Object.fromEntries(
     financial.days.map((d) => [
       d.date,
@@ -280,6 +297,10 @@ export function summarizeProductCosts(
     details,
     packaging: monthly.packaging,
     taxes: monthly.taxes,
+    taxPreview:
+      preview != null && firstTax?.taxRate != null
+        ? { rate: firstTax.taxRate, validFrom: firstTax.validFrom, total: preview }
+        : null,
     flex: monthly.flex,
     missingContracts,
     missingFlexCredits,

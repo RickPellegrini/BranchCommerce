@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement } from "react"
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { getFunctionName } from "convex/server"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { WorkspaceFinance } from "@/components/workspace/workspace-finance"
@@ -27,7 +27,7 @@ vi.mock("convex/react", () => ({
 const month = "2024-03"
 const organizationId = "org" as Id<"organizations">
 const request = vi.fn()
-function setup({ missing = 65, unknown = false } = {}) {
+function setup({ missing = 65, unknown = false, pendingFlex = false } = {}) {
   const count = missing ? 129 : 2
   const orders = Array.from({ length: count }, (_, index) => ({
     id: index + 1,
@@ -60,7 +60,7 @@ function setup({ missing = 65, unknown = false } = {}) {
         {
           status: unknown && id === 1 ? null : "delivered",
           cost: 8,
-          logisticType: missing && id === 1 ? "self_service" : "fulfillment",
+          logisticType: (pendingFlex || missing) && id === 1 ? "self_service" : "fulfillment",
         },
       ]),
     ),
@@ -76,12 +76,23 @@ function setup({ missing = 65, unknown = false } = {}) {
         unitCost: 30,
       })),
     ],
-    [{ validFrom: month + (missing ? "-26" : "-01"), packaging: 1, taxRate: 4, flexCost: 12 }],
+    [
+      {
+        validFrom: month + (missing || pendingFlex ? "-26" : "-01"),
+        packaging: 1,
+        taxRate: 4,
+        flexCost: 12,
+      },
+      ...(pendingFlex
+        ? [{ validFrom: month + "-01", packaging: 1, taxRate: null, flexCost: 12 }]
+        : []),
+    ],
   )
   const data = {
     ...sales,
     financial,
     productCosts,
+    flexCreditsAvailable: true,
     organizationId,
     month,
     fetchedAt: month + "-20T13:00:00Z",
@@ -208,4 +219,24 @@ it("remove o aviso no início quando os dados estão completos", async () => {
   revenue(true)
   await screen.findByText("Situação da operação")
   expect(screen.queryByRole("region", { name: "Conferência do resultado" })).toBeNull()
+})
+
+it("discrimina o contrato antes do crédito, a simulação tributária e o imposto manual", async () => {
+  setup({ missing: 0, pendingFlex: true })
+  session.costs = [{ period: month, merchandise: 60, taxes: 6, other: 0 }]
+  revenue(false)
+  const box = await notice()
+  expect(box.textContent).toContain("1 envio Flex aguarda")
+  expect(box.textContent?.replace(/\s/g, " ")).toContain(
+    "Resultado antes do crédito Flex · R$ 94,00",
+  )
+  expect(screen.getByText(/Simulação de imposto/).textContent?.replace(/\s/g, " ")).toContain(
+    "R$ 8,00",
+  )
+  const costs = screen.getByText("Composição dos custos").closest("section")!
+  expect(costs.textContent?.replace(/\s/g, " ")).toContain("Antes do crédito FlexR$ 12,00")
+  expect(costs.textContent?.replace(/\s/g, " ")).toContain("Total mensal informadoR$ 6,00")
+  fireEvent.change(screen.getByLabelText("Situação do envio"), { target: { value: "flex-credit" } })
+  expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
+  expect(screen.getAllByLabelText("Detalhes da venda")).toHaveLength(1)
 })

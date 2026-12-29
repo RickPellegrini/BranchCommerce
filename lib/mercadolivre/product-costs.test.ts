@@ -341,3 +341,122 @@ describe("Custo mensal de logística antes do crédito Flex", () => {
     ).toMatchObject({ flex: null, flexBeforeCredit: null })
   })
 })
+
+describe("Prévia de impostos no início do mês", () => {
+  const first = { validFrom: "2026-12-10", packaging: 0.5, taxRate: 4, flexCost: 12.9 }
+  const later = { ...first, validFrom: "2026-12-15", taxRate: 7 }
+  const nextMonth = { ...first, validFrom: "2027-01-01", taxRate: 8 }
+
+  it("aplica a primeira alíquota só às linhas sem taxa e preserva exceções, zero e vigências posteriores", () => {
+    const sales = make()
+    const early = sales.recent.find((order) => order.id === "1")!
+    early.items = [
+      { quantity: 2, unit_price: 25.12, sale_fee: 2, item: { id: "MLB123" } },
+      { quantity: 1, unit_price: 21.1, sale_fee: 3, item: { id: "MLB456" } },
+      { quantity: 1, unit_price: 28.66, sale_fee: 3, item: { id: "MLB789" } },
+    ]
+    const costs = [
+      ...versions,
+      { ...versions[0], itemId: "MLB456", taxRate: 8 },
+      { ...versions[0], itemId: "MLB789", taxRate: 0 },
+    ]
+    const result = summarizeProductCosts(sales, summarizeCompleted(sales, shipments), costs, [
+      nextMonth,
+      later,
+      first,
+      { ...first, validFrom: "2026-12-01", taxRate: null },
+    ])
+    // Em 05/12, R$ 2,01 de prévia e R$ 1,69 apurado. Em 15/12, R$ 7 já apurados.
+    expect(result).toMatchObject({
+      taxPreview: { rate: 4, validFrom: "2026-12-10", total: 10.7 },
+      taxes: null,
+      details: { "1": { taxes: null }, "2": { taxes: 7 } },
+      dailyTotals: {
+        "2026-12-05": { taxes: null, taxesFloor: 1.69 },
+        "2026-12-15": { taxes: 7, taxesFloor: 7 },
+      },
+    })
+  })
+
+  it("aceita uma alíquota inicial de zero e não inclui pedidos em trânsito", () => {
+    const sales = make()
+    const facts = new Map(shipments)
+    facts.set("2", { status: "shipped", cost: 5 })
+    expect(
+      summarizeProductCosts(sales, summarizeCompleted(sales, facts), versions, [
+        later,
+        { ...first, taxRate: 0 },
+      ]),
+    ).toMatchObject({
+      taxes: null,
+      taxPreview: { rate: 0, validFrom: "2026-12-10", total: 0 },
+    })
+  })
+
+  it("não retroage uma regra do mês seguinte nem inventa uma alíquota ausente", () => {
+    const sales = make()
+    const financial = summarizeCompleted(sales, shipments)
+    for (const rules of [[], [nextMonth], [{ ...first, taxRate: null }, nextMonth]]) {
+      expect(summarizeProductCosts(sales, financial, versions, rules)).toMatchObject({
+        taxes: null,
+        taxPreview: null,
+      })
+    }
+  })
+
+  it("não apresenta prévia se os impostos das entregas já estão apurados", () => {
+    const sales = make()
+    const financial = summarizeCompleted(sales, shipments)
+    expect(
+      summarizeProductCosts(sales, financial, versions, [
+        { ...first, validFrom: "2026-11-30", taxRate: 0 },
+        first,
+      ]),
+    ).toMatchObject({ taxes: 4, taxPreview: null })
+    const facts = new Map(shipments)
+    facts.set("1", { status: "shipped", cost: 10 })
+    expect(
+      summarizeProductCosts(sales, summarizeCompleted(sales, facts), versions, [first]),
+    ).toMatchObject({ taxes: 4, taxPreview: null })
+  })
+
+  it("não ignora entregas sem itens na soma mensal", () => {
+    const sales = make()
+    const early = sales.recent.find((order) => order.id === "1")!
+    early.items = []
+    early.itemsComplete = false
+    expect(
+      summarizeProductCosts(sales, summarizeCompleted(sales, shipments), versions, [first]),
+    ).toMatchObject({ taxes: null, taxPreview: null })
+  })
+
+  it("não preenche uma lacuna posterior à primeira alíquota do mês", () => {
+    const sales = make()
+    expect(
+      summarizeProductCosts(sales, summarizeCompleted(sales, shipments), versions, [
+        { ...first, validFrom: "2026-12-01" },
+        { ...later, taxRate: null },
+      ]),
+    ).toMatchObject({ taxes: null, taxPreview: null })
+  })
+
+  it("não calcula a prévia de um período incompleto", () => {
+    const sales = { ...make(), complete: false }
+    expect(
+      summarizeProductCosts(sales, summarizeCompleted(sales, shipments), versions, [first]),
+    ).toMatchObject({ taxes: null, taxPreview: null })
+  })
+
+  it.each(["quantity", "unit_price"] as const)(
+    "não estima se faltar %s em uma entrega, mesmo já tendo regra",
+    (field) => {
+      for (const id of ["1", "2"]) {
+        const sales = make()
+        sales.recent.find((order) => order.id === id)!.items[0][field] = null
+        expect(
+          summarizeProductCosts(sales, summarizeCompleted(sales, shipments), versions, [first]),
+        ).toMatchObject({ taxes: null, taxPreview: null })
+      }
+    },
+  )
+})

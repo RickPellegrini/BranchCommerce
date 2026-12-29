@@ -417,7 +417,14 @@ export function DrePanel({
                   <td>
                     <strong>{x.label}</strong>
                   </td>
-                  <td className="bc-subtle">{x.source}</td>
+                  <td className="bc-subtle">
+                    {x.source}
+                    {statement.beforeCredit && x.label === "Logística própria Flex / Turbo" && (
+                      <span className="block">
+                        {money(statement.beforeCredit.logistics)} antes do crédito Flex
+                      </span>
+                    )}
+                  </td>
                   <td
                     className={
                       "text-right tabular-nums whitespace-nowrap " +

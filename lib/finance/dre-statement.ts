@@ -168,6 +168,7 @@ export function salesStatement(
     const costCents = toCents(known) + toCents(logistics)
     const interim = (toCents(financial.gross) - costCents) / 100
     beforeCredit = {
+      logistics,
       total: costCents / 100,
       profit: interim,
       margin: financial.gross ? (interim * 100) / financial.gross : null,

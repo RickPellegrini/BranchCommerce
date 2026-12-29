@@ -1,4 +1,6 @@
 "use client"
+import type { ProductCostSummary } from "@/lib/mercadolivre/product-costs"
+import { brDate } from "@/lib/finance/payment-calendar"
 import { formatCurrency } from "@/lib/finance/calculations"
 import { useState } from "react"
 import { useMutation } from "convex/react"
@@ -12,18 +14,20 @@ export function SaleCostPanel({
   organizationId,
   month,
   costs,
-  automaticTax,
+  productCosts,
 }: {
   organizationId: Id<"organizations">
   month: string
   costs: SaleCost[]
-  automaticTax?: number | null
+  productCosts?: ProductCostSummary
 }) {
   const save = useMutation(api.finance.setSaleCosts)
   const [period, setPeriod] = useState(month)
   const [open, setOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [busy, setBusy] = useState(false)
+  const automaticTax = productCosts?.taxes
+  const preview = productCosts?.taxPreview
   const monthly = costs.find((c) => c.period === month)
   const existing = costs.find((c) => c.period === period)
   return (
@@ -44,6 +48,14 @@ export function SaleCostPanel({
         <p className="bc-subtle mt-2">
           O resultado usa {formatCurrency(automaticTax)} de impostos calculados por venda. O total
           manual de {formatCurrency(monthly.taxes)} continua salvo e não foi somado.
+        </p>
+      )}
+      {preview && (
+        <p className="mt-3 rounded-lg bg-[var(--bc-soft)] p-3 text-sm">
+          <strong>Simulação de imposto · {formatCurrency(preview.total)}</strong>. A alíquota de{" "}
+          {preview.rate.toLocaleString("pt-BR")}% vale desde {brDate(preview.validFrom)}. A
+          simulação usa essa taxa nas vendas anteriores do mês sem alíquota, preservando as exceções
+          por anúncio. O resultado continua usando os valores registrados.
         </p>
       )}
       <ProductAdsSpend organizationId={organizationId} month={month} />
