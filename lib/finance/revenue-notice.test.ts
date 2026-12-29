@@ -31,6 +31,8 @@ function setup({ missing = 65, unknown = false, pendingFlex = false, shipped = f
   const count = missing ? 129 : 2
   const orders = Array.from({ length: count }, (_, index) => ({
     id: index + 1,
+    pack_id: "200003456789012" + index,
+    paid_amount: 90,
     shipping: { id: index + 1 },
     status: "paid",
     currency_id: "BRL",
@@ -283,4 +285,19 @@ it("localiza o pedido pelo número com # e pelo SKU", async () => {
   expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
   fireEvent.change(input, { target: { value: "custeado" } })
   expect(screen.getAllByLabelText("Detalhes da venda")).toHaveLength(2)
+})
+
+it("localiza um pacote e mantém o valor bruto separado do pago pelo comprador", async () => {
+  setup({ missing: 0 })
+  revenue(false)
+  fireEvent.change(await screen.findByLabelText("Buscar vendas"), {
+    target: { value: "#2000034567890120" },
+  })
+  expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
+  fireEvent.click(screen.getByLabelText("Detalhes da venda"))
+  expect(screen.getByText(/Pedido #1 · Pacote #2000034567890120/)).toBeTruthy()
+  expect(screen.getByText(/Valor pago informado pelo ML/).textContent).toContain("90,00")
+  expect(screen.getByText("Valor do pedido").parentElement?.textContent).toContain("100,00")
+  fireEvent.change(screen.getByLabelText("Situação do envio"), { target: { value: "no-cost" } })
+  expect(screen.getByText("0 pedidos encontrados")).toBeTruthy()
 })

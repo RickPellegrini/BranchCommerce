@@ -26,10 +26,15 @@ function downloadPaid(summary: WorkspaceSalesSummary) {
       date.format(new Date(row.date)),
       row.amount!.toFixed(2).replace(".", ","),
       status,
+      row.packId && /^\d+$/.test(row.packId) ? "#" + row.packId : "",
+      row.paidAmount != null && Number.isFinite(row.paidAmount) && row.paidAmount >= 0
+        ? row.paidAmount.toFixed(2).replace(".", ",")
+        : "",
     ].join(";")
   })
   const csv =
-    "\uFEFFPedido;Criação (São Paulo);Valor bruto (R$);Status do envio\r\n" + rows.join("\r\n")
+    "\uFEFFPedido;Criação (São Paulo);Valor bruto (R$);Status do envio;Pacote;Valor pago informado pelo ML (R$)\r\n" +
+    rows.join("\r\n")
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }))
   const link = document.createElement("a")
   link.href = url
@@ -108,7 +113,8 @@ function CostComparison({
       {missing.length > 0 && (
         <p className="mt-2 text-sm">
           Sem custo de compra confirmado · {missing.length} de {recent.length} pedidos pagos (
-          {currency(gross(missing))} em vendas).
+          {currency(gross(missing))} em vendas). Em Vendas detalhadas, selecione “Sem custo de
+          compra” e confira a vigência de cada custo na data do pedido.
         </p>
       )}
       <p className="bc-subtle mt-2">

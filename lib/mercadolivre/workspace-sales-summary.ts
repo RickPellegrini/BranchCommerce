@@ -4,6 +4,9 @@ import { normalizeItemId } from "./item-images"
 const order = z.object({
   seller: z.object({ id: z.union([z.number(), z.string()]) }).nullish(),
   id: z.union([z.string(), z.number()]),
+  // Optional reconciliation fields never change the value used by the statement.
+  pack_id: z.unknown().optional(),
+  paid_amount: z.unknown().optional(),
   status: z.string().nullish(),
   shipping: z
     .object({
@@ -77,6 +80,8 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
   }))
   const recent: {
     id: string
+    packId?: string | null
+    paidAmount?: number | null
     shipmentId: string | null
     orderShipping?: Order["shipping"]
     date: string
@@ -166,6 +171,19 @@ export function summarizeSales(month: string, orders: Order[], complete: boolean
     else feesComplete = false
     recent.push({
       id: String(row.id),
+      packId:
+        (typeof row.pack_id === "string" || Number.isSafeInteger(row.pack_id)) &&
+        /^[1-9]\d*$/.test(String(row.pack_id))
+          ? String(row.pack_id)
+          : null,
+      paidAmount:
+        typeof row.paid_amount === "number" &&
+        row.currency_id === "BRL" &&
+        row.paid_amount >= 0 &&
+        Number.isSafeInteger(Math.round(row.paid_amount * 100)) &&
+        Math.round(row.paid_amount * 100) / 100 === row.paid_amount
+          ? row.paid_amount
+          : null,
       orderShipping: row.shipping,
       shipmentId:
         row.shipping?.id != null && /^\d+$/.test(String(row.shipping.id))

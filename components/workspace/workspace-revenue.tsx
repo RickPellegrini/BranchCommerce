@@ -232,11 +232,12 @@ function RevenuePeriod({
   const sales =
     summary?.recent.filter((r) =>
       exactOrder
-        ? r.id === exactOrder
+        ? r.id === exactOrder || r.packId === exactOrder
         : !search ||
           [
             r.title,
             r.id,
+            r.packId,
             r.shipmentId,
             ...r.items.flatMap(({ item }) => [item.id, item.seller_sku, item.title]),
           ].some((value) => value?.toLowerCase().includes(search)),
@@ -264,14 +265,16 @@ function RevenuePeriod({
   const filteredSales = sales.filter(
     (r) =>
       statusFilter === "all" ||
-      (statusFilter === "flex-credit"
-        ? summary?.flexCreditsAvailable === true &&
-          financial?.orders[r.id]?.status === "delivered" &&
-          financial.orders[r.id].logisticType === "self_service" &&
-          summary.productCosts?.details[r.id]?.credit === null
-        : statusFilter === "delivered"
-          ? financial?.orders[r.id]?.status === "delivered"
-          : financial?.orders[r.id]?.status !== "delivered"),
+      (statusFilter === "no-cost"
+        ? summary?.productCosts?.details[r.id]?.merchandise == null
+        : statusFilter === "flex-credit"
+          ? summary?.flexCreditsAvailable === true &&
+            financial?.orders[r.id]?.status === "delivered" &&
+            financial.orders[r.id].logisticType === "self_service" &&
+            summary.productCosts?.details[r.id]?.credit === null
+          : statusFilter === "delivered"
+            ? financial?.orders[r.id]?.status === "delivered"
+            : financial?.orders[r.id]?.status !== "delivered"),
   )
   const images = useProductImages(
     organizationId,
@@ -759,7 +762,7 @@ function RevenuePeriod({
                     setFilter(e.target.value)
                     setPage(0)
                   }}
-                  placeholder="Pedido, envio, anúncio, produto ou SKU"
+                  placeholder="Pedido, pacote, envio, anúncio ou SKU"
                   aria-label="Buscar vendas"
                 />
                 <select
@@ -774,6 +777,7 @@ function RevenuePeriod({
                   <option value="delivered">Completos (entregues)</option>
                   <option value="other">Outros / não verificados</option>
                   <option value="flex-credit">Crédito Flex pendente</option>
+                  <option value="no-cost">Sem custo de compra</option>
                 </select>
                 <span className="bc-subtle">
                   {filteredSales.length === 1
@@ -859,6 +863,11 @@ function RevenuePeriod({
                                     : "Pago"}
                                 </span>
                               </div>
+                              <p className="bc-subtle break-words">
+                                Pedido #{r.id}
+                                {r.packId && " · Pacote #" + r.packId}
+                                {r.shipmentId && " · Envio " + r.shipmentId}
+                              </p>
                               {r.items.map((line, i) => (
                                 <div key={i} className="bc-row bc-between border-b pb-3">
                                   <div>
@@ -890,6 +899,12 @@ function RevenuePeriod({
                                   <strong>
                                     {r.currency === "BRL" ? money(r.amount) : "Indisponível"}
                                   </strong>
+                                  {r.paidAmount != null && r.paidAmount !== r.amount && (
+                                    <p className="bc-subtle">
+                                      Valor pago informado pelo ML · {money(r.paidAmount)}. O
+                                      resultado usa o valor bruto do pedido.
+                                    </p>
+                                  )}
                                 </div>
                                 <div className="bc-kpi tone-amber">
                                   <p className="bc-subtle">Tarifas dos itens</p>

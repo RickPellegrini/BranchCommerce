@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { monthRange, summarizeSales } from "./workspace-sales-summary"
+import { monthRange, summarizeSales, salesPage } from "./workspace-sales-summary"
 const sale = {
   id: 1,
   status: "paid",
@@ -82,4 +82,22 @@ describe("workspace sales summary", () => {
     expect(summarizeSales("2026-12", [], true).gross).toBe(0)
     expect(summarizeSales("2026-12", [], false).gross).toBeNull()
   })
+})
+
+it("conserva o pacote e o valor pago, sem substituir o bruto ou aceitar IDs imprecisos", () => {
+  const page = salesPage.parse({
+    paging: { offset: 0, limit: 50, total: 3 },
+    results: [
+      { ...sale, pack_id: "2000000000000012", paid_amount: 89.99 },
+      { ...sale, id: 2, pack_id: Number.MAX_SAFE_INTEGER + 1, paid_amount: -1 },
+      { ...sale, id: 3, pack_id: "=1+1", paid_amount: "20" },
+    ],
+  })
+  const summary = summarizeSales("2026-12", page.results, true)
+  expect(summary.recent.map((x) => [x.packId, x.paidAmount])).toEqual([
+    ["2000000000000012", 89.99],
+    [null, null],
+    [null, null],
+  ])
+  expect(summary.gross).toBe(299.97)
 })
