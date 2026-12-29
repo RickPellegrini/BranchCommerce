@@ -9,7 +9,12 @@ import type { checkState } from "./fiscalSyncSchema"
 import { createFullSource } from "../lib/fiscal/full-source"
 import { SyncIssue } from "../lib/mercadolivre/full-reader"
 
-type Result = { orderId: string; state: Infer<typeof checkState>; canceledKey?: string }
+type Result = {
+  orderId: string
+  state: Infer<typeof checkState>
+  canceledKey?: string
+  reason?: string
+}
 type Failure = "access" | "limit" | "source" | "timeout" | "archive"
 
 function blocked(e: unknown): Failure | undefined {
@@ -36,7 +41,8 @@ export const run = internalAction({
     const signal = AbortSignal.timeout(115000)
     try {
       const token = await accessToken(ctx, ticket, account)
-      const source = createFullSource(token, signal, scope)
+      const reasons = new Map<string, string>()
+      const source = createFullSource(token, signal, scope, (id, reason) => reasons.set(id, reason))
       if (page) {
         const fetched = await source.page({
           ...page,
@@ -81,6 +87,7 @@ export const run = internalAction({
             results.push({
               orderId,
               state: record.status,
+              reason: reasons.get(orderId),
               canceledKey: record.status === "canceled" ? record.key : undefined,
             })
             continue
@@ -98,6 +105,7 @@ export const run = internalAction({
             })
             results.push({
               orderId,
+              reason: saved === "review" ? "archive_conflict" : undefined,
               state: saved === "review" || saved === "canceled" ? saved : "linked",
             })
           } catch {

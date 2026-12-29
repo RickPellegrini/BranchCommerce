@@ -102,7 +102,7 @@ const period = (now: number) => {
 }
 const scanning = (job: Job) => job.history || job.to > (job.lastScan ?? 0)
 
-async function launch(ctx: MutationCtx, manual: boolean) {
+async function launch(ctx: MutationCtx, manual: boolean, recheck = false) {
   const current = await live(ctx)
   if (!current) return false
   const { scope } = current
@@ -126,15 +126,44 @@ async function launch(ctx: MutationCtx, manual: boolean) {
   if (job.accountId !== scope.accountId) await ctx.db.patch(job._id, { accountId: scope.accountId })
   if (manual && now - (job.lastManual ?? 0) < minute) return false
   if (job.error && job.nextAt > now && (!manual || job.error.startsWith("Limite"))) return false
+  if (
+    recheck &&
+    (job.recheckBefore || now - (job.lastReview ?? 0) < 5 * minute || !job.counts.review)
+  )
+    return false
+  // A fixed cutoff prevents a persistent mismatch being picked up twice in
+  // one replay. Preserve all linked orders and all outstanding rate limits.
+  let recheckBefore = recheck ? now : job.recheckBefore
+  if (manual && !recheck && !recheckBefore && job.counts.review > 0) {
+    const sample = await ctx.db
+      .query("fiscalSyncOrders")
+      .withIndex("by_jobId_and_state", (q) => q.eq("jobId", job._id).eq("state", "review"))
+      .take(10)
+    for (const row of sample) if (!row.reason) await ctx.db.patch(row._id, { due: 0 })
+  }
+  if (recheckBefore && (job.nextAt <= now || manual)) {
+    const cutoff = recheckBefore
+    const batch = await ctx.db
+      .query("fiscalSyncOrders")
+      .withIndex("by_jobId_and_state_and_checkedAt", (q) =>
+        q.eq("jobId", job._id).eq("state", "review").lt("checkedAt", cutoff),
+      )
+      .take(25)
+    for (const row of batch.slice(0, 24)) await ctx.db.patch(row._id, { due: 0 })
+    if (batch.length <= 24) recheckBefore = undefined
+  }
   const newScan = !scanning(job) && (manual || now - (job.lastScan ?? 0) >= 15 * minute)
   if (
     !manual &&
-    (job.nextAt > now || (!scanning(job) && !newScan && !(await due(ctx, job._id).first())))
+    (job.nextAt > now ||
+      (!recheckBefore && !scanning(job) && !newScan && !(await due(ctx, job._id).first())))
   )
     return false
   const lease = now + 180000
   await ctx.db.patch(job._id, {
     lease,
+    recheckBefore,
+    ...(recheck ? { lastReview: now } : {}),
     ...(manual ? { lastManual: now } : {}),
     ...(newScan
       ? {
@@ -154,12 +183,12 @@ export const tick = internalMutation({
   handler: (ctx) => launch(ctx, false),
 })
 export const refresh = mutation({
-  args: orgArgs,
+  args: { ...orgArgs, recheck: v.optional(v.boolean()) },
   returns: v.boolean(),
-  handler: async (ctx, { organizationId }) => {
+  handler: async (ctx, { organizationId, recheck }) => {
     await requireOrgPermission(ctx, "integrations:manage", organizationId)
     if (organizationId !== getBranchOrganizationId()) return false
-    return launch(ctx, true)
+    return launch(ctx, true, recheck)
   },
 })
 const accountFields = v.object({
@@ -296,6 +325,7 @@ const result = v.object({
   orderId: v.string(),
   state: checkState,
   canceledKey: v.optional(v.string()),
+  reason: v.optional(v.string()),
 })
 export const complete = internalMutation({
   args: {
@@ -352,7 +382,9 @@ export const complete = internalMutation({
               : day
       counts[old.state]--
       counts[state]++
-      await ctx.db.patch(old._id, { state, attempts, checkedAt: now, due: now + delay })
+      const reason =
+        state === "review" && r.reason && /^[a-z_]{3,60}$/.test(r.reason) ? r.reason : undefined
+      await ctx.db.patch(old._id, { state, attempts, reason, checkedAt: now, due: now + delay })
     }
     const errors = {
       access: "Confira a conexão e as permissões fiscais do Mercado Livre.",
@@ -362,7 +394,7 @@ export const complete = internalMutation({
       archive: "Não foi possível guardar o XML. A rotina vai retomar o lote.",
     }
     const failures = a.error ? j.failures + 1 : 0
-    const more = scanning(j) || !!(await due(ctx, j._id).first())
+    const more = !!j.recheckBefore || scanning(j) || !!(await due(ctx, j._id).first())
     const delay = a.error
       ? Math.min(5 * minute * 2 ** Math.min(failures - 1, 5), 2 * 60 * minute)
       : more
@@ -384,6 +416,7 @@ export const complete = internalMutation({
 const reportFields = {
   history: v.boolean(),
   scanning: v.boolean(),
+  reviewing: v.boolean(),
   running: v.boolean(),
   counts: syncCounts,
   lastRun: v.optional(v.number()),
@@ -397,6 +430,7 @@ function report(j: Job) {
   return {
     history: j.history,
     scanning: scanning(j),
+    reviewing: !!j.recheckBefore,
     running: j.lease > Date.now(),
     counts: j.counts,
     lastRun: j.lastRun,
@@ -438,7 +472,9 @@ export const status = query({
     v.object({
       enabled: v.boolean(),
       report: v.union(v.null(), v.object(reportFields)),
-      issues: v.array(v.object({ orderId: v.string(), state: checkState })),
+      issues: v.array(
+        v.object({ orderId: v.string(), state: checkState, reason: v.optional(v.string()) }),
+      ),
     }),
   ),
   handler: async (ctx, { organizationId }) => {
@@ -455,7 +491,7 @@ export const status = query({
         .query("fiscalSyncOrders")
         .withIndex("by_jobId_and_state", (q) => q.eq("jobId", job._id).eq("state", state))
         .take(10)
-      for (const { orderId } of rows) issues.push({ orderId, state })
+      for (const { orderId, reason } of rows) issues.push({ orderId, state, reason })
     }
     return { enabled: true, report: report(job), issues }
   },

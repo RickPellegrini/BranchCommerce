@@ -62,8 +62,10 @@ const period = {
 const request = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
 const paths = () => request.mock.calls.map(([url]) => url.slice(apiRoot.length))
 let routes: Record<string, unknown>
-const source = (signal = new AbortController().signal) =>
-  createFullSource("test-access", signal, scope)
+const source = (
+  signal = new AbortController().signal,
+  onReview?: (id: string, reason: string) => void,
+) => createFullSource("test-access", signal, scope, onReview)
 
 beforeEach(() => {
   routes = {
@@ -268,42 +270,86 @@ describe("NF-e de venda Full", () => {
   })
 
   it.each([
-    ["outro site", orderPath, { ...order, site_id: "MLA" }],
-    ["outra venda", orderPath, { ...order, id: 77 }],
-    ["outro vendedor", orderPath, { ...order, seller: { id: 32 } }],
-    ["remetente ausente", shipmentPath, { ...shipment, origin: null }],
-    ["remetente conflitante", shipmentPath, { ...shipment, sender_id: 44 }],
-    ["logística conflitante", shipmentPath, { ...shipment, logistic_type: "self_service" }],
-    ["logística desconhecida", shipmentPath, { ...shipment, logistic: { type: "unknown" } }],
+    ["order_site", "outro site", orderPath, { ...order, site_id: "MLA" }],
+    ["order_id", "outra venda", orderPath, { ...order, id: 77 }],
+    ["order_seller", "outro vendedor", orderPath, { ...order, seller: { id: 32 } }],
+    ["shipment_sender_missing", "remetente ausente", shipmentPath, { ...shipment, origin: null }],
+    ["shipment_sender_id", "remetente conflitante", shipmentPath, { ...shipment, sender_id: 44 }],
     [
+      "shipment_logistic_nested",
+      "logística conflitante",
+      shipmentPath,
+      { ...shipment, logistic_type: "self_service" },
+    ],
+    [
+      "shipment_logistics_unknown",
+      "logística desconhecida",
+      shipmentPath,
+      { ...shipment, logistic: { type: "unknown" } },
+    ],
+    [
+      "shipment_direction",
       "envio de devolução",
       shipmentPath,
       { ...shipment, logistic: { type: "fulfillment", direction: "return" } },
     ],
-    ["pacote divergente", shipmentPath, { ...shipment, pack_id: 44 }],
-    ["outro vendedor no envio", shipmentPath, { ...shipment, seller_id: 44 }],
-    ["outro envio", shipmentPath, { ...shipment, id: 44 }],
-    ["pacote coletivo", packPath, { ...pack, orders: [{ id: orderId }, { id: 34 }] }],
-    ["outro vendedor no pacote", packPath, { ...pack, seller_id: 35 }],
-    ["outro envio no pacote", packPath, { ...pack, shipment: { id: 24 } }],
-    ["devolução", invoiceByOrder, { ...invoice, fiscal_data: { transaction_type: "devolution" } }],
-    ["transferência", invoiceByOrder, { ...invoice, fiscal_data: { transaction_type: "inbound" } }],
-    ["outro pedido na NF-e", invoiceByOrder, { ...invoice, order_id: 55 }],
-    ["outro envio na NF-e", invoiceByOrder, { ...invoice, shipment_id: 11 }],
+    ["shipment_pack_id", "pacote divergente", shipmentPath, { ...shipment, pack_id: 44 }],
+    ["shipment_seller", "outro vendedor no envio", shipmentPath, { ...shipment, seller_id: 44 }],
+    ["shipment_id", "outro envio", shipmentPath, { ...shipment, id: 44 }],
     [
+      "pack_order_count",
+      "pacote coletivo",
+      packPath,
+      { ...pack, orders: [{ id: orderId }, { id: 34 }] },
+    ],
+    ["pack_seller_id", "outro vendedor no pacote", packPath, { ...pack, seller_id: 35 }],
+    ["pack_shipment", "outro envio no pacote", packPath, { ...pack, shipment: { id: 24 } }],
+    [
+      "invoice_transaction",
+      "devolução",
+      invoiceByOrder,
+      { ...invoice, fiscal_data: { transaction_type: "devolution" } },
+    ],
+    [
+      "invoice_transaction",
+      "transferência",
+      invoiceByOrder,
+      { ...invoice, fiscal_data: { transaction_type: "inbound" } },
+    ],
+    ["invoice_order", "outro pedido na NF-e", invoiceByOrder, { ...invoice, order_id: 55 }],
+    ["invoice_shipment_id", "outro envio na NF-e", invoiceByOrder, { ...invoice, shipment_id: 11 }],
+    [
+      "invoice_cnpj",
       "outro emissor",
       invoiceByOrder,
       { ...invoice, issuer: { user_id: 33, identifications: { cnpj: "22222222222222" } } },
     ],
-    ["outra nota em um item", invoiceByOrder, { ...invoice, items: [{ invoice_id: 89 }] }],
-    ["outro vendedor em um item", invoiceByOrder, { ...invoice, items: [{ seller_id: 34 }] }],
-    ["outro usuário no emissor", invoiceByOrder, { ...invoice, issuer: { user_id: 42 } }],
     [
+      "invoice_item_invoice",
+      "outra nota em um item",
+      invoiceByOrder,
+      { ...invoice, items: [{ invoice_id: 89 }] },
+    ],
+    [
+      "invoice_item_seller",
+      "outro vendedor em um item",
+      invoiceByOrder,
+      { ...invoice, items: [{ seller_id: 34 }] },
+    ],
+    [
+      "invoice_issuer",
+      "outro usuário no emissor",
+      invoiceByOrder,
+      { ...invoice, issuer: { user_id: 42 } },
+    ],
+    [
+      "invoice_item_external_order",
       "outro pedido em um item",
       invoiceByOrder,
       { ...invoice, items: [...invoice.items, { external_order_id: 77 }] },
     ],
     [
+      "invoice_key_issuer",
       "chave de outra empresa",
       invoiceByOrder,
       {
@@ -312,40 +358,163 @@ describe("NF-e de venda Full", () => {
       },
     ],
     [
+      "invoice_source",
       "documento externo",
       invoiceByOrder,
       { ...invoice, attributes: { ...attrs, invoice_source: "external" } },
     ],
     [
+      "xml_location",
       "URL externa",
       invoiceByOrder,
       { ...invoice, attributes: { ...attrs, xml_location: "https://example.invalid" + path } },
     ],
     [
+      "invoice_environment",
       "homologação",
       invoiceByOrder,
       { ...invoice, attributes: { ...attrs, environment_type: "homologation" } },
     ],
     [
+      "invoice_status_code",
       "status fiscal conflitante",
       invoiceByOrder,
       { ...invoice, attributes: { ...attrs, status_code: 302 } },
     ],
     [
+      "invoice_cancel_protocol",
       "protocolo de cancelamento conflitante",
       invoiceByOrder,
       { ...invoice, attributes: { ...attrs, cancellation_protocol: "100000000000002" } },
     ],
-  ] as const)("reserva para revisão sem baixar o XML em caso de %s", async (_, route, value) => {
+    ["order_missing", "pedido indisponível", orderPath, 404],
+    [
+      "order_stopped",
+      "pedido cancelado com nota ativa",
+      orderPath,
+      { ...order, status: "cancelled" },
+    ],
+    ["order_seller_id", "ID do vendedor da venda", orderPath, { ...order, seller_id: 42 }],
+    ["order_pack_id", "ID de pacote inválido", orderPath, { ...order, pack_id: "abc" }],
+    ["shipment_pack_unexpected", "pacote somente no envio", orderPath, { ...order, pack_id: null }],
+    ["shipment_id_invalid", "ID do envio inválido", orderPath, { ...order, shipping: { id: "-" } }],
+    ["shipment_site", "site do envio", shipmentPath, { ...shipment, site_id: "MLA" }],
+    ["shipment_sender", "remetente aninhado", shipmentPath, { ...shipment, sender: { id: 42 } }],
+    [
+      "shipment_origin_sender",
+      "remetente na origem",
+      shipmentPath,
+      { ...shipment, origin: { sender_id: 42 } },
+    ],
+    [
+      "shipment_logistics_missing",
+      "logística ausente",
+      shipmentPath,
+      { ...shipment, logistic: null },
+    ],
+    [
+      "shipment_logistic_type",
+      "modo indevido",
+      shipmentPath,
+      { ...shipment, logistic_type: "me2" },
+    ],
+    [
+      "shipment_shipping_logistic",
+      "logística do campo shipping",
+      shipmentPath,
+      { ...shipment, shipping: { logistic_type: "drop_off" } },
+    ],
+    ["pack_id", "pacote inválido", packPath, { ...pack, id: 55 }],
+    ["pack_missing", "pacote ausente", packPath, 404],
+    ["pack_orders_missing", "pedidos não informados", packPath, { ...pack, orders: null }],
+    ["pack_order", "outra venda no pacote", packPath, { ...pack, orders: [{ id: 77 }] }],
+    ["pack_seller", "vendedor aninhado do pacote", packPath, { ...pack, seller: { id: 42 } }],
+    [
+      "pack_order_seller_id",
+      "ID do vendedor do item",
+      packPath,
+      { ...pack, orders: [{ id: orderId, seller_id: 42 }] },
+    ],
+    [
+      "pack_order_seller",
+      "vendedor aninhado do item",
+      packPath,
+      { ...pack, orders: [{ id: orderId, seller: { id: 42 } }] },
+    ],
+    ["pack_canceled", "pacote cancelado", packPath, { ...pack, status: "cancelled" }],
+    ["shipment_canceled", "envio cancelado", shipmentPath, { ...shipment, status: "canceled" }],
+    ["invoice_issuer_missing", "emissor sem ID", invoiceByOrder, { ...invoice, issuer: {} }],
+    ["invoice_items", "itens inválidos", invoiceByOrder, { ...invoice, items: {} }],
+    ["invoice_item_empty", "item ausente", invoiceByOrder, { ...invoice, items: [null] }],
+    [
+      "invoice_item_order",
+      "ID do pedido em um item",
+      invoiceByOrder,
+      { ...invoice, items: [{ order_id: 77 }] },
+    ],
+    ["invoice_site", "site da NF-e", invoiceByOrder, { ...invoice, site_id: "MLA" }],
+    ["invoice_seller", "vendedor da NF-e", invoiceByOrder, { ...invoice, seller_id: 42 }],
+    [
+      "invoice_shipment",
+      "envio aninhado da NF-e",
+      invoiceByOrder,
+      { ...invoice, shipment: { id: 42 } },
+    ],
+    ["invoice_id", "ID inválido da NF-e", invoiceByOrder, { ...invoice, id: "?" }],
+    ["invoice_status", "situação não autorizada", invoiceByOrder, { ...invoice, status: "failed" }],
+    [
+      "invoice_transaction_status",
+      "situação da transação",
+      invoiceByOrder,
+      { ...invoice, transaction_status: "failed" },
+    ],
+    [
+      "invoice_cancel_date",
+      "data de cancelamento",
+      invoiceByOrder,
+      { ...invoice, attributes: { ...attrs, cancellation_date: "2026-01-01" } },
+    ],
+    [
+      "invoice_key_missing",
+      "chave ausente",
+      invoiceByOrder,
+      { ...invoice, attributes: { ...attrs, invoice_key: null } },
+    ],
+    [
+      "invoice_key_type",
+      "chave numérica",
+      invoiceByOrder,
+      { ...invoice, attributes: { ...attrs, invoice_key: 123 } },
+    ],
+    [
+      "invoice_key_format",
+      "chave incompleta",
+      invoiceByOrder,
+      { ...invoice, attributes: { ...attrs, invoice_key: "123" } },
+    ],
+    [
+      "invoice_key_model",
+      "outro modelo",
+      invoiceByOrder,
+      {
+        ...invoice,
+        attributes: { ...attrs, invoice_key: key.slice(0, 20) + "65" + key.slice(22) },
+      },
+    ],
+  ] as const)("registra %s sem baixar o XML em caso de %s", async (reason, _, route, value) => {
     routes[route] = value
-    expect(await source().read(orderId)).toEqual({ orderId, status: "review" })
+    const onReview = vi.fn()
+    expect(await source(undefined, onReview).read(orderId)).toEqual({ orderId, status: "review" })
+    expect(onReview.mock.calls).toEqual([[orderId, reason]])
     expect(paths()).not.toContain(path)
   })
 
   it("exige vínculo explícito com a venda na nota acessada pelo envio", async () => {
     delete routes[invoiceByOrder]
     routes[invoiceByShipment] = { ...invoice, items: [] }
-    expect(await source().read(orderId)).toEqual({ orderId, status: "review" })
+    const onReview = vi.fn()
+    expect(await source(undefined, onReview).read(orderId)).toEqual({ orderId, status: "review" })
+    expect(onReview.mock.calls).toEqual([[orderId, "invoice_order_missing"]])
     expect(paths()).not.toContain(path)
   })
 
@@ -390,14 +559,41 @@ describe("NF-e de venda Full", () => {
     [file, file],
   ])("impede XML divergente de chegar ao arquivo", async (...rows) => {
     parse.mockReturnValueOnce(rows)
-    expect(await source().read(orderId)).toEqual({ orderId, status: "review" })
+    const onReview = vi.fn()
+    expect(await source(undefined, onReview).read(orderId)).toEqual({ orderId, status: "review" })
+    expect(onReview.mock.calls).toEqual([[orderId, "xml_validation"]])
   })
 
   it("não expõe XML com assinatura inválida", async () => {
     parse.mockImplementationOnce(() => {
       throw new InvalidUpload("invalid")
     })
-    expect(await source().read(orderId)).toEqual({ orderId, status: "review" })
+    const onReview = vi.fn()
+    expect(await source(undefined, onReview).read(orderId)).toEqual({ orderId, status: "review" })
+    expect(onReview.mock.calls).toEqual([[orderId, "xml_invalid_upload"]])
+  })
+
+  it("separa diagnósticos em paralelo e não registra sucessos nem falhas temporárias", async () => {
+    const onReview = vi.fn()
+    const reader = source(undefined, onReview)
+    const other = "234"
+    routes["/orders/" + other] = { ...order, id: other, shipping: {} }
+    routes["/orders/" + other + "/shipments"] = [{ id: 7, type: "return" }]
+    await Promise.all([reader.read(orderId), reader.read(other), reader.read("0")])
+    expect(onReview.mock.calls.sort()).toEqual([
+      ["0", "order_id_invalid"],
+      [other, "shipment_association"],
+    ])
+    onReview.mockClear()
+    routes[invoiceByOrder] = 429
+    await expect(reader.read(orderId)).rejects.toMatchObject({ status: 429 })
+    routes[invoiceByOrder] = { ...invoice, status: "canceled" }
+    expect((await reader.read(orderId)).status).toBe("canceled")
+    routes[invoiceByOrder] = { ...invoice, status: "pending" }
+    expect((await reader.read(orderId)).status).toBe("pending")
+    routes[shipmentPath] = { ...shipment, logistic: { type: "drop_off" } }
+    expect((await reader.read(orderId)).status).toBe("other")
+    expect(onReview).not.toHaveBeenCalled()
   })
 
   it("respeita a interrupção da consulta antes de abrir conexões", async () => {

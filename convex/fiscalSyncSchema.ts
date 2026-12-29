@@ -35,6 +35,8 @@ export const fiscalSyncTables = {
     lastScan: v.optional(v.number()),
     lastRun: v.optional(v.number()),
     lastManual: v.optional(v.number()),
+    recheckBefore: v.optional(v.number()),
+    lastReview: v.optional(v.number()),
     lease: v.number(),
     nextAt: v.number(),
     failures: v.number(),
@@ -45,11 +47,13 @@ export const fiscalSyncTables = {
     jobId: v.id("fiscalSyncJobs"),
     orderId: v.string(),
     state: checkState,
+    reason: v.optional(v.string()),
     attempts: v.number(),
     checkedAt: v.optional(v.number()),
     due: v.number(),
   })
     .index("by_jobId_and_orderId", ["jobId", "orderId"])
     .index("by_jobId_and_due", ["jobId", "due"])
-    .index("by_jobId_and_state", ["jobId", "state"]),
+    .index("by_jobId_and_state", ["jobId", "state"])
+    .index("by_jobId_and_state_and_checkedAt", ["jobId", "state", "checkedAt"]),
 }

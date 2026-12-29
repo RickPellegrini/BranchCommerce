@@ -136,6 +136,11 @@ it("imports an authenticated signed Full XML once, then reconciles without issui
   expect(requests.mock.calls.some(([url]) => url.includes("order.date_last_updated"))).toBe(true)
   const status = await owner.query(api.fiscalSync.status, { organizationId })
   expect(status?.issues).toHaveLength(2)
+  expect(status?.issues).toContainEqual({
+    orderId: "4",
+    state: "review",
+    reason: "shipment_origin_sender",
+  })
   expect(JSON.stringify(status)).not.toContain("test-only")
 })
 

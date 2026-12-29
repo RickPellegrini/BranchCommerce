@@ -434,3 +434,59 @@ it("em janela incremental densa avança além da última consulta mesmo com a ho
   await complete(retry, [{ orderId: "102", state: "linked" }])
   expect(await job()).toMatchObject({ lastScan: current.to, counts: { queued: 0, linked: 1 } })
 })
+it("explica a revisão, atualiza uma amostra e só repete os pedidos não resolvidos até o corte", async () => {
+  const { launch, t, enqueue, complete, job, status, refresh, organizationId, user, ticket } =
+    await fixture()
+  const first = await launch()
+  const ids = Array.from({ length: 26 }, (_, i) => String(i + 1))
+  await enqueue(first, [...ids, "100"])
+  await complete(
+    first,
+    ids.slice(0, 24).map((orderId) => ({ orderId, state: "review" })),
+  )
+  elapse(1500)
+  const rest = await launch()
+  await enqueue(rest, [])
+  await complete(rest, [
+    { orderId: "25", state: "review" },
+    { orderId: "26", state: "review" },
+    { orderId: "100", state: "linked" },
+  ])
+  elapse(1500)
+  expect(await refresh()).toBe(true)
+  const sample = await ticket()
+  const ten = await t.query(sync.pending, sample)
+  expect(ten).toHaveLength(10)
+  await complete(
+    sample,
+    ten.map((orderId) => ({ orderId, state: "review", reason: "invoice_item_seller" })),
+  )
+  expect((await status())?.issues[0].reason).toBe("invoice_item_seller")
+  const args = { organizationId, recheck: true }
+  await expect(user("another").mutation(api.fiscalSync.refresh, args)).rejects.toThrow()
+  elapse(minute + 1)
+  const owner = user("owner")
+  expect(await owner.mutation(api.fiscalSync.refresh, args)).toBe(true)
+  const a = await ticket(),
+    batch = await t.query(sync.pending, a)
+  expect(batch).toHaveLength(24)
+  expect(batch).not.toContain("100")
+  await complete(
+    a,
+    batch.map((orderId) => ({ orderId, state: "review", reason: "secret-01234" })),
+  )
+  elapse(1500)
+  const b = await launch()
+  const remaining = await t.query(sync.pending, b)
+  expect(remaining).toHaveLength(2)
+  expect(remaining.every((i) => !batch.includes(i))).toBe(true)
+  await complete(
+    b,
+    remaining.map((orderId) => ({ orderId, state: "linked" })),
+  )
+  expect((await job()).recheckBefore).toBeUndefined()
+  expect((await job()).counts).toMatchObject({ linked: 3, review: 24 })
+  expect(JSON.stringify(await status())).not.toContain("secret-")
+  elapse(minute + 1)
+  expect(await owner.mutation(api.fiscalSync.refresh, args)).toBe(false)
+})

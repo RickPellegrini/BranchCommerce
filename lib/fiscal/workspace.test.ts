@@ -367,7 +367,7 @@ it("distingue vendas vinculadas, fila e casos em revisão, sem disparar emissão
       history: true,
       counts: { queued: 4, linked: 2, pending: 1, retry: 1, review: 1, canceled: 0 },
     },
-    issues: [{ orderId: "2000000000000000", state: "review" }],
+    issues: [{ orderId: "2000000000000000", state: "review", reason: "pack_order_count" }],
   }
   state.refresh.mockResolvedValue(false)
   open()
@@ -375,6 +375,8 @@ it("distingue vendas vinculadas, fila e casos em revisão, sem disparar emissão
   expect(screen.getByText(/vendas vinculadas/).textContent).toMatch(/2 vendas vinculadas/)
   fireEvent.click(screen.getByText("Ver pedidos pendentes"))
   expect(screen.getByText("#2000000000000000")).toBeTruthy()
+  expect(screen.getByText(/O pacote não identifica uma venda única/)).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Rever pendências" })).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Atualizar agora" }))
   expect(await screen.findByText(/Já existe uma consulta/)).toBeTruthy()
   expect(state.refresh).toHaveBeenCalledWith({ organizationId })

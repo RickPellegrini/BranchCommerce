@@ -58,3 +58,5 @@ Na empresa Branch, o histórico começa automaticamente quando há um perfil fis
 - O histórico depende do que o Mercado Livre retorna. Para notas fora da janela, vendas omitidas ou XMLs indisponíveis, use **Importar XML** com o arquivo do emissor e confira o vínculo pela chave. Notas de outras modalidades e da Olist permanecem no arquivo.
 
 Para acompanhar a implantação, o operador pode executar `node scripts/check-fiscal-sync.mjs <SHA da main>` no ambiente de compilação de produção da Branch após a publicação das funções. A verificação usa a mesma trava do agendador. Registra somente a fase e contagens agregadas, sem números de pedidos ou dados dos compradores.
+
+Em **Ver pedidos pendentes**, confira o motivo indicado ao lado da venda. **Rever pendências** faz uma nova leitura dos pedidos que estavam em revisão quando a busca começou. A fila avança em lotes e deixa os pedidos já vinculados intactos. O botão permite uma nova revisão a cada cinco minutos.
