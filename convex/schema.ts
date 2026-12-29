@@ -78,6 +78,12 @@ const storePaymentProviderValidator = v.union(v.literal("mercado_pago"))
 export default defineSchema({
   ...billingTables,
   ...onboardingTables,
+  verifiedAddresses: defineTable({
+    authUserId: v.string(),
+    email: v.string(),
+    checkedAt: v.number(),
+    until: v.number(),
+  }).index("by_user", ["authUserId"]),
   ...onboardingMailTables,
   ...opsTables,
   ...cardsTables,

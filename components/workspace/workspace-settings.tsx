@@ -1,5 +1,5 @@
 "use client"
-import { useMutation, useQuery } from "convex/react"
+import { useAction, useMutation, useQuery } from "convex/react"
 import { useUser, useClerk } from "@clerk/nextjs"
 import { UserPlus, Users, Building2, Mail, ShieldCheck, MessageCircle, Copy } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
@@ -485,6 +485,7 @@ export function Onboarding() {
     }
   }
   const list = useQuery(api.organizations.listMine, {})
+  const confirm = useAction(api.verifiedIdentity.confirm)
   const create = useMutation(api.organizations.createOwned)
   const active = useMutation(api.organizations.setActive)
   const [name, setName] = useState(""),
@@ -492,12 +493,11 @@ export function Onboarding() {
     [error, setError] = useState("")
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (busy || !verified || !name.trim() || !display.trim() || !experience) return
     setBusy(true)
+    setError("")
     try {
-      if (!verified || !display.trim() || !experience) {
-        setBusy(false)
-        return
-      }
+      if (!(await confirm({}))) throw new Error("email-verification")
       await create({
         name: name.trim(),
         logoDataUrl: logo,
@@ -507,9 +507,11 @@ export function Onboarding() {
       window.location.reload()
     } catch (e) {
       setError(
-        e instanceof Error && /Slug/.test(e.message)
-          ? "Esse nome já está em uso. Acrescente algo que identifique sua loja."
-          : "Não foi possível criar a empresa. Confira os dados e tente novamente.",
+        e instanceof Error && e.message === "email-verification"
+          ? "Não foi possível confirmar seu e-mail. Confira sua conta e tente novamente."
+          : e instanceof Error && /Slug/.test(e.message)
+            ? "Esse nome já está em uso. Acrescente algo que identifique sua loja."
+            : "Não foi possível criar a empresa. Confira os dados e tente novamente.",
       )
       setBusy(false)
     }

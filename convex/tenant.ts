@@ -1,5 +1,6 @@
 import type { Doc, Id } from "./_generated/dataModel"
 import type { MutationCtx, QueryCtx } from "./_generated/server"
+import { supportsLookup } from "./verifiedIdentity"
 import { billingAccess } from "./billingAccess"
 import { allowedPage } from "../lib/tenant/navigation"
 
@@ -96,6 +97,24 @@ export async function requireAuthenticatedUser(ctx: Pick<TenantCtx, "auth">) {
   }
 }
 
+export async function requireEmailContext(ctx: TenantCtx): Promise<AuthenticatedUser> {
+  const user = await requireAuthenticatedUser(ctx)
+  if (user.emailVerified && user.email) return user
+  const id = await ctx.auth.getUserIdentity()
+  if (!id || !supportsLookup(id)) return user
+  const proof = await ctx.db
+    .query("verifiedAddresses")
+    .withIndex("by_user", (q) => q.eq("authUserId", user.authUserId))
+    .unique()
+  if (
+    !proof ||
+    proof.until <= Date.now() ||
+    (user.email && user.email.trim().toLowerCase() !== proof.email)
+  )
+    return user
+  return { ...user, email: proof.email, emailVerified: true }
+}
+
 export function eligiblePlatformOwner(user: AuthenticatedUser) {
   return user.emailVerified && user.email?.trim().toLowerCase() === "ricardo@branchcommercehub.com"
 }
@@ -106,7 +125,7 @@ export async function isPlatformAdminUser(ctx: TenantCtx, user: AuthenticatedUse
 }
 
 export async function requirePlatformAdmin(ctx: TenantCtx) {
-  const user = await requireAuthenticatedUser(ctx)
+  const user = await requireEmailContext(ctx)
   if (await isPlatformAdminUser(ctx, user)) return user
   throw new Error("Usuario sem acesso de plataforma.")
 }

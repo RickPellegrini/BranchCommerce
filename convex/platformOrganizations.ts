@@ -5,7 +5,7 @@ import { mutation, query, type QueryCtx } from "./_generated/server"
 import {
   eligiblePlatformOwner,
   isPlatformAdminUser,
-  requireAuthenticatedUser,
+  requireEmailContext,
   requirePlatformAdmin,
 } from "./tenant"
 
@@ -41,7 +41,7 @@ async function listOrganizationsByStatus(ctx: QueryCtx, status: Doc<"organizatio
 export const activateOwner = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireAuthenticatedUser(ctx)
+    const user = await requireEmailContext(ctx)
     if (!eligiblePlatformOwner(user))
       throw new Error("O e-mail verificado do titular não foi confirmado na sessão.")
     const bound = await ctx.db.query("platformOwner").unique()
@@ -97,7 +97,7 @@ export const inspectCosts = mutation({
 export const listCustomers = query({
   args: {},
   handler: async (ctx) => {
-    const user = await requireAuthenticatedUser(ctx)
+    const user = await requireEmailContext(ctx)
     if (!(await isPlatformAdminUser(ctx, user))) {
       return { authorized: false, organizations: [] }
     }

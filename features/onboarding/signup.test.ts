@@ -10,6 +10,7 @@ import { ProgressListener } from "@/components/onboarding/progress-listener"
 const state = vi.hoisted(() => ({
   verified: true,
   plan: "gestao",
+  confirm: vi.fn(),
   create: vi.fn(),
   openUserProfile: vi.fn(),
   visit: vi.fn(),
@@ -25,6 +26,10 @@ vi.mock("@clerk/nextjs", () => ({
   useClerk: () => ({ openUserProfile: state.openUserProfile }),
 }))
 vi.mock("convex/react", () => ({
+  useAction: (ref: Parameters<typeof getFunctionName>[0]) => {
+    expect(getFunctionName(ref)).toBe("verifiedIdentity:confirm")
+    return state.confirm
+  },
   useQuery: (ref: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(ref) === "onboarding:mine" ? { plan: state.plan } : [],
   useMutation: (ref: Parameters<typeof getFunctionName>[0]) =>
@@ -37,6 +42,7 @@ vi.mock("convex/react", () => ({
 beforeEach(() => {
   state.verified = true
   state.plan = "gestao"
+  state.confirm.mockResolvedValue(true)
   state.create.mockRejectedValue(Error("private"))
   state.visit.mockResolvedValue(undefined)
   state.update.mockResolvedValue(undefined)
@@ -69,13 +75,29 @@ it("usa o perfil sem pedir cartão ou CNPJ e trata erros sem revelar dados", asy
   fireEvent.change(screen.getByLabelText("Nome da empresa"), { target: { value: " Loja " } })
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "Vou começar do zero" } })
   fireEvent.click(screen.getByText("Criar empresa e ver planos"))
+  expect(await screen.findByText(/Não foi possível criar/)).toBeTruthy()
+  expect(state.confirm).toHaveBeenCalledWith({})
+  expect(state.confirm).toHaveBeenCalledBefore(state.create)
   expect(state.create).toHaveBeenCalledWith({
     name: "Loja",
     profile: { name: "Ana", experience: "Vou começar do zero", selected: "mentoria" },
     logoDataUrl: undefined,
   })
-  expect(await screen.findByText(/Não foi possível criar/)).toBeTruthy()
   expect(document.body.textContent).not.toContain("private")
+})
+it("bloqueia o cadastro se o servidor não confirmar o e-mail e permite tentar de novo", async () => {
+  state.confirm.mockResolvedValueOnce(false)
+  render(createElement(Onboarding))
+  fireEvent.change(screen.getByLabelText("Nome da empresa"), { target: { value: "Loja" } })
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "Vou começar do zero" } })
+  fireEvent.click(screen.getByText("Criar empresa e ver planos"))
+  expect(await screen.findByText(/Não foi possível confirmar seu e-mail/)).toBeTruthy()
+  expect(state.confirm).toHaveBeenCalledWith({})
+  expect(state.create).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText("Criar empresa e ver planos"))
+  expect(await screen.findByText(/Não foi possível criar/)).toBeTruthy()
+  expect(state.confirm).toHaveBeenCalledTimes(2)
+  expect(state.create).toHaveBeenCalledOnce()
 })
 it("permite concluir a verificação antes de criar empresa", () => {
   state.verified = false

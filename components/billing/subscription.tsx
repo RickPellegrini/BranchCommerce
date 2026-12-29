@@ -72,11 +72,12 @@ export function Subscription({
   name: string
   children?: React.ReactNode
 }) {
-  const { user } = useUser()
+  const { user, isLoaded } = useUser()
   const verified = user?.primaryEmailAddress?.verification?.status === "verified"
   const data = useQuery(api.billing.mine, { organizationId })
   const checkout = useAction(api.billing.checkout)
   const cancel = useAction(api.billing.cancel)
+  const confirm = useAction(api.verifiedIdentity.confirm)
   const trial = useMutation(api.billing.startTrial)
   const [busy, setBusy] = useState<Plan | "cancel" | "trial" | null>(null)
   const [fromLink] = useState(() => planIntent())
@@ -146,12 +147,22 @@ export function Subscription({
     if (!verified || busy || !choose || !data?.trialAvailable) return
     setBusy("trial")
     setError("")
+    setNotice("")
     try {
+      const confirmed = await confirm({}).catch(() => false)
+      if (mounted.current !== organizationId) return
+      if (!confirmed) {
+        setError(
+          "Não foi possível confirmar seu e-mail. Confira o endereço principal da conta Branch e tente novamente.",
+        )
+        return
+      }
       await trial({ organizationId })
     } catch {
-      setError("A avaliação não está disponível. Confira o plano da sua empresa.")
+      if (mounted.current === organizationId)
+        setError("A avaliação não está disponível. Confira o plano da sua empresa.")
     } finally {
-      setBusy(null)
+      if (mounted.current === organizationId) setBusy(null)
     }
   }
   async function stop() {
@@ -280,11 +291,18 @@ export function Subscription({
           no Mercado Pago.
         </p>
       )}
-      {!verified && (choose || status === "pending") && (
-        <p role="alert" className="bc-alert">
-          Verifique o e-mail principal da sua conta Branch antes de contratar.
-        </p>
-      )}
+      {!verified &&
+        (choose || status === "pending") &&
+        (isLoaded === false ? (
+          <p role="status" className="bc-alert">
+            Verificando o e-mail da sua conta…
+          </p>
+        ) : (
+          <p role="alert" className="bc-alert">
+            No menu do seu perfil, confira e verifique o e-mail principal da conta Branch para
+            continuar.
+          </p>
+        ))}
       {choose && (
         <>
           <div className="bc-billing-grid">
@@ -369,7 +387,7 @@ export function Subscription({
                 variant="outline"
                 onClick={() => void evaluate()}
               >
-                Iniciar avaliação gratuita
+                {busy === "trial" ? "Confirmando a avaliação…" : "Iniciar avaliação gratuita"}
               </Button>
             </section>
           )}

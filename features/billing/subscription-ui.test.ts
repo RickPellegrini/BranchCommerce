@@ -17,6 +17,7 @@ const hooks = vi.hoisted(() => ({
   checkout: vi.fn(),
   cancel: vi.fn(),
   trial: vi.fn(),
+  confirm: vi.fn(),
   activate: vi.fn(),
   grant: vi.fn(),
   schedule: vi.fn(),
@@ -32,8 +33,18 @@ vi.mock("@clerk/nextjs", () => ({
 }))
 vi.mock("convex/react", () => ({
   useConvexAuth: () => ({ isAuthenticated: true }),
-  useAction: (ref: Parameters<typeof getFunctionName>[0]) =>
-    getFunctionName(ref) === "billing:checkout" ? hooks.checkout : hooks.cancel,
+  useAction: (ref: Parameters<typeof getFunctionName>[0]) => {
+    switch (getFunctionName(ref)) {
+      case "billing:checkout":
+        return hooks.checkout
+      case "billing:cancel":
+        return hooks.cancel
+      case "verifiedIdentity:confirm":
+        return hooks.confirm
+      default:
+        throw Error("Unexpected action")
+    }
+  },
   useQuery: (ref: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(ref) === "billing:mine" ? hooks.mine : hooks.overview,
   useMutation: (ref: Parameters<typeof getFunctionName>[0]) => {
@@ -75,6 +86,7 @@ const manager = async () => {
 beforeEach(() => {
   hooks.verified = true
   hooks.activate.mockResolvedValue(true)
+  hooks.confirm.mockResolvedValue(true)
   hooks.cancel.mockResolvedValue(true)
   hooks.checkout.mockRejectedValue(new Error("private details"))
   hooks.mine = {
@@ -194,7 +206,11 @@ describe("Checkout", () => {
   )
   it("exige e-mail verificado", () => {
     hooks.verified = false
+    hooks.mine.trialAvailable = true
     shop()
+    fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
+    expect(hooks.confirm).not.toHaveBeenCalled()
+    expect(hooks.trial).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText("Assinar Hunter"))
     expect(hooks.checkout).not.toHaveBeenCalled()
     expect(screen.getByRole("alert").textContent).toContain("e-mail")
@@ -381,14 +397,43 @@ describe("Painel da plataforma", () => {
   })
 })
 
-it("mostra a opção de avaliação apenas quando o servidor permite e não inicia pagamento", () => {
+it("mostra a opção de avaliação apenas quando o servidor permite e não inicia pagamento", async () => {
   const view = shop()
   expect(screen.queryByText("Iniciar avaliação gratuita")).toBeNull()
   hooks.mine.trialAvailable = true
   view.rerender(createElement(Subscription, { organizationId, name: company.name }))
   fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
-  expect(hooks.trial).toHaveBeenCalledExactlyOnceWith({ organizationId })
+  expect(hooks.confirm).toHaveBeenCalledExactlyOnceWith({})
+  expect(hooks.trial).not.toHaveBeenCalled()
+  await waitFor(() => expect(hooks.trial).toHaveBeenCalledExactlyOnceWith({ organizationId }))
   expect(hooks.checkout).not.toHaveBeenCalled()
+})
+it.each(["recusa", "erro"])(
+  "não ativa a avaliação em caso de %s na confirmação do e-mail e permite tentar de novo",
+  async (reason) => {
+    if (reason === "recusa") hooks.confirm.mockResolvedValueOnce(false)
+    else hooks.confirm.mockRejectedValueOnce(new Error("private details"))
+    hooks.mine.trialAvailable = true
+    shop()
+    fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
+    expect(hooks.confirm).toHaveBeenCalledExactlyOnceWith({})
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toContain("confirmar seu e-mail")
+    expect(alert.textContent).not.toContain("private details")
+    expect(hooks.trial).not.toHaveBeenCalled()
+    expect(hooks.checkout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
+    await waitFor(() => expect(hooks.trial).toHaveBeenCalledExactlyOnceWith({ organizationId }))
+  },
+)
+it("não ativa uma avaliação se sair da empresa durante a confirmação", async () => {
+  hooks.mine.trialAvailable = true
+  const view = shop()
+  fireEvent.click(screen.getByText("Iniciar avaliação gratuita"))
+  view.unmount()
+  await hooks.confirm.mock.results[0].value
+  await Promise.resolve()
+  expect(hooks.trial).not.toHaveBeenCalled()
 })
 it("destaca o plano vindo do cadastro e mostra as duas telas locais sem abrir checkout", () => {
   hooks.mine.selected = "mentoria"

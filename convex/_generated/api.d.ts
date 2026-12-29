@@ -62,6 +62,7 @@ import type * as storeCheckout from "../storeCheckout.js";
 import type * as storeOrders from "../storeOrders.js";
 import type * as storeReservations from "../storeReservations.js";
 import type * as telegram from "../telegram.js";
+import type * as verifiedIdentity from "../verifiedIdentity.js";
 import type * as tenant from "../tenant.js";
 import type * as tenantMigrationChecks from "../tenantMigrationChecks.js";
 import type * as vtex from "../vtex.js";
@@ -129,6 +130,7 @@ declare const fullApi: ApiFromModules<{
   storeOrders: typeof storeOrders;
   storeReservations: typeof storeReservations;
   telegram: typeof telegram;
+  verifiedIdentity: typeof verifiedIdentity;
   tenant: typeof tenant;
   tenantMigrationChecks: typeof tenantMigrationChecks;
   vtex: typeof vtex;

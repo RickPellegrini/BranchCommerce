@@ -1,3 +1,4 @@
+import { requireEmailContext } from "./tenant"
 import { v } from "convex/values"
 import { internal } from "./_generated/api"
 import {
@@ -84,11 +85,11 @@ async function owner(ctx: MutationCtx, id: OrgId) {
 }
 
 async function verifiedActor(ctx: MutationCtx, id: OrgId) {
-  const user = await ctx.auth.getUserIdentity()
+  const user = await requireEmailContext(ctx)
   if (user?.emailVerified !== true) return null
   const member = (await owner(ctx, id))?.member
   return member &&
-    user.tokenIdentifier === member.authUserId &&
+    user.authUserId === member.authUserId &&
     address(user.email) === address(member.email)
     ? member
     : null

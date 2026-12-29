@@ -12,7 +12,12 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server"
-import { findActiveMembership, requireAuthenticatedUser, requireOrgPermission } from "./tenant"
+import {
+  findActiveMembership,
+  requireAuthenticatedUser,
+  requireEmailContext,
+  requireOrgPermission,
+} from "./tenant"
 import { billingAccess, mode } from "./billingAccess"
 
 const roleValidator = v.union(
@@ -160,7 +165,7 @@ export const getActiveOrganizationForAuthUser = internalQuery({
 export const acceptPendingInvitations = mutation({
   args: {},
   handler: async (ctx) => {
-    const user = await requireAuthenticatedUser(ctx)
+    const user = await requireEmailContext(ctx)
     if (!user.email || !user.emailVerified) return { accepted: 0, organizations: [] }
 
     const normalizedEmail = assertValidEmail(user.email)
@@ -290,7 +295,7 @@ export const createOwned = mutation({
     logoDataUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await requireAuthenticatedUser(ctx)
+    const user = await requireEmailContext(ctx)
     if (
       process.env.BRANCH_BILLING_MODE === "enforced" &&
       (!user.emailVerified || !user.email?.trim())

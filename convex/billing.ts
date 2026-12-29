@@ -36,14 +36,20 @@ import {
   gatewayReady,
   CheckoutRejectedError,
 } from "./billingGateway"
-import { requireAuthenticatedUser, requirePlatformAdmin, findActiveMembership } from "./tenant"
+import { confirmPrimary } from "./verifiedIdentity"
+import {
+  requireAuthenticatedUser,
+  requireEmailContext,
+  requirePlatformAdmin,
+  findActiveMembership,
+} from "./tenant"
 
 type Ctx = QueryCtx | MutationCtx
 type Contract = Doc<"billingContracts">
 const organizationId = v.id("organizations")
 const purchase = { organizationId, plan: billingPlan, coupon: v.optional(v.string()) }
 async function member(ctx: Ctx, id?: OrgId, owner = false) {
-  const user = await requireAuthenticatedUser(ctx)
+  const user = owner ? await requireEmailContext(ctx) : await requireAuthenticatedUser(ctx)
   const active = await findActiveMembership(ctx, user.authUserId)
   if (
     !active ||
@@ -111,12 +117,7 @@ export const mine = query({
       canManage,
       selected: canManage ? ((await profileFor(ctx, id))?.selected ?? null) : null,
       trialAvailable:
-        canManage &&
-        user.emailVerified &&
-        !!user.email &&
-        !info.renewing &&
-        !blocked &&
-        (await eligible(ctx, id, user.authUserId)),
+        canManage && !info.renewing && !blocked && (await eligible(ctx, id, user.authUserId)),
       ready: ready(id),
       amountCents: canManage ? info.amountCents : null,
       checkoutUrl: canManage ? info.checkoutUrl : null,
@@ -279,6 +280,8 @@ export const checkout = action({
   args: purchase,
   handler: async (ctx, args): Promise<{ url: string }> => {
     const reference = crypto.randomUUID()
+    // The mutation independently checks the verified identity before creating any charge.
+    if (!(await confirmPrimary(ctx))) throw new Error("Verifique seu e-mail antes de continuar.")
     const reserved = await ctx.runMutation(internal.billing.reserve, { ...args, reference })
     if (reserved.url) return { url: reserved.url }
     if (!reserved.email || !reserved.amountCents)
