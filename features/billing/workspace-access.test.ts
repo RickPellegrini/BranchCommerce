@@ -124,3 +124,29 @@ it("preserva a tela do estoquista com gestão e bloqueia a rota de contratação
   expect(screen.getByRole("heading", { name: "Acesso restrito" })).toBeTruthy()
   expect(document.body.textContent).not.toContain("Assinatura do responsável")
 })
+
+it("mantém cada seção financeira no tour e deixa os ajustes sem o aviso de contas", () => {
+  state.gestao = true
+  const view = render(createElement(Workspace, { module: "settings" }))
+  const modules = () =>
+    Array.from(view.container.querySelectorAll("[data-tour-module]"), (e) =>
+      e.getAttribute("data-tour-module"),
+    )
+  expect(modules().filter((key) => key?.startsWith("finance-"))).toEqual([
+    "finance-summary",
+    "finance-payables",
+    "finance-cash",
+    "finance-dre",
+  ])
+  expect(modules()).toContain("billing")
+  expect(modules()).toContain("settings")
+  expect(document.body.textContent).not.toContain("Contas internas")
+  view.rerender(createElement(Workspace, { module: "stock" }))
+  expect(document.body.textContent).toContain("Contas internas")
+  state.role = "stock"
+  view.rerender(createElement(Workspace, { module: "stock" }))
+  expect(modules()).toContain("stock")
+  expect(modules()).not.toContain("billing")
+  expect(modules()).not.toContain("settings")
+  expect(modules().some((key) => key?.startsWith("finance-"))).toBe(false)
+})

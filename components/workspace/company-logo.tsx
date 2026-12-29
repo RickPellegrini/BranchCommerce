@@ -5,6 +5,7 @@ import { useRef, useState } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { Button } from "./primitives"
+import "./settings-forms.css"
 
 export function CompanyAvatar({
   name,
@@ -81,12 +82,14 @@ export function CompanyLogoSettings({
     }
   }
   return (
-    <div className="bc-stack">
-      <div className="bc-row">
+    <div className="sf-brand">
+      <div className="sf-identity">
         <CompanyAvatar name={name} logo={logo} large />
         <div>
           <strong>{name}</strong>
-          <p className="bc-subtle">Identidade visual da empresa</p>
+          <p className="bc-subtle">
+            {managers ? "Até 5 MB · PNG, JPG ou WebP" : "Identidade visual da empresa"}
+          </p>
         </div>
       </div>
       {managers && (
@@ -95,25 +98,36 @@ export function CompanyLogoSettings({
             ref={ref}
             type="file"
             accept="image/png,image/jpeg,image/webp"
-            className="sr-only"
+            hidden
+            disabled={busy}
             aria-label="Selecionar logo"
             onChange={(e) => {
               const file = e.target.files?.[0]
               if (file) void save(file)
             }}
           />
-          <div className="bc-row">
-            <Button type="button" disabled={busy} onClick={() => ref.current?.click()}>
+          <div className="sf-actions">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => ref.current?.click()}
+            >
               <ImagePlus size={16} />
-              {logo ? "Trocar logo" : "Enviar logo"}
+              {busy ? "Atualizando…" : logo ? "Trocar logo" : "Enviar logo"}
             </Button>
             {logo && (
-              <Button type="button" variant="outline" disabled={busy} onClick={() => void save()}>
+              <Button
+                type="button"
+                variant="ghost"
+                className="sf-remove"
+                disabled={busy}
+                onClick={() => void save()}
+              >
                 <Trash2 size={16} /> Remover
               </Button>
             )}
           </div>
-          <p className="bc-subtle">PNG, JPG ou WebP · até 5 MB.</p>
         </>
       )}
       {feedback && (

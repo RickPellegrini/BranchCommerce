@@ -388,17 +388,38 @@ const guides: Guide[] = [
   ),
   moduleGuide(
     "settings",
-    "Empresa e equipe",
+    "Configurações",
     [
       [
-        "h1",
+        '[data-settings-item="conta"]',
         "Confira a empresa",
         "Antes de conectar uma loja ou convidar alguém, confira a empresa selecionada.",
       ],
       [
-        'a[href^="/api/ml/connect"]',
+        '[data-settings-item="assinatura"]',
+        "Gerencie a assinatura",
+        "Confira o plano e os pagamentos da empresa. Abra o gerenciamento para revisar a renovação mensal.",
+        "billing",
+      ],
+      [
+        '[data-settings-item="equipe"]',
+        "Gerencie a equipe",
+        "Convide pessoas pelo e-mail da conta Branch. Confira as permissões de cada pessoa e acompanhe os convites pendentes.",
+      ],
+      [
+        '[data-settings-item="integracao"]',
         "Conecte a loja",
         "Entre na conta correta do Mercado Livre e revise as permissões na tela de autorização.",
+      ],
+      [
+        '[data-settings-item="custos"]',
+        "Defina os custos padrão",
+        "Informe os custos de embalagem, imposto e entrega. Confira a data de início antes de salvar.",
+      ],
+      [
+        '[data-settings-item="avisos"]',
+        "Configure os avisos",
+        "Escolha quando receber lembretes de vencimento e revise como os ajustes de estoque devem ser conferidos.",
       ],
       [
         '[aria-label="E-mail"]',
@@ -541,7 +562,7 @@ export function visibleGuides(allowed: readonly string[]) {
     ...guides
       .filter(({ id }) => ids.has(id))
       .map((guide) =>
-        guide.id !== "home"
+        guide.id !== "home" && guide.id !== "settings"
           ? guide
           : { ...guide, steps: guide.steps.filter(([, , , access]) => !access || ids.has(access)) },
       ),

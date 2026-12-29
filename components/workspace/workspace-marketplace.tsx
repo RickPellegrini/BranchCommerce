@@ -1,4 +1,5 @@
 "use client"
+import { settingsHref } from "@/lib/tenant/navigation"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import type { Id } from "@/convex/_generated/dataModel"
 import { OrderProduct, OrderStatus, useProductImages } from "./product-image"
@@ -101,7 +102,7 @@ export function WorkspaceMarketplace({
         <div className="bc-row">
           {managers && (
             <Button variant="outline" asChild>
-              <Link href="/organizacoes">
+              <Link href={settingsHref("integracao")}>
                 <Settings2 size={17} /> Integração
               </Link>
             </Button>

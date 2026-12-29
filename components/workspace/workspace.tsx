@@ -8,27 +8,13 @@ import {
   Download,
   Calculator,
   BadgeDollarSign,
-  Home,
-  ChartNoAxesCombined,
-  CalendarClock,
-  FileSpreadsheet,
   FileCheck2,
-  type LucideIcon,
-  Wallet,
-  Briefcase,
-  Store,
   Settings,
   Lock,
-  ClipboardCheck,
-  Boxes,
-  PackageCheck,
-  Truck,
-  Building2,
-  ShoppingCart,
-  CreditCard,
-  HandCoins,
   Menu,
   X,
+  Compass,
+  SunMoon,
 } from "lucide-react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
@@ -41,14 +27,7 @@ import type { AdminDocumentCategory } from "@/lib/administrativo/documents"
 import { WorkspaceDocuments } from "./workspace-documents"
 import { WorkspaceSettings, Onboarding } from "./workspace-settings"
 import { ConnectionStatus } from "@/components/organizations/connection-status"
-import {
-  allowedPage,
-  financeTitles,
-  landing,
-  resolveFinanceTab,
-  routes,
-  type FinanceTab,
-} from "@/lib/tenant/navigation"
+import { allowedPage, landing, resolveFinanceTab, routes } from "@/lib/tenant/navigation"
 import { SupplyWorkspace } from "./supply-workspace"
 import { FiscalWorkspace } from "./fiscal-workspace"
 import { FullWorkspace } from "./full-workspace"
@@ -65,7 +44,7 @@ import { IntegrationCard } from "./integration-card"
 import { billingNavigation } from "@/components/billing/navigation"
 import { Subscription } from "@/components/billing/subscription"
 import { useTheme } from "next-themes"
-import { SunMoon } from "lucide-react"
+import { sidebarItems as nav, moduleId, startSidebarTour } from "./sidebar-items"
 
 const extensionDownload = `/api/branch-hunter/download?v=${extensionManifest.version}`
 
@@ -76,34 +55,6 @@ type Props = {
   module: ModuleKey
   administrativeCategory?: AdminDocumentCategory
 }
-function financeLink(tab: FinanceTab, icon: LucideIcon) {
-  return {
-    key: "finance",
-    tab,
-    name: financeTitles[tab],
-    icon,
-    group: "Financeiro",
-    href: tab === "summary" ? routes.finance : `${routes.finance}?tab=${tab}`,
-  } as const
-}
-const nav = [
-  { key: "home", name: "Início", icon: Home, group: "Geral" },
-  { key: "queue", name: "Pendências", icon: ClipboardCheck, group: "Geral" },
-  { key: "mercadolivre", name: "Mercado Livre", icon: Store, group: "Geral" },
-  { key: "stock", name: "Estoque", icon: Boxes, group: "Operação" },
-  { key: "receipts", name: "Recebimentos", icon: PackageCheck, group: "Operação" },
-  { key: "fiscal", name: "Notas fiscais", icon: FileCheck2, group: "Operação" },
-  { key: "full", name: "Envios Full", icon: Truck, group: "Operação" },
-  { key: "suppliers", name: "Fornecedores", icon: Building2, group: "Compras" },
-  { key: "purchases", name: "Compras", icon: ShoppingCart, group: "Compras" },
-  financeLink("summary", ChartNoAxesCombined),
-  financeLink("payables", CalendarClock),
-  financeLink("cash", Wallet),
-  { key: "cards", name: "Cartões e faturas", icon: CreditCard, group: "Financeiro" },
-  { key: "reimbursements", name: "Reembolsos", icon: HandCoins, group: "Financeiro" },
-  financeLink("dre", FileSpreadsheet),
-  { key: "administrative", name: "Administrativo", icon: Briefcase, group: "Documentos" },
-] as const
 export function Workspace({
   module: requested,
   administrativeCategory,
@@ -162,9 +113,11 @@ export function Workspace({
   const guides: string[] = allowed.map((item) => item.key)
   if (view.dashboard && managers) guides.push("settings")
   if (view.dashboard && enabled("automation")) guides.push("automation")
-  if (view.owner) guides.push("billing")
+  if (view.owner || (billingEnabled && view.dashboard && role === "owner")) guides.push("billing")
   if (view.hunter) guides.push("branchhunter")
   const guidePage = view.billing ? "billing" : activePage
+  const showGuide =
+    !switching && !view.restricted && guides.includes(guidePage) && !!current.membership.authUserId
   const onboard = role === "owner" && current.access?.enforced && !view.restricted
   const placement = view.billing
     ? null
@@ -172,9 +125,7 @@ export function Workspace({
       ? "home"
       : activePage === "branchhunter"
         ? "hunter"
-        : activePage === "settings"
-          ? "settings"
-          : null
+        : null
   const scope = organizationId + ":" + role
   async function changeOrganization(value: string) {
     setSwitching(true)
@@ -280,7 +231,19 @@ export function Workspace({
       </div>
     )
   else if (activePage === "settings")
-    content = <WorkspaceSettings key={organizationId} organizationId={organizationId} role={role} />
+    content = (
+      <WorkspaceSettings
+        key={scope}
+        organizationId={organizationId}
+        role={role}
+        billingEnabled={billingEnabled}
+        guide={
+          onboard && !switching ? (
+            <Journey organizationId={organizationId} placement="settings" />
+          ) : null
+        }
+      />
+    )
   else if (activePage === "administrative")
     content = (
       <div className="bc-stack">
@@ -326,6 +289,19 @@ export function Workspace({
           <Link href="/dashboard" className="bc-brand">
             <span className="bc-brand-mark">b.</span>branch.
           </Link>
+          {showGuide && (
+            <button
+              type="button"
+              className="bc-sidebar-tour"
+              aria-label="Tour do menu lateral"
+              title="Conheça os módulos"
+              aria-haspopup="dialog"
+              onClick={() => startSidebarTour(organizationId)}
+            >
+              <Compass size={16} aria-hidden />
+              Tour
+            </button>
+          )}
           <button
             className="ops-menu-trigger"
             aria-controls="ops-nav"
@@ -363,6 +339,8 @@ export function Workspace({
                   return (
                     <Link
                       key={href}
+                      data-tour-module={moduleId(item)}
+                      data-tour-group={item.group}
                       onClick={() => setMenu(false)}
                       href={href}
                       aria-current={item === activeItem ? "page" : undefined}
@@ -377,6 +355,7 @@ export function Workspace({
           {view.hunter && !view.dashboard && (
             <Link
               href={routes.branchhunter}
+              data-tour-module="branchhunter"
               onClick={() => setMenu(false)}
               aria-current={!subscriptionPage ? "page" : undefined}
             >
@@ -389,6 +368,7 @@ export function Workspace({
             {view.owner && (
               <Link
                 href="/assinatura"
+                data-tour-module="billing"
                 onClick={() => setMenu(false)}
                 aria-current={view.billing ? "page" : undefined}
               >
@@ -398,14 +378,16 @@ export function Workspace({
             {managers && view.dashboard && (
               <Link
                 href="/organizacoes"
-                aria-current={activePage === "settings" ? "page" : undefined}
+                data-tour-module="settings"
+                onClick={() => setMenu(false)}
+                aria-current={!view.billing && activePage === "settings" ? "page" : undefined}
               >
                 <Settings size={18} />
                 Configurações
               </Link>
             )}
             {view.hunter && view.dashboard && (
-              <a href={extensionDownload}>
+              <a href={extensionDownload} data-tour-module="download">
                 <Download size={18} />
                 Baixar extensão
               </a>
@@ -436,7 +418,7 @@ export function Workspace({
           </div>
           <div className="bc-row">
             {showQueue && !switching && <OpsBell organizationId={organizationId} />}
-            {!switching && !view.restricted && guides.includes(guidePage) && (
+            {showGuide && (
               <ModuleGuide
                 key={scope + guidePage + financeTab}
                 organizationId={organizationId}
@@ -444,6 +426,8 @@ export function Workspace({
                 page={guidePage}
                 allowed={guides}
                 financeTab={financeTab}
+                menuOpen={openMenu}
+                onMenuChange={setMenu}
               />
             )}
             <AppearanceToggle />
@@ -472,6 +456,7 @@ export function Workspace({
             !subscriptionPage &&
             canFinance &&
             activePage !== "home" &&
+            activePage !== "settings" &&
             !switching && (
               <PayableNotice
                 key={`due:${organizationId}`}

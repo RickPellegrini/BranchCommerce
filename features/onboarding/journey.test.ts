@@ -143,7 +143,7 @@ describe("Primeiros passos por empresa e plano", () => {
     expect(href("Abrir cartões e faturas")).toBe("/cartoes")
     const start = vi.fn()
     window.addEventListener("branch:start-tour", start, { once: true })
-    choose(/Conheça o painel/)
+    choose(/Conheça o menu lateral/)
     click("Iniciar tour")
     expect(start).toHaveBeenCalledOnce()
   })
@@ -163,7 +163,7 @@ describe("Primeiros passos por empresa e plano", () => {
     view.rerender(show("settings"))
     click("Rever guia")
     await saved({ collapsed: false })
-    choose(/Conheça o painel/)
+    choose(/Conheça o menu lateral/)
     expect(href("Iniciar tour")).toBe("/dashboard?tour=1")
   })
   it("não vaza detalhes do servidor e permite tentar novamente", async () => {

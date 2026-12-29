@@ -1,7 +1,19 @@
 "use client"
 
-import { ArrowLeft, ArrowRight, Check, CircleHelp, Compass, Search, X } from "lucide-react"
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CircleHelp,
+  Compass,
+  PanelLeft,
+  ChevronDown,
+  Search,
+  X,
+} from "lucide-react"
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
+import { sidebarSteps, type TourStep } from "./sidebar-guide"
 
 import {
   currentGuideId,
@@ -12,7 +24,11 @@ import {
 } from "./guide-catalog"
 import "./module-guide.css"
 
-type GuideProps = {
+type MenuProps = {
+  menuOpen?: boolean
+  onMenuChange?: (open: boolean) => void
+}
+type GuideProps = MenuProps & {
   organizationId: string
   userId: string
   page: string
@@ -56,19 +72,30 @@ function tourSteps(guide: Guide): GuideStep[] {
   return steps
 }
 
+type TourState = {
+  steps: TourStep[]
+  menu?: HTMLElement
+  wasOpen?: boolean
+  scrollTop?: number
+  scrollX: number
+  scrollY: number
+  returnTo: HTMLElement | null
+}
+
 function Tour({
-  steps,
+  tour,
   guide,
   close,
   finish,
 }: {
-  steps: GuideStep[]
+  tour: TourState
   guide: Guide
   close: () => void
   finish: () => void
 }) {
   const [index, setIndex] = useState(0)
-  const [selector, title, text] = steps[index]
+  const { steps, menu } = tour
+  const [selector, title, text, group] = steps[index]
   const dialog = useRef<HTMLDialogElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
@@ -77,15 +104,21 @@ function Tour({
   const last = index === steps.length - 1
   useLayoutEffect(() => {
     const modal = dialog.current!
-    const { scrollX, scrollY } = window
     modal.showModal()
     return () => {
       modal.close()
-      window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" })
+      if (menu) {
+        menu.style.removeProperty("--mg-clearance")
+        menu.scrollTo?.({ top: tour.scrollTop ?? 0, behavior: "instant" })
+      }
+      tour.returnTo?.focus({ preventScroll: true })
+      window.scrollTo({ left: tour.scrollX, top: tour.scrollY, behavior: "instant" })
     }
-  }, [])
+  }, [tour, menu])
   useLayoutEffect(() => {
-    const target = locate(selector) ?? locate(".bc-header .mg-trigger")
+    const target = menu
+      ? menu.querySelector<HTMLElement>(selector)
+      : (locate(selector) ?? locate(".bc-header .mg-trigger"))
     const panel = card.current!
     const ring = frame.current!
     const modal = dialog.current!
@@ -96,9 +129,22 @@ function Tour({
         return
       }
       ring.hidden = false
-      const { left, right, top, bottom } = target.getBoundingClientRect()
       const { clientWidth: w, clientHeight: h } = modal
       const { offsetWidth: pw, offsetHeight: ph } = panel
+      const stacked = menu && w <= 900
+      if (menu) {
+        // A short screen may not fit the full navigation. Scroll only the
+        // sidebar, leaving room for the explanation on mobile.
+        const clearance = stacked ? ph + 32 : 0
+        menu.style.setProperty("--mg-clearance", clearance + "px")
+        const area = menu.getBoundingClientRect()
+        const item = target.getBoundingClientRect()
+        const end = Math.min(h, area.bottom) - clearance - 10
+        if (item.top < area.top + 10)
+          menu.scrollBy?.({ top: item.top - area.top - 10, behavior: "instant" })
+        else if (item.bottom > end) menu.scrollBy?.({ top: item.bottom - end, behavior: "instant" })
+      }
+      const { left, right, top, bottom } = target.getBoundingClientRect()
       const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
       const x = clamp(left - 5, 3, w - 3)
       const y = clamp(top - 5, 3, h - 3)
@@ -111,16 +157,29 @@ function Tour({
         height: height + "px",
       })
       const below = h - y - height
-      const panelY = below >= ph + 24 || below >= y ? y + height + 14 : y - ph - 14
-      const panelX = x + (width - pw) / 2
+      const panelY = menu
+        ? stacked
+          ? h - ph - 12
+          : y + (height - ph) / 2
+        : below >= ph + 24 || below >= y
+          ? y + height + 14
+          : y - ph - 14
+      const panelX = menu
+        ? stacked
+          ? (w - pw) / 2
+          : menu.getBoundingClientRect().right + 16
+        : x + (width - pw) / 2
       panel.style.left = clamp(panelX, 12, w - pw - 12) + "px"
       panel.style.top = clamp(panelY, 12, h - ph - 12) + "px"
     }
-    target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" })
-    const rect = target.getBoundingClientRect()
-    const space = modal.clientHeight - rect.bottom
-    if (space < panel.offsetHeight + 30 && rect.top < panel.offsetHeight + 30) {
-      window.scrollBy({ top: rect.top - 16, behavior: "instant" })
+    panel.scrollTop = 0
+    if (!menu) {
+      target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" })
+      const rect = target.getBoundingClientRect()
+      const space = modal.clientHeight - rect.bottom
+      if (space < panel.offsetHeight + 30 && rect.top < panel.offsetHeight + 30) {
+        window.scrollBy({ top: rect.top - 16, behavior: "instant" })
+      }
     }
     place()
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place)
@@ -133,11 +192,12 @@ function Tour({
       window.removeEventListener("resize", place)
       window.removeEventListener("scroll", place, true)
     }
-  }, [selector])
+  }, [selector, menu])
   return (
     <dialog
       ref={dialog}
       className="mg-dialog mg-tour"
+      data-menu={Boolean(menu)}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       onCancel={close}
@@ -145,9 +205,28 @@ function Tour({
       <div ref={frame} className="mg-ring" aria-hidden="true" />
       <div className="mg-panel" ref={card}>
         <div className="mg-heading">
-          <span className="mg-eyebrow">
-            <Compass size={17} aria-hidden /> {guide.title}
-          </span>
+          {menu ? (
+            <label className="mg-eyebrow mg-jump">
+              <PanelLeft size={17} aria-hidden />
+              Tour do menu
+              <ChevronDown size={15} aria-hidden />
+              <select
+                aria-label="Ir para outro módulo no tour"
+                value={index}
+                onChange={(e) => setIndex(Number(e.target.value))}
+              >
+                {steps.map(([id, name], i) => (
+                  <option key={id} value={i}>
+                    {i + 1}. {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="mg-eyebrow">
+              <Compass size={17} aria-hidden /> {guide.title}
+            </span>
+          )}
           <button type="button" className="mg-link" onClick={close}>
             Pular tour
           </button>
@@ -159,6 +238,7 @@ function Tour({
               {index + 1} de {steps.length}
             </span>
           </div>
+          {menu && <span className="mg-category">{group}</span>}
           <h2 id={titleId}>{title}</h2>
           <p id={descriptionId}>{text}</p>
         </div>
@@ -196,11 +276,13 @@ function HelpCenter({
   guide,
   guides,
   start,
+  startMenu,
   close,
 }: {
   guide?: Guide
   guides: Guide[]
   start: () => void
+  startMenu?: () => void
   close: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -229,6 +311,11 @@ function HelpCenter({
             <Compass size={17} aria-hidden /> Ver tour
           </button>
         </div>
+      )}
+      {startMenu && (
+        <button type="button" className="mg-link mg-help-menu" onClick={startMenu}>
+          <PanelLeft size={18} aria-hidden /> Tour do menu <ArrowRight size={16} aria-hidden />
+        </button>
       )}
       <label className="mg-search">
         <Search size={18} aria-hidden />
@@ -285,7 +372,9 @@ function GuideControl({
   guides,
   page,
   organizationId,
-}: {
+  menuOpen,
+  onMenuChange,
+}: MenuProps & {
   storageKey: string
   guide?: Guide
   guides: Guide[]
@@ -294,13 +383,41 @@ function GuideControl({
 }) {
   const [offer, setOffer] = useState<boolean | undefined>(undefined)
   const [help, setHelp] = useState(false)
-  const [steps, setSteps] = useState<GuideStep[]>([])
-  const start = useCallback(() => {
-    if (!guide) return
+  const [tour, setTour] = useState<TourState | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+
+  function start(navigation: boolean) {
+    if (!guide || tour) return
+    const focused = document.activeElement
+    const origin = {
+      scrollX: window.scrollX,
+      scrollY: window.scrollY,
+      returnTo:
+        focused instanceof HTMLElement &&
+        focused !== document.body &&
+        !focused.closest(".mg-offer, .mg-dialog")
+          ? focused
+          : trigger.current,
+    }
+    const menu =
+      navigation && trigger.current?.closest(".bc-app")?.querySelector<HTMLElement>(".bc-sidebar")
     setHelp(false)
     setOffer(false)
-    setSteps(tourSteps(guide))
-  }, [guide])
+    if (menu) {
+      const scrollTop = menu.scrollTop
+      // At mobile widths links are display:none until the menu opens.
+      // Measure the rendered links after React commits that state change.
+      if (onMenuChange && !menuOpen) flushSync(() => onMenuChange(true))
+      const steps = sidebarSteps(menu, guides)
+      if (steps.length) {
+        setTour({ ...origin, menu, scrollTop, steps, wasOpen: menuOpen })
+        return
+      }
+      if (!menuOpen) onMenuChange?.(false)
+    }
+    setTour({ ...origin, steps: tourSteps(guide) })
+  }
+  const launch = useEffectEvent((navigation: boolean) => start(navigation))
   useEffect(() => {
     if (!guide) return
     const id = window.requestAnimationFrame(() => {
@@ -309,31 +426,40 @@ function GuideControl({
       if (page === "home" && url.searchParams.get("tour") === "1") {
         url.searchParams.delete("tour")
         window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash)
-        start()
+        launch(true)
       } else if (first) setOffer((current) => current ?? true)
     })
     function onStart(event: Event) {
       const detail = (event as CustomEvent).detail
       if (detail?.organizationId && detail.organizationId !== organizationId) return
       if (detail?.page && detail.page !== page) return
-      start()
+      launch(event.type === "branch:start-sidebar-tour" || page === "home")
     }
     window.addEventListener("branch:start-tour", onStart)
+    window.addEventListener("branch:start-sidebar-tour", onStart)
     return () => {
       window.cancelAnimationFrame(id)
       window.removeEventListener("branch:start-tour", onStart)
+      window.removeEventListener("branch:start-sidebar-tour", onStart)
     }
-  }, [guide, organizationId, page, start, storageKey])
+  }, [guide, organizationId, page, storageKey])
+  function close() {
+    if (tour?.menu && !tour.wasOpen) onMenuChange?.(false)
+    setTour(null)
+  }
   function finish() {
-    setSteps([])
+    close()
     window.dispatchEvent(
-      new CustomEvent("branch:tour-complete", { detail: { page, organizationId } }),
+      new CustomEvent("branch:tour-complete", {
+        detail: { page: tour?.menu ? "home" : page, organizationId },
+      }),
     )
   }
   return (
     <>
       <button
         type="button"
+        ref={trigger}
         className="mg-icon mg-trigger"
         title="Central de ajuda"
         aria-label="Central de ajuda"
@@ -345,13 +471,13 @@ function GuideControl({
       >
         <CircleHelp size={20} aria-hidden />
       </button>
-      {offer && guide && !help && !steps.length && (
+      {offer && guide && !help && !tour && (
         <div className="mg-offer">
           <Compass size={18} aria-hidden />
           <span>
-            Conheça <strong>{guide.title}</strong>
+            Conheça <strong>{page === "home" ? "o menu" : guide.title}</strong>
           </span>
-          <button type="button" className="mg-primary" onClick={start}>
+          <button type="button" className="mg-primary" onClick={() => start(page === "home")}>
             Ver tour
           </button>
           <button type="button" className="mg-link" onClick={() => setOffer(false)}>
@@ -360,16 +486,28 @@ function GuideControl({
         </div>
       )}
       {help && (
-        <HelpCenter guide={guide} guides={guides} start={start} close={() => setHelp(false)} />
+        <HelpCenter
+          guide={guide}
+          guides={guides}
+          start={() => start(false)}
+          startMenu={guide && onMenuChange ? () => start(true) : undefined}
+          close={() => setHelp(false)}
+        />
       )}
-      {guide && steps.length > 0 && (
-        <Tour steps={steps} guide={guide} close={() => setSteps([])} finish={finish} />
-      )}
+      {guide && tour && <Tour tour={tour} guide={guide} close={close} finish={finish} />}
     </>
   )
 }
 
-export function ModuleGuide({ organizationId, userId, page, allowed, financeTab }: GuideProps) {
+export function ModuleGuide({
+  organizationId,
+  userId,
+  page,
+  allowed,
+  financeTab,
+  menuOpen,
+  onMenuChange,
+}: GuideProps) {
   const id = currentGuideId(page, financeTab)
   const guides = visibleGuides(allowed)
   if (!userId || !organizationId || !guides.length) return null
@@ -377,8 +515,10 @@ export function ModuleGuide({ organizationId, userId, page, allowed, financeTab 
   const key = "branch:guide:v1:" + JSON.stringify([organizationId, userId, id, Boolean(guide)])
   return (
     <GuideControl
-      key={key + JSON.stringify(guide?.steps.map(([selector]) => selector))}
+      key={key + JSON.stringify(guides.map((g) => g.id))}
       storageKey={key}
+      menuOpen={menuOpen}
+      onMenuChange={onMenuChange}
       guide={guide}
       guides={guide ? [guide, ...guides.filter((item) => item !== guide)] : guides}
       page={page}

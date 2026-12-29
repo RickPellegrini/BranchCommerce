@@ -1,4 +1,5 @@
 "use client"
+import { settingsHref } from "@/lib/tenant/navigation"
 import { DrePanel } from "./dre-panel"
 import { salesStatement } from "@/lib/finance/dre-statement"
 import { HelpHint } from "./help-hint"
@@ -208,7 +209,7 @@ function RevenuePeriod({ organizationId, month, home, dre = false }: RevenueProp
           <ShoppingBag size={28} />
           <strong>Vendas indisponíveis</strong>
           <p role="alert">{error}</p>
-          <Link href="/organizacoes" className="bc-button bc-button-outline">
+          <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
             Ver integração
           </Link>
         </div>

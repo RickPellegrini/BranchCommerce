@@ -1,0 +1,65 @@
+.bc-account-plan .bc-account-summary,
+.bc-account-product,
+.bc-account-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.bc-account-summary {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.bc-account-product {
+  flex: 1 1 215px;
+  min-width: 0;
+}
+.bc-account-product > span {
+  background: var(--bc-soft);
+  color: var(--bc-accent);
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 12px;
+}
+.bc-account-product h2 {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.bc-account-product p {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.bc-account-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  gap: 14px;
+  border-top: 1px solid var(--bc-line);
+  padding-top: 18px;
+}
+.bc-account-facts dt {
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.bc-account-facts dd {
+  font-size: 18px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+.bc-account-info {
+  background: var(--bc-soft);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.bc-account-info svg {
+  color: var(--bc-accent);
+}
+.bc-account-plan .bc-button-default {
+  justify-self: start;
+}
+.bc-account-plan .bc-plan-manage > summary {
+  color: var(--bc-accent);
+}

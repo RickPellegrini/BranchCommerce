@@ -63,6 +63,11 @@ export const routes = {
   connections: "/mercado-livre",
 } as const
 
+export type SettingsTab = "conta" | "assinatura" | "equipe" | "integracao" | "custos" | "avisos"
+export function settingsHref(tab: SettingsTab) {
+  return tab === "conta" ? routes.settings : routes.settings + "?aba=" + tab
+}
+
 export const financeTitles = {
   summary: "Resultado e custos",
   payables: "Contas a pagar",

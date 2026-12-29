@@ -1,4 +1,5 @@
 "use client"
+import { settingsHref } from "@/lib/tenant/navigation"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { ShoppingBag, ArrowUpRight } from "lucide-react"
@@ -61,7 +62,7 @@ export function WorkspaceSales({
               : "Peça ao responsável pela empresa para verificar a conexão."}
           </p>
           {managers && (
-            <Link className="bc-button" href="/organizacoes">
+            <Link className="bc-button" href={settingsHref("integracao")}>
               Configurar integração
             </Link>
           )}

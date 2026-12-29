@@ -76,6 +76,39 @@ const messages: Record<string, string> = {
   granted: "A equipe da Branch liberou este acesso temporário.",
 }
 
+export function useSubscriptionManagement(organizationId: Id<"organizations">, name: string) {
+  const data = useQuery(api.billing.mine, { organizationId })
+  const cancel = useAction(api.billing.cancel)
+  const [busy, setBusy] = useState<Plan | "cancel" | "trial" | null>(null)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  async function stop() {
+    if (busy || !data?.canManage || !data.renewing || !data.ready) return
+    const { plan } = data
+    if (
+      !window.confirm(
+        `Cancelar a renovação de ${plan ? planNames[plan] : "seu plano"} para ${name}? O período já pago será mantido.`,
+      )
+    )
+      return
+    setBusy("cancel")
+    setError("")
+    setNotice("")
+    try {
+      if (!(await cancel({ organizationId }))) throw Error("cancel")
+      setNotice("Renovação cancelada. Confira abaixo a situação do plano.")
+    } catch {
+      setError(
+        "Não foi possível confirmar o cancelamento. Verifique sua assinatura no Mercado Pago antes de tentar novamente.",
+      )
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return { data, busy, setBusy, error, setError, notice, setNotice, stop }
+}
+
 export function Subscription({
   organizationId,
   name,
@@ -85,17 +118,14 @@ export function Subscription({
   name: string
   children?: React.ReactNode
 }) {
+  const { data, busy, setBusy, error, setError, notice, setNotice, stop } =
+    useSubscriptionManagement(organizationId, name)
   const { user, isLoaded } = useUser()
   const verified = user?.primaryEmailAddress?.verification?.status === "verified"
-  const data = useQuery(api.billing.mine, { organizationId })
   const checkout = useAction(api.billing.checkout)
-  const cancel = useAction(api.billing.cancel)
   const confirm = useAction(api.verifiedIdentity.confirm)
   const trial = useMutation(api.billing.startTrial)
-  const [busy, setBusy] = useState<Plan | "cancel" | "trial" | null>(null)
   const [fromLink] = useState(() => planIntent())
-  const [error, setError] = useState("")
-  const [notice, setNotice] = useState("")
   const [coupon, setCoupon] = useState("")
   const mounted = useRef<Id<"organizations"> | null>(null)
   useEffect(() => {
@@ -106,7 +136,7 @@ export function Subscription({
   }, [organizationId])
   if (!data) return <p role="status">Verificando a assinatura de {name}…</p>
   if (!data.canManage) return <p>Somente o proprietário pode gerenciar o plano da empresa.</p>
-  const { renewing, ready, plan } = data
+  const { ready } = data
   const choose = canChoose(data)
   async function start(key: Plan) {
     if (busy || !choose || !ready || !verified) return
@@ -156,29 +186,6 @@ export function Subscription({
       if (mounted.current === organizationId) setBusy(null)
     }
   }
-  async function stop() {
-    if (busy || !renewing || !ready) return
-    if (
-      !window.confirm(
-        `Cancelar a renovação de ${plan ? planNames[plan] : "seu plano"} para ${name}? O período já pago será mantido.`,
-      )
-    )
-      return
-    setBusy("cancel")
-    setError("")
-    setNotice("")
-    try {
-      if (!(await cancel({ organizationId }))) throw Error("cancel")
-      setNotice("Renovação cancelada. Confira abaixo a situação do plano.")
-    } catch {
-      setError(
-        "Não foi possível confirmar o cancelamento. Verifique sua assinatura no Mercado Pago antes de tentar novamente.",
-      )
-    } finally {
-      setBusy(null)
-    }
-  }
-
   return (
     <SubscriptionPanel
       {...{
@@ -201,7 +208,7 @@ export function Subscription({
   )
 }
 export type SubscriptionData = FunctionReturnType<typeof api.billing.mine>
-function canChoose(data: SubscriptionData) {
+export function canChoose(data: SubscriptionData) {
   return !data.blocked && !data.renewing && ["none", "expired", "cancelled"].includes(data.status)
 }
 
@@ -436,6 +443,29 @@ function showRejection(data: SubscriptionData) {
   )
 }
 
+export function RenewalControl({
+  busy,
+  ready,
+  stop,
+}: Pick<PanelProps, "busy" | "stop"> & { ready: boolean }) {
+  return (
+    <details className="bc-plan-fold bc-plan-manage">
+      <summary>
+        <Settings2 size={17} aria-hidden />
+        Gerenciar renovação
+        <ChevronDown size={16} aria-hidden />
+      </summary>
+      <p className="bc-subtle">
+        Ao cancelar a renovação, você mantém o período já pago e pode escolher outro plano quando
+        ele terminar.
+      </p>
+      <Button variant="outline" disabled={!!busy || !ready} onClick={() => void stop()}>
+        {busy === "cancel" ? "Cancelando…" : "Cancelar renovação"}
+      </Button>
+    </details>
+  )
+}
+
 function PlanSummary({
   data,
   practiceOpen,
@@ -589,22 +619,7 @@ function PlanSummary({
       {open && <div className="bc-row">{open}</div>}
       {facts}
       {!headline && description && <p className="bc-subtle">{description}</p>}
-      {renewing && (
-        <details className="bc-plan-fold bc-plan-manage">
-          <summary>
-            <Settings2 size={17} aria-hidden />
-            Gerenciar renovação
-            <ChevronDown size={16} aria-hidden />
-          </summary>
-          <p className="bc-subtle">
-            Ao cancelar a renovação, você mantém o período já pago e pode escolher outro plano
-            quando ele terminar.
-          </p>
-          <Button variant="outline" disabled={!!busy || !ready} onClick={() => void stop()}>
-            {busy === "cancel" ? "Cancelando…" : "Cancelar renovação"}
-          </Button>
-        </details>
-      )}
+      {renewing && <RenewalControl busy={busy} ready={ready} stop={stop} />}
     </section>
   )
 }

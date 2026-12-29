@@ -38,9 +38,11 @@ function oauthError() {
 export function IntegrationCard({
   organizationId,
   managers,
+  settings = false,
 }: {
   organizationId: Id<"organizations">
   managers: boolean
+  settings?: boolean
 }) {
   const [data, setData] = useState<Account | null>(null)
   const [requestError, setError] = useState("")
@@ -93,10 +95,24 @@ export function IntegrationCard({
       setBusy(false)
     }
   }
+  const disconnectButton = managers && data?.connected && (
+    <Button
+      variant={settings ? "ghost" : "outline"}
+      className={settings ? "sf-remove" : ""}
+      disabled={busy}
+      onClick={() => void disconnect()}
+    >
+      <Unlink size={15} /> {busy ? "Desconectando…" : "Desconectar"}
+    </Button>
+  )
   return (
-    <Section title="Mercado Livre" description="Conecte a conta de vendedor desta empresa.">
-      <div className="bc-row bc-between">
-        <div className="bc-row">
+    <Section
+      title="Mercado Livre"
+      icon={settings ? <Link2 size={17} /> : undefined}
+      description={settings ? undefined : "Conecte a conta de vendedor desta empresa."}
+    >
+      <div className="bc-row bc-between sf-account">
+        <div className="bc-row sf-identity">
           <div className="grid size-12 place-items-center rounded-xl bg-amber-100 text-amber-800">
             <Store size={25} />
           </div>
@@ -105,15 +121,21 @@ export function IntegrationCard({
               {data?.verified ? (data.nickname ?? "Conta autorizada") : "Conta de vendedor"}
             </strong>
             <div className="bc-subtle">
-              {data?.verified && data.sellerId
-                ? "ID " + data.sellerId
+              {data?.verified
+                ? data.sellerId
+                  ? "ID " + data.sellerId
+                  : "Conta de vendedor"
                 : data?.connected
-                  ? "Vínculo salvo; validação pendente."
-                  : "Autorize pelo site oficial."}
+                  ? "Aguardando a validação da conta."
+                  : settings && !data
+                    ? error
+                      ? "Revise a conexão."
+                      : "Consultando a conexão…"
+                    : "Autorize pelo site oficial."}
             </div>
           </div>
         </div>
-        <span className={`bc-tag ${data?.verified ? "good" : "warn"}`}>
+        <span role="status" className={`bc-tag ${data?.verified ? "good" : "warn"}`}>
           {data?.verified ? <CircleCheck size={14} /> : <CircleAlert size={14} />}
           {!data
             ? error
@@ -139,31 +161,34 @@ export function IntegrationCard({
           {error}
         </p>
       )}
-      <div className="bc-row mt-4">
+      <div className="bc-row mt-4 sf-actions sf-connection">
         {managers && (
-          <>
-            <Button asChild={!!data?.configured} disabled={!data?.configured}>
-              {data?.configured ? (
-                <a href={`/api/ml/connect?organizationId=${encodeURIComponent(organizationId)}`}>
-                  <Link2 size={16} />
-                  {data.connected ? "Reconectar" : "Conectar Mercado Livre"}
-                </a>
-              ) : (
-                <>
-                  <Link2 size={16} /> Conectar Mercado Livre
-                </>
-              )}
-            </Button>
-            {data?.connected && (
-              <Button variant="outline" disabled={busy} onClick={() => void disconnect()}>
-                <Unlink size={15} /> Desconectar
-              </Button>
+          <Button
+            asChild={!!data?.configured}
+            variant={settings && data?.verified ? "outline" : "default"}
+            disabled={!data?.configured}
+          >
+            {data?.configured ? (
+              <a href={`/api/ml/connect?organizationId=${encodeURIComponent(organizationId)}`}>
+                <Link2 size={16} />
+                {data.connected ? "Reconectar" : "Conectar Mercado Livre"}
+              </a>
+            ) : (
+              <>
+                <Link2 size={16} /> Conectar Mercado Livre
+              </>
             )}
-          </>
+          </Button>
         )}
-        <Button variant="outline" onClick={refresh}>
+        {!settings && disconnectButton}
+        <Button
+          variant="outline"
+          onClick={refresh}
+          disabled={settings && (busy || (!data && !error))}
+        >
           <RefreshCw size={15} /> Atualizar
         </Button>
+        {settings && disconnectButton}
       </div>
     </Section>
   )

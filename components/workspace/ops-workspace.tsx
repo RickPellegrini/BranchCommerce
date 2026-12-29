@@ -551,14 +551,19 @@ export function OpsPreferences({ organizationId }: Props) {
   const prefs = useQuery(api.ops.preferences, { organizationId })
   const change = useMutation(api.ops.configure)
   const [msg, set] = useState("")
-  if (!prefs) return null
+  const [busy, setBusy] = useState(false)
+  if (!prefs) return <p role="status">Carregando avisos…</p>
   return (
     <Section title="Avisos da operação" icon={<BellRing size={16} />}>
       <form
-        className="ops-copy"
+        className="bc-stack sf-preferences"
+        onChange={() => set("")}
         key={JSON.stringify(prefs)}
         onSubmit={async (e) => {
           e.preventDefault()
+          if (busy) return
+          setBusy(true)
+          set("")
           const form = new FormData(e.currentTarget)
           try {
             await change({
@@ -569,33 +574,53 @@ export function OpsPreferences({ organizationId }: Props) {
             set("Preferências salvas.")
           } catch {
             set("Confira seu acesso e tente novamente.")
+          } finally {
+            setBusy(false)
           }
         }}
       >
-        <label>
-          <input type="checkbox" name="review" defaultChecked={prefs.reviewAdjustments} /> Enviar
-          ajustes de estoque para conferência após a contagem
-        </label>
-        <fieldset>
-          <legend>Avisar antes do vencimento</legend>
-          <div className="bc-row">
+        <fieldset disabled={busy}>
+          <legend>Vencimento de contas</legend>
+          <p className="bc-subtle">
+            Escolha com quantos dias de antecedência o painel deve avisar.
+          </p>
+          <div className="sf-days">
             {[7, 6, 5, 4, 3, 2, 1].map((n) => (
               <label key={n}>
                 <input
                   name="days"
                   type="checkbox"
+                  className="sr-only"
                   defaultChecked={prefs.alertDays.includes(n)}
                   value={n}
-                />{" "}
-                {n} {n === 1 ? "dia" : "dias"}
+                />
+                <span>
+                  <Check size={15} aria-hidden />
+                  {n} {n === 1 ? "dia" : "dias"}
+                </span>
               </label>
             ))}
           </div>
           <p className="bc-subtle">Contas vencidas e de hoje sempre aparecem.</p>
         </fieldset>
-        <div className="bc-row">
-          <Button size="sm">Salvar avisos</Button>
-          <span role="status">{msg}</span>
+        <label className="sf-review">
+          <span>
+            <strong>Conferir ajustes de estoque</strong>
+            <span className="bc-subtle">Após a contagem, enviar os ajustes para Pendências.</span>
+          </span>
+          <input
+            type="checkbox"
+            name="review"
+            role="switch"
+            defaultChecked={prefs.reviewAdjustments}
+            disabled={busy}
+          />
+        </label>
+        <div className="sf-actions sf-save">
+          <Button type="submit" disabled={busy}>
+            {busy ? "Salvando…" : "Salvar avisos"}
+          </Button>
+          {msg && <span role="status">{msg}</span>}
         </div>
       </form>
     </Section>

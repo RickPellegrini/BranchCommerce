@@ -2,9 +2,13 @@
 
 import Link from "next/link"
 import { useQuery } from "convex/react"
-import { useState, useContext, useRef, type ReactNode } from "react"
+import { useState, useContext, useRef } from "react"
 import {
   ArrowLeft,
+  ArrowRight,
+  BadgeDollarSign,
+  Settings,
+  Download,
   ChevronDown,
   FlaskConical,
   Mail,
@@ -18,7 +22,8 @@ import { isTeamMail, mailCopy, type MailKind } from "@/convex/onboardingMailCopy
 import { PracticeSignup } from "@/components/workspace/workspace-settings"
 import { AccessProgress } from "@/components/onboarding/access-progress"
 import { JourneyPanel } from "@/components/onboarding/journey"
-import { visibleGuides } from "@/components/onboarding/guide-catalog"
+import { sidebarExplanation } from "@/components/onboarding/sidebar-guide"
+import { sidebarItems, moduleId } from "@/components/workspace/sidebar-items"
 import { Button } from "@/components/workspace/primitives"
 import { day, money, planNames, type Plan } from "./shared"
 import { SubscriptionPanel } from "./subscription"
@@ -422,33 +427,11 @@ function StepPreview({
     finance: "O cliente cadastraria um cartão e conferiria a próxima fatura.",
     setup: "O aluno revisaria a conexão e os custos com a equipe da Branch.",
   }
-  const guides = visibleGuides([
-    "home",
-    "finance",
-    "stock",
-    "mercadolivre",
-    "cards",
-    "full",
-    "receipts",
-    "purchases",
-    "queue",
-  ])
-  const home = guides.find((g) => g.id === "home")
-  let detail: ReactNode = <p>{messages[id]}</p>
-  if (id === "tour")
-    detail = (
-      <ol>
-        {home?.steps.map(([, title, text]) => (
-          <li key={title}>
-            <strong>{title}</strong> · {text}
-          </li>
-        ))}
-      </ol>
-    )
+  const detail = id === "tour" ? <MenuPreview /> : <p>{messages[id]}</p>
   return (
     <section role="status" className="bc-panel pc-result">
       <div className="pc-line">
-        <h3>{id === "tour" ? "Tour do início" : "Ação simulada"}</h3>
+        <h3>{id === "tour" ? "Tour do menu lateral" : "Ação simulada"}</h3>
         <Button size="sm" variant="ghost" onClick={close} aria-label="Fechar exemplo">
           <X size={17} />
         </Button>
@@ -460,5 +443,69 @@ function StepPreview({
         </Button>
       )}
     </section>
+  )
+}
+
+// Use the same labels and explanations as the live menu. No link in this
+// preview can open the account or connect a store on behalf of the tester.
+const exampleModules = [
+  ...sidebarItems.map((item) => ({ ...item, id: moduleId(item) })),
+  { id: "billing", name: "Minha assinatura", icon: BadgeDollarSign, group: "Conta" },
+  { id: "settings", name: "Configurações", icon: Settings, group: "Conta" },
+  { id: "download", name: "Baixar extensão", icon: Download, group: "Conta" },
+]
+function MenuPreview() {
+  const [index, select] = useState(0)
+  const step = exampleModules[index]
+  const items = useRef<HTMLDivElement>(null)
+  function go(to: number) {
+    select(to)
+    const list = items.current
+    const item = list?.children[to]
+    if (list && item instanceof HTMLElement) {
+      list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2
+    }
+  }
+  return (
+    <div className="pc-menu-demo">
+      <div className="pc-menu-items" ref={items} role="group" aria-label="Módulos de exemplo">
+        {exampleModules.map(({ id, name, icon: Icon }, i) => (
+          <button type="button" key={id} aria-pressed={index === i} onClick={() => go(i)}>
+            <Icon size={16} aria-hidden />
+            {name}
+          </button>
+        ))}
+      </div>
+      <div className="pc-menu-step">
+        <div aria-live="polite">
+          <span>
+            {step.group} · {index + 1} de {exampleModules.length}
+          </span>
+          <h4>{step.name}</h4>
+          <p>{sidebarExplanation(step.id)}</p>
+        </div>
+        <div className="bc-row">
+          <Button
+            size="sm"
+            variant="outline"
+            type="button"
+            disabled={index === 0}
+            onClick={() => go(index - 1)}
+          >
+            <ArrowLeft size={15} aria-hidden />
+            Voltar
+          </Button>
+          <Button
+            size="sm"
+            type="button"
+            disabled={index === exampleModules.length - 1}
+            onClick={() => go(index + 1)}
+          >
+            Avançar
+            <ArrowRight size={15} aria-hidden />
+          </Button>
+        </div>
+      </div>
+    </div>
   )
 }

@@ -29,9 +29,16 @@ O link de entrada orienta a escolha do cliente. Alterar a preferência de Hunter
 1. Em **Administração → Assinaturas → Testar onboarding**, selecione Hunter, Gestão ou Mentoria. Clique em **Entrar como pago** para ir direto ao primeiro uso ou siga pelo cadastro com os dados fictícios.
 2. No cadastro, confira nome, empresa e experiência. Avance para o plano em destaque e abra **Comparar planos** para ver as alternativas. Para simular um desconto de 10% na Mentoria, abra **Tenho um cupom** e use `TESTE10`.
 3. Confira a etapa **Pagamento**. Simule uma análise e depois uma aprovação. Em outro cenário, recuse o pagamento e simule a regularização. Os botões que reproduzem a resposta do Mercado Pago ficam acima da tela do cliente.
-4. No **Hunter**, confira a orientação de instalação no celular e no computador. Na **Gestão**, simule a conexão da conta de vendedor, avance até **Ver anúncios** e confira **Ver todas as etapas**.
+4. No **Hunter**, confira a orientação de instalação no celular e no computador. Na **Gestão**, simule a conexão da conta de vendedor, avance até **Ver anúncios** e confira **Ver todas as etapas**. Em **Conheça o menu lateral**, selecione alguns módulos e confira a explicação de cada um. O menu do simulador não abre dados reais.
 5. Na **Mentoria**, escolha uma sugestão de data ou informe outra. Antes de enviar, alterne entre **Sugerir data** e **Conte sobre o seu negócio** e confira se a data e o texto continuam preenchidos. Clique em **Solicitar data**, salve as respostas e use **Confirmar data como equipe** e **Avançar até a primeira aula**. Confira o roteiro e os materiais de exemplo.
 6. Abra **Controles do teste** para ver exemplos de e-mails e simular os eventos disponíveis para cada plano, como atraso, renovação ou estorno. Para cancelar a renovação de um plano mensal, use **Minha assinatura → Gerenciar renovação**.
 7. Para limpar o cenário, use **Controles do teste → Reiniciar → Descartar e recomeçar**. Ao trocar de plano com o teste em andamento, confirme o descarte ou escolha **Manter teste**. Recarregar a página ou sair do simulador também apaga o cenário. A simulação fica apenas na memória da página.
 
 Na primeira venda real, confira empresa, plano, valor e período no painel administrativo e compare com o pagamento recebido. O acompanhamento de e-mails permanece separado.
+
+## Tour e configurações na conta real
+
+- Abra **Tour** na barra lateral ou **Tour do menu** em Configurações. Avance, volte ou escolha um módulo na lista. O destaque acompanha o link no menu, inclusive no celular. Cada perfil encontra só os itens que pode usar.
+- Em **Configurações → Minha conta**, confira a empresa ativa e o seu perfil. Em **Equipe**, **Custos** e **Avisos**, os campos em edição ficam preenchidos ao alternar as abas. Salve as mudanças antes de sair da página.
+- O proprietário pode abrir **Configurações → Assinatura** para conferir plano, período, pagamentos e renovação. O acesso interno da Branch aparece sem mensalidade. A página **Minha assinatura** continua disponível para clientes que precisam regularizar o pagamento ou têm somente o Hunter.
+- Use o simulador para ensaiar cancelamentos. Confirmar o cancelamento da renovação na assinatura real altera a cobrança da empresa.

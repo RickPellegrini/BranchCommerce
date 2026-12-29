@@ -1,4 +1,4 @@
-import { routes } from "@/lib/tenant/navigation"
+import { routes, settingsHref } from "@/lib/tenant/navigation"
 import manifest from "@/extensions/branch-hunter/manifest.json"
 
 export type JourneyPlan = "hunter" | "gestao" | "mentoria"
@@ -74,9 +74,9 @@ export const journeySteps: Record<JourneyPlan, Step[]> = {
       id: "tax",
       title: "Revise seus custos padrão",
       detail:
-        "Em Configurações, procure Mercado Livre · custos padrão. Informe o custo da embalagem e a alíquota aplicável ao seu regime tributário. Confira com a contabilidade antes de salvar.",
+        "Em Configurações, abra Custos. Informe o custo da embalagem e a alíquota aplicável ao seu regime tributário. Confira com a contabilidade antes de salvar.",
       optional: true,
-      link: { label: "Abrir configurações", href: routes.settings },
+      link: { label: "Abrir configurações", href: settingsHref("custos") },
     },
     {
       id: "stock",
@@ -96,9 +96,9 @@ export const journeySteps: Record<JourneyPlan, Step[]> = {
     },
     {
       id: "tour",
-      title: "Conheça o painel",
+      title: "Conheça o menu lateral",
       detail:
-        "Veja onde acompanhar pendências, vendas e contas a vencer na tela inicial da empresa.",
+        "Percorra os módulos do menu e veja onde conferir pedidos, receber mercadorias e acompanhar as faturas.",
     },
     { ...extension, optional: true },
   ],
@@ -141,7 +141,7 @@ export const journeySteps: Record<JourneyPlan, Step[]> = {
       detail:
         "No primeiro encontro, abra as configurações da empresa para revisar a conexão com o Mercado Livre e os custos. Na barra lateral, use Baixar extensão para instalar o Hunter.",
       needsStart: true,
-      link: { label: "Abrir configurações", href: routes.settings },
+      link: { label: "Abrir configurações", href: settingsHref("integracao") },
     },
   ],
 }
