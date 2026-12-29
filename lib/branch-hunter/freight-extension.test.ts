@@ -98,7 +98,8 @@ function calculator(
   quote?: (params: Message["params"]) => unknown,
   weight?: string,
   search: string | URL = "",
-  listing?: { itemId: string; catalogListing: boolean },
+  listing?: { itemId: string; catalogListing: boolean; listingType?: string },
+  checkAccess?: () => { ok: boolean; [field: string]: unknown },
 ) {
   vi.useFakeTimers()
   const manifest = JSON.parse(file("manifest.json"))
@@ -134,7 +135,12 @@ function calculator(
   }
   const readPage = vi.fn<typeof fetch>()
   const navigation = new EventTarget()
-  const addListener = vi.fn()
+  const listeners = new Set<
+    (message: object, sender: object, respond: (result: unknown) => void) => void
+  >()
+  const extension = "branch-hunter"
+  const getURL = (file: string) => `chrome-extension://${extension}/${file}`
+  const windowEvents = new EventTarget()
   let host: HTMLElement | undefined
   const anchor = {
     insertAdjacentElement: (_: string, node: HTMLElement) => {
@@ -172,6 +178,7 @@ function calculator(
   }
   const sendMessage = vi.fn(
     async ({ type, params }: Message): Promise<{ ok: boolean; [field: string]: unknown }> => {
+      if (type === "BRANCH_ACCESS" && checkAccess) return checkAccess()
       if (!quote) throw new Error("offline")
       return type === "BRANCH_ITEM"
         ? {
@@ -205,18 +212,29 @@ function calculator(
         ? search
         : new URL("https://www.mercadolivre.com.br/produto/p/MLB68773047/" + search),
     navigation,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
     MutationObserver: class {
       observe() {}
     },
     chrome: {
-      runtime: { sendMessage, getManifest: () => manifest, onMessage: { addListener } },
+      runtime: {
+        id: extension,
+        getURL,
+        sendMessage,
+        getManifest: () => manifest,
+        onMessage: {
+          addListener: listeners.add.bind(listeners),
+          removeListener: listeners.delete.bind(listeners),
+        },
+      },
     },
     setTimeout,
     clearTimeout,
   })
   for (const path of manifest.content_scripts[0].js) {
     runInContext(file(path), sandbox, { filename: path })
-    if (path === "src/access.js")
+    if (path === "src/access.js" && !checkAccess)
       sandbox.watchBranchAccess = (notify: (id: string) => void) => {
         notify("org")
         return () => {}
@@ -235,10 +253,23 @@ function calculator(
   return {
     document,
     navigation,
+    focus: () => windowEvents.dispatchEvent(new Event("focus")),
+    preferencesChanged: (id = extension, url = getURL("popup/popup.html")) => {
+      for (const listener of [...listeners])
+        listener(
+          {
+            type: "BRANCH_PREFERENCES_CHANGED",
+            preferences: { taxRate: 80 },
+            organizationId: "other",
+          },
+          { id, url },
+          vi.fn(),
+        )
+    },
     popup: () => {
       const respond = vi.fn()
-      for (const [listener] of addListener.mock.calls)
-        listener({ type: "BRANCH_OPEN_CALCULATOR" }, {}, respond)
+      for (const listener of [...listeners])
+        listener({ type: "BRANCH_OPEN_CALCULATOR" }, { id: extension }, respond)
       return respond.mock.calls[0]?.[0]
     },
     readPage,
@@ -250,6 +281,99 @@ function calculator(
   }
 }
 describe("ZIP baixado no site", () => {
+  it("atualiza os padrões do popup pelo worker sem consultar o anúncio novamente ou perder edições", async () => {
+    let preferences: { taxRate: number; packaging: number; listing: string } | null = {
+      taxRate: 4.25,
+      packaging: 2.35,
+      listing: "gold_pro",
+    }
+    const checkAccess = vi.fn(() => ({
+      ok: true,
+      organizationId: "org",
+      hunterProfile: "a",
+      preferences,
+    }))
+    const app = calculator(
+      "Ferro",
+      200,
+      () => ({ shippingCost: 0 }),
+      undefined,
+      "",
+      {
+        itemId: "MLB1234",
+        catalogListing: false,
+        listingType: "gold_special",
+      },
+      checkAccess,
+    )
+    await vi.advanceTimersByTimeAsync(10)
+    const { widgets, input, text } = app
+    input("cost", "80")
+    expect(widgets.tax.value).toBe("4,25")
+    expect(text("taxValue")).toBe("R$ 8,50")
+    expect(widgets.packagingLine.hidden).toBe(false)
+    expect(text("packaging")).toBe("R$ 2,35")
+    expect(text("profit")).toBe("R$ 43,55")
+
+    preferences = { taxRate: 5, packaging: 0, listing: "auto" }
+    app.preferencesChanged("different-extension")
+    app.preferencesChanged(undefined, "https://www.mercadolivre.com.br/")
+    expect(checkAccess).toHaveBeenCalledTimes(1)
+    app.preferencesChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(checkAccess).toHaveBeenCalledTimes(2)
+    expect(widgets.tax.value).toBe("5")
+    expect(widgets.packagingLine.hidden).toBe(true)
+    expect(text("packaging")).toBe("")
+    expect(text("profit")).toBe("R$ 64,90")
+
+    input("tax", "7")
+    widgets.gold_pro.onclick?.()
+    preferences = { taxRate: 1, packaging: 3, listing: "gold_special" }
+    app.focus()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(widgets.tax.value).toBe("7")
+    expect(widgets.cost.value).toBe("80")
+    expect(text("packaging")).toBe("R$ 3,00")
+    expect(text("profit")).toBe("R$ 37,40")
+    // A reset saved while the focus request is still pending should win.
+    app.focus()
+    preferences = null
+    app.preferencesChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(widgets.packagingLine.hidden).toBe(true)
+    expect(widgets.tax.value).toBe("7")
+    expect(text("profit")).toBe("R$ 40,40")
+    expect(
+      app.sendMessage.mock.calls.filter(([m]) => m.type !== "BRANCH_ACCESS").map(([m]) => m.type),
+    ).toEqual(["BRANCH_ITEM", "BRANCH_V2_QUOTE", "BRANCH_V2_QUOTE"])
+  })
+
+  it("limpa a simulação ao trocar de perfil na mesma empresa ou trocar de empresa", async () => {
+    const session = { organizationId: "org", hunterProfile: "a" }
+    const app = calculator(
+      "Ferro",
+      200,
+      () => ({ shippingCost: 0 }),
+      undefined,
+      "",
+      undefined,
+      () => ({ ok: true, ...session }),
+    )
+    await vi.advanceTimersByTimeAsync(10)
+    for (const next of [{ hunterProfile: "b" }, { organizationId: "second" }]) {
+      app.input("cost", "70")
+      app.input("tax", "8")
+      app.widgets.gold_pro.onclick?.()
+      Object.assign(session, next)
+      app.focus()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(app.widgets.cost.value).toBe("")
+      expect(app.widgets.tax.value).toBe("0")
+      expect(app.widgets.gold_special.setAttribute).toHaveBeenLastCalledWith("aria-pressed", "true")
+    }
+  })
+
   it.each(["s", "s?quantity=100", "s/?page=2", "reviews"])(
     "não insere nem abre a calculadora na subpágina %s mesmo com título e preço",
     (path) => {

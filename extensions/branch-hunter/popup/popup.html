@@ -1,76 +1,178 @@
 <!doctype html>
 <html lang="pt-BR">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Branch Hunter</title>
-    <style>
-      body {
-        font: 14px system-ui;
-        width: 270px;
-        padding: 18px;
-        color: #18382b;
-      }
-      h1 {
-        font-size: 21px;
-        margin: 0 0 8px;
-      }
-      a,
-      button {
-        display: block;
-        background: #176249;
-        color: white;
-        padding: 10px;
-        border-radius: 8px;
-        text-align: center;
-        text-decoration: none;
-        font-weight: 600;
-        border: 0;
-        width: 100%;
-        box-sizing: border-box;
-        cursor: pointer;
-        margin-top: 8px;
-        font: inherit;
-      }
-      p {
-        line-height: 1.5;
-        color: #53645d;
-      }
-      #exportLogistics {
-        background: #eff2ff;
-        color: #30439c;
-        border: 1px solid #c2cdfa;
-        font-weight: 600;
-      }
-      #logisticsStatus {
-        font-size: 12px;
-        margin-bottom: 0;
-      }
-    </style>
+    <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <h1>Branch Hunter</h1>
-    <button id="open">Abrir calculadora nesta página</button>
-    <p id="status" aria-live="polite">Veja os custos, o lucro, a margem e o ROI no anúncio.</p>
-    <p>
-      Requer conta Branch com acesso ao Hunter. Mantenha aberta uma única aba da empresa
-      selecionada.
-    </p>
-    <a href="https://branchcommercehub.com/dashboard" target="_blank" rel="noreferrer"
-      >Abrir BranchCommerce</a
-    >
-    <button id="exportLogistics" type="button">Baixar relatório de logística</button>
-    <p id="logisticsStatus" aria-live="polite">
-      Após conferir os concorrentes, salve o relatório desta aba. O arquivo fica no seu computador.
-    </p>
-    <a href="../demo/index.html" target="_blank" rel="noopener noreferrer">Demonstração</a>
-    <a
-      href="https://branchcommercehub.com/privacidade#branch-hunter"
-      target="_blank"
-      rel="noopener noreferrer"
-      style="background: white; color: #176249; text-decoration: underline"
-      >Privacidade da extensão</a
-    >
-    <script src="popup.js"></script>
+    <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+      <symbol id="reload" viewBox="0 0 24 24"><path d="M21 4v6h-6M21 10a9 9 0 1 0-2.4 8" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+      <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12" /></symbol>
+      <symbol id="calc" viewBox="0 0 24 24">
+        <rect x="4" y="2" width="16" height="20" rx="3" />
+        <path d="M8 7h8M8 12h.1m4 0h.1m4 0h.1M8 16h.1m4 0h.1m4 0h.1" stroke-width="2.5" />
+      </symbol>
+      <symbol id="box" viewBox="0 0 24 24">
+        <path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10M7.5 4.5l9 5" />
+      </symbol>
+      <symbol id="tax" viewBox="0 0 24 24">
+        <path d="M5 19 19 5" />
+        <circle cx="7" cy="7" r="2.5" />
+        <circle cx="17" cy="17" r="2.5" />
+      </symbol>
+      <symbol id="tag" viewBox="0 0 24 24">
+        <path d="M3 3h9l9 9-9 9-9-9Z" />
+        <circle cx="8" cy="8" r="1.2" />
+      </symbol>
+      <symbol id="truck" viewBox="0 0 24 24">
+        <path d="M3 17V6h11v11H8m6-8h4l4 5v3h-1m-7 0h2" />
+        <circle cx="5.5" cy="17" r="2.5" />
+        <circle cx="18.5" cy="17" r="2.5" />
+      </symbol>
+      <symbol id="pen" viewBox="0 0 24 24">
+        <path d="m15 5 4 4M4 16 17 3a2.83 2.83 0 0 1 4 4L8 20l-5 1Z" />
+      </symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="m10 8 6 4-6 4Z" />
+      </symbol>
+      <symbol id="more" viewBox="0 0 24 24">
+        <path stroke-width="3" d="M5 12h.1m7 0h.1m7 0h.1" />
+      </symbol>
+    </svg>
+    <header>
+      <img src="../icons/icon-48.png" alt="" width="38" height="38" />
+      <h1>Branch Hunter</h1>
+      <span id="version"></span>
+      <button
+        type="button"
+        id="refresh"
+        class="icon"
+        title="Atualizar conexão"
+        aria-label="Atualizar conexão"
+      >
+        <svg aria-hidden="true"><use href="#reload" /></svg>
+      </button>
+    </header>
+    <main>
+      <section id="home">
+        <div class="hero">
+          <span id="badge">Conectando</span>
+          <h2 id="company">Verificando sua conta…</h2>
+          <p id="detail"></p>
+          <button type="button" class="primary" id="open" hidden>
+            <svg aria-hidden="true"><use id="actionIcon" href="#calc" /></svg
+            ><span id="actionText"></span>
+          </button>
+        </div>
+        <section id="summary" hidden>
+          <div class="sectionHeading">
+            <h3>Minha calculadora</h3>
+            <button id="edit" type="button">
+              <svg aria-hidden="true"><use href="#pen" /></svg>Editar
+            </button>
+          </div>
+          <dl>
+            <div>
+              <dt>
+                <svg aria-hidden="true"><use href="#tax" /></svg>Imposto
+              </dt>
+              <dd id="taxValue"></dd>
+            </div>
+            <div>
+              <dt>
+                <svg aria-hidden="true"><use href="#box" /></svg>Embalagem por unidade
+              </dt>
+              <dd id="packValue"></dd>
+            </div>
+            <div>
+              <dt>
+                <svg aria-hidden="true"><use href="#tag" /></svg>Tipo de anúncio
+              </dt>
+              <dd id="listingValue"></dd>
+            </div>
+            <div>
+              <dt>
+                <svg aria-hidden="true"><use href="#truck" /></svg>Frete
+              </dt>
+              <dd>Estimado</dd>
+            </div>
+          </dl>
+          <button type="button" id="review" hidden>
+            Revisar custos da empresa<svg aria-hidden="true"><use href="#arrow" /></svg>
+          </button>
+        </section>
+        <p class="hint" id="intro" hidden>
+          Veja o lucro, a margem e o ROI direto no anúncio do Mercado Livre.
+        </p>
+        <nav aria-label="Atalhos">
+          <button id="branch" hidden type="button">
+            Abrir Branch<svg aria-hidden="true"><use href="#external" /></svg>
+          </button>
+          <a id="tryDemo" href="../demo/index.html" target="_blank" rel="noopener noreferrer"
+            ><svg aria-hidden="true"><use href="#play" /></svg>Demonstração</a
+          >
+          <button id="tools" type="button">
+            <svg aria-hidden="true"><use href="#more" /></svg>Mais opções
+          </button>
+        </nav>
+      </section>
+      <section id="editor" hidden>
+        <button class="back" type="button">
+          <svg aria-hidden="true"><use href="#arrow" /></svg>Voltar
+        </button>
+        <h2>Padrões da calculadora</h2>
+        <p class="hint" id="scope"></p>
+        <form id="form" novalidate>
+          <div class="pair">
+            <label
+              >Imposto (%)<input type="text" inputmode="decimal" id="taxInput" required
+            /></label>
+            <label
+              >Embalagem (R$)<input type="text" inputmode="decimal" id="packInput" required
+            /></label>
+          </div>
+          <label
+            >Tipo de anúncio<select id="listingInput">
+              <option value="auto">Usar o do anúncio</option>
+              <option value="gold_special">Clássico</option>
+              <option value="gold_pro">Premium</option>
+            </select></label
+          >
+          <button type="button" class="copy" id="copy" hidden>Usar valores da empresa</button>
+          <p class="hint">Só para você neste navegador. Os custos da empresa ficam como estão.</p>
+          <button type="submit" class="primary" id="save">Salvar padrões</button>
+          <button type="button" id="reset">Restaurar padrões</button>
+        </form>
+      </section>
+      <section id="options" hidden>
+        <button class="back" type="button">
+          <svg aria-hidden="true"><use href="#arrow" /></svg>Voltar
+        </button>
+        <h2>Mais opções</h2>
+        <p id="flex" class="hint" hidden></p>
+        <div class="links">
+          <button id="costs" type="button" hidden>
+            Custos da empresa<svg aria-hidden="true"><use href="#external" /></svg>
+          </button>
+          <a href="../demo/index.html" target="_blank" rel="noopener noreferrer"
+            >Demonstração<svg aria-hidden="true"><use href="#play" /></svg
+          ></a>
+          <button id="exportLogistics" type="button">
+            Baixar relatório de logística<svg aria-hidden="true"><use href="#truck" /></svg>
+          </button>
+          <a id="privacy" href="https://branchcommercehub.com/privacidade#branch-hunter"
+            >Privacidade da extensão<svg aria-hidden="true"><use href="#external" /></svg
+          ></a>
+        </div>
+        <p class="hint" id="logisticsStatus" role="status"></p>
+      </section>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+    <script src="../src/ml-page-utils.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

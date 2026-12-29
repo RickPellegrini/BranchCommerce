@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Branch Hunter — Calculadora para Mercado Livre",
   "description": "Calcule margem e compare ofertas no Mercado Livre. Requer conta Branch e plano ativo ou acesso concedido.",
-  "version": "0.9.31",
+  "version": "0.9.32",
   "action": {
     "default_title": "Branch Hunter",
     "default_popup": "popup/popup.html",

@@ -1,14 +1,18 @@
-# Branch Hunter 0.9.31
+# Branch Hunter 0.9.32
 
-Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.31 no cabeçalho da calculadora.
+Extraia o ZIP. Se já usa a extensão, substitua os arquivos na pasta instalada, abra `chrome://extensions` e clique em **Recarregar**. Para a primeira instalação, ative o modo do desenvolvedor e carregue a pasta `branch-hunter` sem compactação. Atualize a página do anúncio e confira a versão 0.9.32 no cabeçalho da calculadora.
 
 Para calcular em anúncios reais, entre na Branch com uma empresa que tenha acesso ao Hunter. Mantenha uma única aba da Branch aberta com a empresa correta. A extensão consulta a empresa nessa aba, sem enviar os dados de acesso ao anúncio.
 
+No ícone da extensão, selecione **Entrar na Branch**. O login é feito na própria Branch. O painel mostra a versão instalada, a empresa ativa, o perfil e os padrões da calculadora. Em uma página de produto, **Abrir calculadora** vai direto à simulação.
+
+Em **Minha calculadora → Editar**, defina o imposto, o custo de embalagem por unidade e o tipo de anúncio. Se a embalagem já faz parte do custo do produto, deixe a embalagem zerada. **Usar valores da empresa** copia o imposto e a embalagem vigentes disponíveis para proprietários e administradores com acesso à Gestão. Confira os campos e clique em **Salvar padrões**. Os valores ficam neste navegador, separados por usuário e empresa, sem alterar o financeiro. A cópia não acompanha mudanças futuras na empresa. **Restaurar padrões** apaga a cópia local e volta a usar imposto e embalagem zerados e o tipo do anúncio. Valores já digitados no anúncio têm prioridade.
+
 A extensão confere a voltagem mesmo quando o seletor usa o código do catálogo no endereço e a lista usa o valor em volts. Se as opções forem diferentes ou ambíguas, a extensão interrompe a comparação. A conferência de logística também pode validar a ficha de cada vendedor quando a lista não mostra o botão de compra. Se a verificação não puder começar, consulte o rodapé e o relatório de logística. Um traço na coluna de estoque significa que a quantidade ainda não foi confirmada.
 
-Para testar sem conta, abra **Demonstração** no ícone da extensão. O simulador e a busca usam exemplos locais identificados, sem consultar a empresa nem o Mercado Livre. A loja recebe o ZIP público de `node scripts/pack-branch-hunter-store.mjs`, sem o módulo de conferência de limites da conta piloto.
+Para testar sem conta, abra **Mais opções → Demonstração** no ícone da extensão. O simulador e a busca usam exemplos locais identificados, sem consultar a empresa nem o Mercado Livre. A loja recebe o ZIP público de `node scripts/pack-branch-hunter-store.mjs`, sem o módulo de conferência de limites da conta piloto.
 
-Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.
+Abra **Ver concorrentes** em uma página recém-carregada, aguarde o fim da consulta e use **Mais opções → Baixar relatório de logística** no ícone da extensão. O arquivo separa os indícios brutos de Flex das confirmações, distingue os motivos do descarte e indica se uma simulação local ignorando apenas a quantidade na raiz do registro mudaria a leitura. A simulação nunca altera os selos. A validação de perfis com espaços exige que o nome e as referências ao anúncio e à loja coincidam.
 
 ## Logística
 
@@ -58,7 +62,7 @@ O selo da calculadora começa pelo tipo da página. Quando o Mercado Livre devol
 
 1. Abra o anúncio no Mercado Livre com a extensão ativa. Evite manter duas versões ativas ao mesmo tempo.
 2. Na calculadora, clique em **Ver concorrentes** e mantenha a aba ativa até a conferência terminar.
-3. No ícone da extensão Branch Hunter, clique em **Baixar relatório de logística**. Se o arquivo indicar “em andamento”, baixe de novo depois da conferência.
+3. No ícone da extensão Branch Hunter, clique em **Mais opções → Baixar relatório de logística**. Se o arquivo indicar “em andamento”, baixe de novo depois da conferência.
 
 O relatório da última consulta fica disponível na aba por até dez minutos. Uma nova consulta substitui a anterior. O arquivo JSON baixado permanece no seu computador. Ele contém códigos públicos de catálogo e anúncio, fontes consultadas, motivos do descarte e as etiquetas exibidas antes de filtrar a tabela. O relatório não envia esses dados ao servidor. O diagnóstico registra apenas o que a extensão recebe. Uma resposta sem confirmação de Flex não permite concluir que o Flex esteja inativo.
 

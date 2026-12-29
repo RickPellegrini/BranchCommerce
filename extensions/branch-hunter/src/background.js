@@ -1,5 +1,6 @@
 import { queryBranch } from "./app-bridge.js"
 
+import { isProfile, readPreferences } from "./preferences.js"
 import { createCatalogHistory } from "./catalog-history.js"
 
 const historyStore = createCatalogHistory()
@@ -29,7 +30,15 @@ async function requestQuote(message) {
     func: queryBranch,
     args: [appOrigin, message.type, message.params],
   })
-  return frame?.result ?? { ok: false, error: retry }
+  const result = frame?.result
+  if (message.type === "BRANCH_ACCESS" && result?.ok && isProfile(result.hunterProfile)) {
+    try {
+      return { ...result, preferences: await readPreferences(result.hunterProfile) }
+    } catch {
+      return { ok: false, error: "Confira os padrões no ícone do Hunter." }
+    }
+  }
+  return result ?? { ok: false, error: retry }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {

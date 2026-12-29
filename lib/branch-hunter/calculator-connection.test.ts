@@ -17,6 +17,11 @@ const fetchApp = vi.fn()
 const tabs = vi.fn()
 const execute = vi.fn()
 const register = vi.fn()
+const readPreferences = vi.hoisted(() => vi.fn())
+vi.mock(import("@/extensions/branch-hunter/src/preferences.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readPreferences,
+}))
 
 async function request(message: object) {
   return new Promise((resolve, reject) => {
@@ -57,10 +62,56 @@ describe("Conexão da calculadora com a aba da empresa", () => {
       fetchApp.mockResolvedValueOnce(ok({ ...company, access: { hunter } }))
       const result = await request({ type: "BRANCH_ACCESS", params: {} })
       expect(result).toMatchObject({ ok: hunter === true })
+      if (hunter) expect(result).toEqual({ ok: true, ...company })
+      expect(readPreferences).not.toHaveBeenCalled()
       expect(fetchApp).toHaveBeenCalledTimes(1)
       expect(fetchApp.mock.calls[0][0]).toBe("/api/workspace/context")
     },
   )
+
+  it.each([null, { taxRate: 4, packaging: 0.5, listing: "gold_special" }])(
+    "consulta só as preferências do perfil autorizado pela Branch (%#)",
+    async (preferences) => {
+      const hunterProfile = "af23".repeat(16)
+      fetchApp.mockResolvedValueOnce(
+        ok({ ...company, access: { hunter: true }, hunterProfile, defaults: { taxRate: 7 } }),
+      )
+      readPreferences.mockResolvedValueOnce(preferences)
+      const result = await request({
+        type: "BRANCH_ACCESS",
+        params: { hunterProfile: "0".repeat(64), preferences: { taxRate: 99 } },
+      })
+      expect(readPreferences).toHaveBeenCalledExactlyOnceWith(hunterProfile)
+      expect(result).toEqual({ ok: true, ...company, hunterProfile, preferences })
+      expect(fetchApp.mock.calls[0][0]).toBe("/api/workspace/context")
+    },
+  )
+
+  it.each([
+    { hunter: false, hunterProfile: "a".repeat(64) },
+    { hunter: true, hunterProfile: "a".repeat(63) },
+    { hunter: true, hunterProfile: "z".repeat(64) },
+  ])(
+    "não lê preferências sem autorização ou perfil válido (%#)",
+    async ({ hunter, hunterProfile }) => {
+      fetchApp.mockResolvedValueOnce(ok({ ...company, access: { hunter }, hunterProfile }))
+      const result = await request({ type: "BRANCH_ACCESS", params: {} })
+      expect(readPreferences).not.toHaveBeenCalled()
+      expect(result).not.toHaveProperty("preferences")
+      if (!hunter) expect(result).toMatchObject({ ok: false })
+    },
+  )
+
+  it("bloqueia o acesso em caso de falha ao ler preferências locais", async () => {
+    const hunterProfile = "b".repeat(64)
+    fetchApp.mockResolvedValueOnce(ok({ ...company, access: { hunter: true }, hunterProfile }))
+    readPreferences.mockRejectedValueOnce(new Error("storage"))
+    const result = await request({ type: "BRANCH_ACCESS", params: {} })
+    expect(readPreferences).toHaveBeenCalledExactlyOnceWith(hunterProfile)
+    expect(result).toMatchObject({ ok: false })
+    expect(result).not.toHaveProperty("preferences")
+  })
+
   it("interrompe a identificação de produto quando há troca de empresa", async () => {
     fetchApp.mockResolvedValueOnce(ok({ organizationId: "other" }))
     expect(await request({ ...item, params: { ...item.params, ...company } })).toMatchObject({

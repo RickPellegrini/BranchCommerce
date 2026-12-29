@@ -43,6 +43,24 @@ it("empacota a edição pública sem o piloto ou scripts de demonstração nos a
   expect(file(manifest.action.default_popup)).toContain("../demo/index.html")
 })
 
+it("inclui os estilos e os módulos de preferências e do popup no ZIP da loja", () => {
+  const { action } = JSON.parse(file("manifest.json"))
+  const url = new URL(action.default_popup, "chrome-extension://branch/")
+  const { window } = new JSDOM(file(action.default_popup), { url: url.href })
+  try {
+    const { document } = window
+    const css = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]')
+    const script = document.querySelector<HTMLScriptElement>('script[type="module"]')
+    expect(css?.href).toBe("chrome-extension://branch/popup/popup.css")
+    expect(script?.src).toBe("chrome-extension://branch/popup/popup.js")
+    for (const asset of ["popup/popup.css", "popup/popup.js", "src/preferences.js"]) {
+      expect(archive[asset]?.length).toBeGreaterThan(0)
+    }
+  } finally {
+    window.close()
+  }
+})
+
 function demo(page: string) {
   const dom = new JSDOM(file("demo/" + page.split("?")[0]), {
     url: "chrome-extension://branch/demo/" + page,

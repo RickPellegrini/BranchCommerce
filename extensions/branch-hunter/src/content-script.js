@@ -55,6 +55,7 @@
     host.id = hostId
     const shadow = host.attachShadow({ mode: "closed" })
     let company = null
+    let profile, updatePreferences
     let stopWatching = () => {}
     const lock = (text) => {
       shadow.innerHTML =
@@ -62,7 +63,7 @@
       shadow.getElementById("accessHint").textContent = text
       anchor.insertAdjacentElement("afterend", host)
     }
-    const start = () =>
+    const start = (preferences) =>
       showCalculator({
         type,
         anchor,
@@ -71,29 +72,48 @@
         host,
         shadow,
         company,
+        preferences,
         stopWatching: () => stopWatching(),
       })
     if (demo) return start()
     lock("Verificando acesso…")
     dispose = () => stopWatching()
-    stopWatching = globalThis.watchBranchAccess((org) => {
-      if (activeUrl !== url || location.href !== url) return
-      if (company) {
-        // Dispose the previous organization's form, pending responses and catalog before remounting.
-        unmount()
-        mount()
-        return
-      }
-      if (!org) {
-        shadow.getElementById("accessHint").textContent =
-          "Abra uma única aba da BranchCommerce, entre na sua empresa e confira o acesso ao Hunter."
-        return
-      }
-      company = org
-      start()
-    })
+    stopWatching = globalThis.watchBranchAccess(
+      (org, hunterProfile, preferences) => {
+        if (activeUrl !== url || location.href !== url) return
+        if (company) {
+          if (company === org && profile === hunterProfile) {
+            updatePreferences(preferences)
+            return
+          }
+          // Never share the previous user's form, pending responses or catalog.
+          unmount()
+          mount()
+          return
+        }
+        if (!org) {
+          shadow.getElementById("accessHint").textContent =
+            "Abra uma única aba da BranchCommerce, entre na sua empresa e confira o acesso ao Hunter."
+          return
+        }
+        company = org
+        profile = hunterProfile
+        updatePreferences = start(preferences)
+      },
+      { includePreferences: true },
+    )
   }
-  function showCalculator({ type, anchor, url, release, host, shadow, company, stopWatching }) {
+  function showCalculator({
+    type,
+    anchor,
+    url,
+    release,
+    host,
+    shadow,
+    company,
+    preferences,
+    stopWatching,
+  }) {
     const icon = (name) => {
       const paths = {
         calculator:
@@ -301,8 +321,9 @@
         <div class="line fee-line"><span class="line-label">${icon("tag")}Taxa ML ${hint("Taxa ML", "Tarifa do plano selecionado. A parcela fixa, quando houver, já está incluída. O símbolo ≈ indica uma estimativa.")}</span><span class="amount"><b id="fee">—</b><small id="feePct"></small></span></div>
         <div class="line tax-line"><span class="line-label">${icon("percent")}Imposto ${hint("Imposto", "Alíquota aplicada ao preço de venda.")}</span><span class="amount"><b id="taxValue">—</b><small id="taxPct"></small></span></div>
         <div class="line cost-line"><span class="line-label">${icon("box")}Custo do produto ${hint("Custo do produto", "Quanto você paga por unidade. Sem esse custo, o lucro é parcial.")}</span><b id="productCost">—</b></div>
+        <div class="line cost-line" id="packagingLine" hidden><span class="line-label">${icon("box")}Embalagem ${hint("Embalagem", "Custo por unidade definido no menu da extensão. Se já incluiu esse valor no custo do produto, zere a embalagem no menu.")}</span><b id="packaging"></b></div>
         <div class="results" id="profitRow" aria-live="polite" aria-atomic="true">
-          <div class="line profit-line"><span class="line-label">${icon("chart")}<span id="profitLabel">Lucro estimado</span>${hint("Lucro", "Preço de venda menos taxa, imposto, frete e custo do produto. Quando falta um custo, o resultado é parcial.")}</span><b id="profit">—</b></div>
+          <div class="line profit-line"><span class="line-label">${icon("chart")}<span id="profitLabel">Lucro estimado</span>${hint("Lucro", "Preço de venda menos taxa, imposto, frete, custo do produto e embalagem, quando informada. Quando falta um custo, o resultado é parcial.")}</span><b id="profit">—</b></div>
           <div class="stats">
             <div class="stat"><span class="metric-label">${icon("percent")}Margem ${hint("Margem", "Lucro dividido pelo preço de venda.")}</span><b id="margin">—</b></div>
             <div class="stat"><span class="metric-label">${icon("target")}ROI ${hint("ROI", "Lucro dividido pelo custo do produto. Requer custo acima de zero.")}</span><b id="roi">—</b></div>
@@ -338,6 +359,8 @@
     }
     const written = new Set()
     let plan = "gold_special",
+      preferredPlan,
+      packaging = 0,
       quotes = {},
       errors = {},
       offerKey,
@@ -375,6 +398,25 @@
       return /^\d+(?:,\d{0,2})?$/.test(raw) ? Number(raw.replace(",", ".")) : NaN
     }
     const cents = (n) => Math.round(n * 100)
+    const selectPlan = (fallback = plan) => {
+      // A manual fee belongs to the listing type for which it was entered.
+      if (written.has("plan") || $("manualFeeValue").value) return
+      plan =
+        preferredPlan || (Object.hasOwn(types, item?.listingType) ? item.listingType : fallback)
+    }
+    const applyPreferences = (next) => {
+      if (!written.has("tax")) {
+        const rate = next?.taxRate
+        $("tax").value =
+          Number.isFinite(rate) && rate >= 0 && rate <= 100
+            ? String(cents(rate) / 100).replace(".", ",")
+            : "0"
+      }
+      packaging =
+        Number.isFinite(next?.packaging) && next.packaging > 0 ? cents(next.packaging) / 100 : 0
+      preferredPlan = Object.hasOwn(types, next?.listing) ? next.listing : undefined
+      selectPlan("gold_special")
+    }
     const setPrice = (n) => {
       if (Number.isFinite(n) && n > 0 && !written.has("price")) {
         $("price").value = n.toFixed(2).replace(".", ",")
@@ -489,6 +531,7 @@
         marketplaceFee: fee,
         shipping,
         tax,
+        packaging,
         otherCosts: 0,
       })
       const result = Number.isFinite(fee) ? scenario.result : null
@@ -515,6 +558,8 @@
       $("taxValue").textContent = money(tax)
       $("taxPct").textContent = Number.isFinite(value("tax")) ? pct(value("tax")) : ""
       $("productCost").textContent = money(value("cost"))
+      $("packagingLine").hidden = !packaging
+      $("packaging").textContent = packaging ? money(packaging) : ""
       const guessed =
         estimate?.standardOnly ||
         [
@@ -695,7 +740,7 @@
         }
         shadow.querySelector(".brand").title = item.company || "Branch Hunter"
         if (!Number.isFinite(value("price"))) setPrice(item.price)
-        if (!written.has("plan") && Object.hasOwn(types, item.listingType)) plan = item.listingType
+        selectPlan()
         // Only the user can select the manual mode.
         refresh()
       } catch (error) {
@@ -719,7 +764,12 @@
       }
     }
     globalThis.addEventListener?.("focus", resume)
+    if (!demo && preferences) applyPreferences(preferences)
     void loadItem()
+    return (next) => {
+      applyPreferences(next)
+      render()
+    }
   }
   mount()
   chrome.runtime.onMessage.addListener((message, sender, respond) => {

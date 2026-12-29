@@ -72,7 +72,7 @@ Abra `http://localhost:3000/assinatura` para testar o painel. Se a compra foi in
 
 ### Chrome Web Store
 
-Gerar o pacote com `node scripts/pack-branch-hunter-store.mjs`. A versão 0.9.31 exige acesso autorizado nos anúncios e na busca. A demonstração embarcada continua usando dados fictícios. Versões antigas instaladas podem conservar funções locais. Consultas remotas dependem da autorização do servidor.
+Gerar o pacote com `node scripts/pack-branch-hunter-store.mjs`. A versão 0.9.32 exige acesso autorizado nos anúncios e na busca. A demonstração embarcada continua usando dados fictícios. Versões antigas instaladas podem conservar funções locais. Consultas remotas dependem da autorização do servidor.
 
 Antes de enviar à loja, revisar a descrição, identificar a Branch como vendedora, explicitar a exigência de conta e plano, informar renovação, cancelamento e política de reembolso. Fornecer instruções de teste e acesso temporário para a análise da loja, sem acesso aos dados da empresa interna. A aprovação da loja é separada da publicação do painel.
 

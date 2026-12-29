@@ -164,6 +164,12 @@ export default function PrivacyPage() {
               tarifa e frete que você digita. A extensão não envia esses campos junto com a cotação.
             </p>
             <p>
+              Ao salvar os padrões da calculadora, o Hunter guarda no navegador o imposto, a
+              embalagem e o tipo de anúncio, separados por usuário e empresa. Copiar os custos da
+              empresa não altera o cadastro financeiro. Para apagar seus padrões, abra o ícone do
+              Hunter e selecione <strong>Editar</strong> e <strong>Restaurar padrões</strong>.
+            </p>
+            <p>
               O histórico de ofertas fica no navegador, separado por conta, empresa e produto.
               Guarda códigos de anúncios, horários, preços e, quando disponíveis, dados de estoque e
               liderança. A consulta mostra as últimas seis horas e remove registros mais antigos no

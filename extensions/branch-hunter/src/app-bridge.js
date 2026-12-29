@@ -37,7 +37,11 @@ export async function queryBranch(origin, type, fields) {
       return { ok: false, error: context?.error || login }
     if (access)
       return context?.data?.access?.hunter === true
-        ? { ok: true, organizationId }
+        ? {
+            ok: true,
+            organizationId,
+            ...(context.data.hunterProfile ? { hunterProfile: context.data.hunterProfile } : {}),
+          }
         : { ok: false, error: "Confira o acesso ao Hunter na Branch." }
     if (
       ((!item && !catalog) || (item && fields.organizationId)) &&
