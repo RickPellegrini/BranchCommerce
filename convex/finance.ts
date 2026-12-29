@@ -236,6 +236,7 @@ async function writeOnce(
         "installmentCount",
         "installmentIndex",
         "linkedSourceTransactionId",
+        "taxPeriod",
       ] as const
       if (
         receipt.operation !== operation ||
@@ -306,8 +307,31 @@ function guardDirectCredit(input: Partial<NewTransaction>) {
     )
 }
 
+function validateTaxPayment(
+  period: string | undefined,
+  entry: {
+    kind: string
+    date: string
+    payStatus?: string
+    linkedSourceTransactionId?: Id<"transactions">
+  },
+) {
+  if (period === undefined) return
+  if (
+    entry.kind !== "expense" ||
+    entry.linkedSourceTransactionId ||
+    entry.payStatus === "pending" ||
+    !/^20\d{2}-(0[1-9]|1[0-2])$/.test(period) ||
+    period > entry.date.slice(0, 7) ||
+    entry.date > businessDay()
+  )
+    throw new ConvexError("Confira a competência e a data do pagamento do imposto.")
+}
+
 export const addTransaction = mutation({
+  returns: v.id("transactions"),
   args: {
+    taxPeriod: v.optional(v.string()),
     requestId: v.optional(v.string()),
     userId: v.optional(v.string()),
     organizationId: v.optional(v.id("organizations")),
@@ -355,6 +379,7 @@ export const addTransaction = mutation({
         throw new ConvexError("Quite a parcela pela fatura em Contas a pagar.")
     }
     guardDirectCredit(args)
+    validateTaxPayment(args.taxPeriod, args)
     const now = Date.now()
     const result = await writeOnce(ctx, scope, "manual", args.requestId, [
       {
@@ -365,6 +390,7 @@ export const addTransaction = mutation({
         amount: args.amount,
         date: args.date,
         description: args.description.trim(),
+        taxPeriod: args.taxPeriod,
         categoryId: args.categoryId,
         origin: args.origin,
         expenseType: args.expenseType,
@@ -420,6 +446,7 @@ export const updateTransaction = mutation({
       throw new Error("Lancamento nao encontrado.")
     }
     guardPayableEntry(transaction)
+    validateTaxPayment(transaction.taxPeriod, args)
     guardDirectCredit(transaction)
     guardDirectCredit({ ...args, paymentMethod: args.paymentMethod ?? transaction.paymentMethod })
 
@@ -1123,6 +1150,7 @@ async function readDre(
       t.payStatus,
       t.externalSource,
       t.date,
+      ...(t.taxPeriod ? [t.taxPeriod] : []),
     ]),
   ])
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))
@@ -1340,14 +1368,17 @@ export const getSaleCosts = query({
       .take(32)
   },
 })
+const optionalCost = v.optional(v.union(v.number(), v.null()))
 export const setSaleCosts = mutation({
   args: {
     organizationId: v.id("organizations"),
     period: v.string(),
-    merchandise: v.number(),
-    taxes: v.number(),
-    other: v.number(),
+    merchandise: optionalCost,
+    taxes: optionalCost,
+    other: optionalCost,
+    expectedUpdatedAt: v.optional(v.union(v.number(), v.null())),
   },
+  returns: v.null(),
   handler: async (ctx, args) => {
     const scope = await requireOrgPermission(ctx, "finance:manage", args.organizationId)
     if (
@@ -1357,31 +1388,57 @@ export const setSaleCosts = mutation({
           new Date(args.period).toISOString().slice(0, 10) !== args.period))
     )
       throw new Error("Período inválido.")
+    const fields = ["merchandise", "taxes", "other"] as const
+    const touched = fields.filter((field) => args[field] !== undefined)
     if (
-      ![args.merchandise, args.taxes, args.other].every(
-        (n) => Number.isFinite(n) && n >= 0 && n <= 1e9,
-      )
+      !touched.length ||
+      (args.expectedUpdatedAt === undefined && fields.some((field) => args[field] == null))
     )
-      throw new Error("Informe custos reais não negativos.")
+      throw new ConvexError("Atualize a página e informe ao menos um valor.")
     const row = await ctx.db
       .query("financeSaleCosts")
       .withIndex("by_organization_and_period", (q) =>
         q.eq("organizationId", scope.organizationId).eq("period", args.period),
       )
       .unique()
-    const values = {
-      merchandise: Math.round(args.merchandise * 100) / 100,
-      taxes: Math.round(args.taxes * 100) / 100,
-      other: Math.round(args.other * 100) / 100,
-      updatedAt: Date.now(),
+    if (
+      (args.expectedUpdatedAt !== undefined &&
+        (row?.updatedAt ?? null) !== args.expectedUpdatedAt) ||
+      (row &&
+        args.expectedUpdatedAt === undefined &&
+        fields.some((field) => row[field] === undefined))
+    )
+      throw new ConvexError("Os custos mudaram. Atualize a página e confira os valores.")
+    // Omitted fields stay as-is. A deliberate null clears only that fallback.
+    const patch: Partial<Pick<Doc<"financeSaleCosts">, (typeof fields)[number]>> = {}
+    for (const field of touched) {
+      const value = args[field]
+      if (value === null) {
+        patch[field] = undefined
+        continue
+      }
+      if (
+        value === undefined ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > 1e9 ||
+        Math.round(value * 100) / 100 !== value
+      )
+        throw new ConvexError("Informe custos não negativos com até duas casas decimais.")
+      patch[field] = value
     }
-    if (row) await ctx.db.patch(row._id, values)
+    if (!fields.some((field) => (touched.includes(field) ? patch[field] : row?.[field]) != null))
+      throw new ConvexError("Informe ao menos um valor para o período.")
+    const updatedAt = Math.max(Date.now(), (row?.updatedAt ?? 0) + 1)
+    if (row) await ctx.db.patch(row._id, { ...patch, updatedAt })
     else
       await ctx.db.insert("financeSaleCosts", {
         organizationId: scope.organizationId,
         period: args.period,
-        ...values,
+        ...patch,
+        updatedAt,
       })
+    return null
   },
 })
 

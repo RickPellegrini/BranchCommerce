@@ -663,6 +663,7 @@ export const pay = mutation({
         tx?.organizationId === org.organizationId &&
           tx.kind === "expense" &&
           !tx.payableId &&
+          (!tx.taxPeriod || bill.type === "tax") &&
           !tx.installmentPlanId &&
           tx.paymentMethod !== "credit" &&
           tx.payStatus !== "pending" &&

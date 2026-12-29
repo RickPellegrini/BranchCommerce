@@ -252,14 +252,17 @@ export default defineSchema({
   financeSaleCosts: defineTable({
     organizationId: v.id("organizations"),
     period: v.string(),
-    merchandise: v.number(),
-    taxes: v.number(),
-    other: v.number(),
+    // An absent amount still needs confirmation. Zero is an explicit declaration.
+    merchandise: v.optional(v.number()),
+    taxes: v.optional(v.number()),
+    other: v.optional(v.number()),
     updatedAt: v.number(),
   }).index("by_organization_and_period", ["organizationId", "period"]),
 
   transactions: defineTable({
     ...cardTxFields,
+    // Month of assessment for taxes posted directly in Cash. The date remains the actual payment.
+    taxPeriod: v.optional(v.string()),
     userId: v.string(),
     organizationId: v.id("organizations"),
     createdByUserId: v.optional(v.string()),

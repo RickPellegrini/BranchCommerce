@@ -74,6 +74,7 @@ export function WorkspaceFinance({
   const [description, setDescription] = useState("")
   const [amount, setAmount] = useState("")
   const [date, setDate] = useState(today())
+  const [taxPeriod, setTaxPeriod] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")
   const submitting = useRef(false)
@@ -96,6 +97,7 @@ export function WorkspaceFinance({
         date,
         description.trim(),
         categoryId,
+        taxPeriod,
       ])
       if (!intent.current || key !== intent.current.key)
         intent.current = { key, id: crypto.randomUUID() }
@@ -108,9 +110,11 @@ export function WorkspaceFinance({
         description,
         categoryId,
         origin: "Manual",
+        ...(kind === "expense" && taxPeriod !== null && { taxPeriod }),
       })
       intent.current = null
       setDescription("")
+      setTaxPeriod(null)
       setAmount("")
       setCategoryName("")
       setMonth(date.slice(0, 7))
@@ -271,6 +275,7 @@ export function WorkspaceFinance({
                       onChange={(e) => {
                         setKind(e.target.value as "income" | "expense")
                         setCategory("")
+                        setTaxPeriod(null)
                       }}
                     >
                       <option value="expense">Despesa</option>
@@ -333,6 +338,38 @@ export function WorkspaceFinance({
                         required
                       />
                     </label>
+                  )}
+                  {kind === "expense" && (
+                    <div className="col-span-full grid gap-2 text-sm">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={taxPeriod !== null}
+                          onChange={(e) => setTaxPeriod(e.currentTarget.checked ? "" : null)}
+                        />
+                        Pagamento de imposto já apurado
+                      </label>
+                      {taxPeriod !== null && (
+                        <>
+                          <label className="grid max-w-xs gap-1">
+                            Competência do imposto
+                            <Input
+                              type="month"
+                              min="2000-01"
+                              max={date.slice(0, 7)}
+                              required
+                              value={taxPeriod}
+                              onChange={(e) => setTaxPeriod(e.target.value)}
+                            />
+                          </label>
+                          <p className="bc-subtle">
+                            Use a data do pagamento para o caixa. Este lançamento fica fora dos
+                            ajustes da DRE. Registre o imposto no mês de competência em Custos
+                            complementares, se ainda não foi apurado.
+                          </p>
+                        </>
+                      )}
+                    </div>
                   )}
                 </fieldset>
                 {data.categoriesTruncated && (
@@ -406,6 +443,12 @@ export function WorkspaceFinance({
                             </td>
                             <td>
                               {tx.description}
+                              {tx.taxPeriod && (
+                                <small className="block text-muted-foreground">
+                                  Imposto de {tx.taxPeriod.slice(5)}/{tx.taxPeriod.slice(0, 4)} ·
+                                  somente caixa
+                                </small>
+                              )}
                               {tx.payableId && (
                                 <small className="block text-muted-foreground">
                                   Contas a pagar

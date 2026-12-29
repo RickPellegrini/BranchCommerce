@@ -15,7 +15,7 @@ const credit = { ...expense, paymentMethod: "credit", payStatus: "paid" } as con
 const invoice = { _id: "invoice", type: "card" }
 const bills = [invoice, { _id: "tax", type: "tax" }]
 const month = "2024-12"
-function summary(logisticType = "fulfillment", credit?: number) {
+function summary(logisticType = "fulfillment", credit?: number, taxRate: number | null = 4) {
   const sales = summarizeSales(
     month,
     [
@@ -39,7 +39,7 @@ function summary(logisticType = "fulfillment", credit?: number) {
     sales,
     financial,
     [{ itemId: "MLB4444", unitCost: 50, validFrom: month + "-01" }],
-    [{ validFrom: month + "-01", packaging: 0.5, taxRate: 4, flexCost: 12.9 }],
+    [{ validFrom: month + "-01", packaging: 0.5, taxRate, flexCost: 12.9 }],
     credit == null ? [] : [{ shipmentId: "1", credit }],
   )
   return {
@@ -148,6 +148,89 @@ describe("DRE e caixa", () => {
   })
 })
 
+describe("Fechamento por campo na DRE", () => {
+  const withoutRate = () => summary("fulfillment", undefined, null)
+
+  it("aceita apenas impostos no mês sem preencher Ads ou mudar o custo automático", () => {
+    const result = salesStatement(withoutRate(), month, [{ period: month, taxes: 6.21 }])
+    expect(result).toMatchObject({
+      known: 86.71,
+      total: null,
+      profit: null,
+      conflicts: [],
+      missingCosts: [{ label: "Outras despesas / Ads", value: null }],
+    })
+    expect(result.breakdown).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "Mercadorias", value: 50, source: "Custos dos produtos" }),
+        expect.objectContaining({
+          label: "Impostos",
+          value: 6.21,
+          source: "Total mensal informado",
+        }),
+      ]),
+    )
+    // Um valor do mês não deve ser lançado outra vez como custo do dia.
+    expect(result.chartDays[3].profit).toBeNull()
+  })
+
+  it("aceita apenas Ads e mantém impostos pendentes quando não há alíquota", () => {
+    const ads = [{ period: month, other: 2.4 }]
+    expect(salesStatement(summary(), month, ads)).toMatchObject({
+      total: 90.9,
+      profit: 109.1,
+      missingCosts: [],
+    })
+    expect(salesStatement(withoutRate(), month, ads)).toMatchObject({
+      known: 82.9,
+      total: null,
+      profit: null,
+      missingCosts: [{ label: "Impostos", value: null }],
+    })
+  })
+
+  it("diferencia zero confirmado de campo ausente e mantém a prioridade da alíquota vigente", () => {
+    const zero = [{ period: month, taxes: 0, other: 0 }]
+    expect(salesStatement(withoutRate(), month, zero)).toMatchObject({ total: 80.5, profit: 119.5 })
+    expect(salesStatement(summary(), month, zero)).toMatchObject({ total: 88.5, profit: 111.5 })
+    expect(salesStatement(withoutRate(), month, [{ period: month, other: 0 }]).profit).toBeNull()
+  })
+
+  it("não infere Ads zero em um mês sem entregas ou em um registro vazio", () => {
+    const sales = summarizeSales(month, [], true)
+    const financial = summarizeCompleted(sales, new Map())
+    const empty = {
+      ...summary(),
+      ...sales,
+      financial,
+      productCosts: summarizeProductCosts(sales, financial, []),
+    }
+    expect(salesStatement(empty, month, [{ period: month, taxes: 0 }])).toMatchObject({
+      profit: null,
+      missingCosts: [{ label: "Outras despesas / Ads" }],
+    })
+    expect(salesStatement(empty, month, [{ period: month, other: 0 }]).profit).toBe(0)
+    expect(
+      salesStatement(summary(), month, [
+        { period: month + "-01" },
+        { period: month + "-04", other: 0 },
+      ]).profit,
+    ).toBe(111.5)
+  })
+
+  it("libera a prévia Flex só após completar os demais campos, sem fechar o lucro oficial", () => {
+    const data = { ...summary("self_service", undefined, null), flexCreditsAvailable: true }
+    const tax = { period: month, taxes: 6.21 }
+    expect(salesStatement(data, month, [tax])).toMatchObject({ beforeCredit: null, profit: null })
+    expect(salesStatement(data, month, [tax, { period: month + "-04", other: 0 }])).toMatchObject({
+      beforeCredit: { logistics: 12.9, total: 99.61, profit: 100.39 },
+      profit: null,
+      total: null,
+      missingCosts: [{ label: "Logística própria Flex / Turbo" }],
+    })
+  })
+})
+
 describe("Cálculo comum da DRE e do gráfico diário", () => {
   function mixed() {
     const sales = summarizeSales(
@@ -207,6 +290,58 @@ describe("Cálculo comum da DRE e do gráfico diário", () => {
     expect(salesStatement(mixed(), month, all)).toMatchObject({ profit: 246.25, conflicts: [] })
     expect(salesStatement(mixed(), month, input.slice(0, 1)).profit).toBeNull()
   })
+  it("soma dias por campo mesmo com um fechamento mensal só de impostos", () => {
+    const input = [
+      { period: month, taxes: 9.65 },
+      { period: month + "-01", other: 0.1 },
+      { period: month + "-02", merchandise: 50, other: 0.2 },
+    ]
+    const result = salesStatement(mixed(), month, input)
+    expect(result).toMatchObject({ total: 159.95, profit: 240.05, conflicts: [] })
+    expect(result.chartDays.slice(0, 2).map((d) => d.profit)).toEqual([99.9, null])
+    expect(result.breakdown).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "Mercadorias", value: 150 }),
+        expect.objectContaining({
+          label: "Outras despesas / Ads",
+          value: 0.3,
+          source: "Soma diária informada",
+        }),
+      ]),
+    )
+    expect(
+      salesStatement(mixed(), month, [
+        input[0],
+        input[1],
+        { period: month + "-02", merchandise: 50 },
+      ]),
+    ).toMatchObject({ profit: null, missingCosts: [{ label: "Outras despesas / Ads" }] })
+  })
+
+  it("conserva apenas o conflito do campo informado e não deixa faltas diárias virarem zero", () => {
+    const days = [
+      { period: month + "-01", other: 0.1 },
+      { period: month + "-02", merchandise: 50, other: 0.2, taxes: 0 },
+    ]
+    expect(salesStatement(mixed(), month, [{ period: month, other: 0.31 }, ...days])).toMatchObject(
+      {
+        conflicts: ["Outras despesas / Ads"],
+        missingCosts: [{ label: "Outras despesas / Ads" }],
+        profit: null,
+      },
+    )
+    expect(salesStatement(mixed(), month, [{ period: month, other: 0.3 }, ...days])).toMatchObject({
+      conflicts: [],
+      profit: 249.7,
+    })
+    expect(
+      salesStatement(mixed(), month, [
+        { period: month, other: 0.3 },
+        { period: month + "-02", merchandise: 50 },
+      ]),
+    ).toMatchObject({ profit: null, missingCosts: [{ label: "Impostos" }] })
+  })
+
   it("não deixa um zero manual ocultar um recebimento pendente", () => {
     const data = mixed()
     data.productCosts.pendingDays = [month + "-02"]
@@ -283,6 +418,21 @@ describe("Custos parciais dentro de um dia", () => {
       }
     },
   )
+  it("protege o piso por item mesmo quando o lançamento só informa impostos", () => {
+    for (const period of [month, date]) {
+      const result = salesStatement(partial("items"), month, [{ period, taxes: 7.99 }])
+      expect(result).toMatchObject({
+        conflicts: ["Impostos"],
+        missingCosts: [
+          { label: "Mercadorias" },
+          { label: "Impostos" },
+          { label: "Outras despesas / Ads" },
+        ],
+        profit: null,
+      })
+    }
+  })
+
   it("preserva o maior total diário junto ao piso do dia sem complemento no fechamento do mês", () => {
     const data = partial("days")
     const first = { ...zero, merchandise: 125, taxes: 10 }

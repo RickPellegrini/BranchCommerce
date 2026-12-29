@@ -1,7 +1,7 @@
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
 import { excludedReasons, type DreCash } from "./dre-reconciliation"
 
-type Costs = { period: string; merchandise: number; taxes: number; other: number }
+type Costs = { period: string; merchandise?: number; taxes?: number; other?: number }
 const toCents = (x: number) => Math.round(x * 100)
 function sumMoney(values: (number | null | undefined)[]) {
   return values.every((v) => v != null) ? values.reduce((n, v) => n + toCents(v), 0) / 100 : null
@@ -15,7 +15,11 @@ export function salesStatement(
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(
     new Date(),
   )
-  const byDate = new Map(costs?.map((c) => [c.period, c]))
+  const byDate = new Map(
+    costs
+      ?.filter((c) => c.merchandise != null || c.taxes != null || c.other != null)
+      .map((c) => [c.period, c]),
+  )
   const monthly = byDate.get(month)
   const pending = new Set(summary?.productCosts?.pendingDays ?? [])
   const validDays = financial?.days.filter((d) => d.date <= today) ?? []
@@ -66,22 +70,21 @@ export function salesStatement(
       conflicts.push(label)
       return { value: null, source: "Total diário abaixo dos custos conhecidos" }
     }
-    const values = activeDays.map((d) => d[field])
-    const daily = fullPeriod ? sumMoney(values) : null
-    if (monthly) {
+    // Each cost is reconciled independently. A monthly tax entry leaves daily
+    // Ads intact, and an empty set of daily entries never confirms zero.
+    const daily = fullPeriod && activeDays.length ? sumMoney(activeDays.map((d) => d[field])) : null
+    const monthlyValue = monthly?.[field]
+    if (monthlyValue != null) {
       const knownCents = activeDays.reduce(
         (n, d) => n + Math.max(toCents(d[field] ?? 0), floor(d.date, field)),
         0,
       )
-      const monthlyCents = toCents(monthly[field])
-      if (
-        knownCents > monthlyCents ||
-        (activeDays.length && daily != null && monthlyCents !== toCents(daily))
-      ) {
+      const monthlyCents = toCents(monthlyValue)
+      if (knownCents > monthlyCents || (daily != null && monthlyCents !== toCents(daily))) {
         conflicts.push(label)
         return { value: null, source: "Divergência entre mês e dias" }
       }
-      return { value: monthly[field], source: "Total mensal informado" }
+      return { value: monthlyValue, source: "Total mensal informado" }
     }
     const mixed =
       field !== "other" &&

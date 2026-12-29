@@ -14,6 +14,7 @@ type Entry = Pick<
   stockCents?: number
   feeCents?: number
   externalSource?: string
+  taxPeriod?: string
 }
 type Category = { _id: string; name: string; kind: Entry["kind"] }
 type Bill = { _id: string; type?: string; cardCycleId?: string }
@@ -93,6 +94,12 @@ export function reconcileDreCash(entries: Entry[], categories: Category[], bills
       !valid(stock) ||
       !valid(fees) ||
       stock + fees > amount ||
+      (t.taxPeriod !== undefined &&
+        (t.kind !== "expense" ||
+          stock > 0 ||
+          fees > 0 ||
+          (bill && bill.type !== "tax") ||
+          !/^20\d{2}-(0[1-9]|1[0-2])$/.test(t.taxPeriod))) ||
       (t.kind === "income" && (bill || stock || fees))
     ) {
       hold("invalid", amount)
@@ -102,7 +109,7 @@ export function reconcileDreCash(entries: Entry[], categories: Category[], bills
       hold("marketplace", amount)
       continue
     }
-    if (bill?.type === "tax") {
+    if (bill?.type === "tax" || t.taxPeriod !== undefined) {
       hold("tax", amount)
       continue
     }

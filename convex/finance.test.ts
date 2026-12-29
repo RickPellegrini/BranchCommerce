@@ -1742,3 +1742,79 @@ describe("Complemento de custos históricos da DRE", () => {
     expect(await save(batch.slice(0, 50))).toEqual({ inserted: 50, skipped: 0 })
   })
 })
+
+describe("Imposto pago após o mês de competência", () => {
+  async function taxSetup() {
+    const { user1, user2 } = await setup()
+    const organizationId = (await user1.query(api.organizations.getCurrent, {}))!.organization._id
+    const categoryId = await user1.mutation(api.finance.addCategory, {
+      organizationId,
+      name: "Imposto",
+      kind: "expense",
+    })
+    const payment = {
+      organizationId,
+      categoryId,
+      kind: "expense" as const,
+      description: "Tributo",
+      taxPeriod: "2024-12",
+      date: "2025-01-15",
+      amount: 28.35,
+      requestId: "payment-tax",
+    }
+    return { user1, user2, organizationId, payment }
+  }
+  it("mantém o desembolso no caixa sem lançar outra despesa na DRE ou duplicar o pagamento", async () => {
+    const { user1, user2, organizationId, payment } = await taxSetup()
+    await expect(user2.mutation(api.finance.addTransaction, payment)).rejects.toThrow()
+    await user1.mutation(api.finance.setSaleCosts, {
+      organizationId,
+      period: payment.taxPeriod,
+      taxes: payment.amount,
+      expectedUpdatedAt: null,
+    })
+    const a = await user1.mutation(api.finance.addTransaction, payment)
+    expect(await user1.mutation(api.finance.addTransaction, payment)).toBe(a)
+    await expect(
+      user1.mutation(api.finance.addTransaction, { ...payment, taxPeriod: "2025-01" }),
+    ).rejects.toThrow()
+    const period = {
+      organizationId,
+      startDate: "2025-01-01",
+      endDate: "2025-01-31",
+      includeDre: true,
+    }
+    const out = await user1.query(api.finance.getWorkspaceSummary, period)
+    expect(out.expense).toBe(payment.amount)
+    expect(out.reconciliation).toMatchObject({
+      groups: [],
+      excluded: [{ reason: "tax", count: 1, amount: payment.amount }],
+    })
+    expect(
+      await user1.query(api.finance.getSaleCosts, { organizationId, month: "2025-01" }),
+    ).toEqual([])
+    expect(
+      await user1.query(api.finance.getSaleCosts, { organizationId, month: "2024-12" }),
+    ).toMatchObject([{ taxes: payment.amount }])
+    // Same category, no tax attribution. It must stay available for ordinary reconciliation.
+    const plain = { ...payment, taxPeriod: undefined }
+    await user1.mutation(api.finance.addTransaction, { ...plain, requestId: "other" })
+    expect(
+      (await user1.query(api.finance.getWorkspaceSummary, period)).reconciliation?.groups,
+    ).toMatchObject([{ count: 1, amount: payment.amount }])
+  })
+  it("rejeita competência inválida e pagamentos futuros ou pendentes", async () => {
+    const { user1, payment } = await taxSetup()
+    for (const change of [
+      { taxPeriod: "2025-02" },
+      { taxPeriod: "2024-02-29" },
+      { taxPeriod: "" },
+      { payStatus: "pending" as const },
+      { date: "2099-01-01" },
+    ]) {
+      await expect(
+        user1.mutation(api.finance.addTransaction, { ...payment, ...change }),
+      ).rejects.toThrow()
+    }
+  })
+})

@@ -104,3 +104,37 @@ it("mostra o período do lançamento salvo e sai do filtro de parcelas pendentes
     pendingCreditOnly: false,
   })
 })
+
+it("exige competência explícita para um imposto pago e limpa a opção depois de salvar", async () => {
+  render(
+    createElement(WorkspaceFinance, {
+      organizationId,
+      home: false,
+      canConfigure: true,
+      tab: "cash",
+    }),
+  )
+  const option = screen.getByRole("checkbox", { name: "Pagamento de imposto já apurado" })
+  expect(screen.queryByLabelText("Competência do imposto")).toBeNull()
+  fireEvent.click(option)
+  for (const [label, value] of [
+    ["Descrição", "Guia"],
+    ["Valor (R$)", "18,29"],
+    ["Categoria", "c"],
+    ["Data", "2025-01-15"],
+    ["Competência do imposto", "2024-12"],
+  ]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Registrar lançamento" }))
+  await screen.findByText("Lançamento registrado.")
+  expect(session.save).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "expense",
+      amount: 18.29,
+      taxPeriod: "2024-12",
+      date: "2025-01-15",
+    }),
+  )
+  expect(screen.queryByLabelText("Competência do imposto")).toBeNull()
+})
