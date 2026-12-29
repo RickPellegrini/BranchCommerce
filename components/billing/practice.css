@@ -80,7 +80,8 @@
   background: #10271b;
 }
 .pc-tabs button {
-  flex: 1;
+  flex: 1 0 auto;
+  white-space: nowrap;
   border-radius: 7px;
   min-height: 38px;
   cursor: pointer;
