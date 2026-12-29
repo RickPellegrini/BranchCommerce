@@ -60,6 +60,8 @@ export async function GET(request: Request) {
       const data = salesPage.parse(
         await fetchMlApi<unknown>(`/orders/search?${query}`, connection.accessToken),
       )
+      if (data.results.some((r) => r.seller && String(r.seller.id) !== connection.mlUserId))
+        return jsonError("Conta divergente.", 403)
       if (data.paging.offset !== offset || (total !== undefined && total !== data.paging.total))
         break
       total = data.paging.total

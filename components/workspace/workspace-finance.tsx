@@ -33,7 +33,7 @@ export function WorkspaceFinance({
   const params = useSearchParams()
   const due = params.get("due") === "1"
   const currentMonth = today().slice(0, 7)
-  const requestedMonth = !home && tab === "dre" ? params.get("month") : null
+  const requestedMonth = !home && (tab === "dre" || tab === "summary") ? params.get("month") : null
   const [selectedMonth, setMonth] = useState(
     requestedMonth &&
       /^20\d{2}-(0[1-9]|1[0-2])$/.test(requestedMonth) &&
@@ -127,6 +127,16 @@ export function WorkspaceFinance({
       setBusy(false)
     }
   }
+  if (home)
+    return (
+      <WorkspaceRevenue
+        organizationId={organizationId}
+        month={month}
+        home
+        canConfigure={canConfigure}
+        onMonthChange={setMonth}
+      />
+    )
   if (tab === "payables") {
     return (
       <WorkspacePayables
@@ -141,11 +151,7 @@ export function WorkspaceFinance({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="bc-help-title">
-            {home ? (
-              <h2 className="text-xl font-semibold tracking-tight">Resultados do mês</h2>
-            ) : (
-              <h1 className="text-3xl font-semibold tracking-tight">{financeTitles[tab]}</h1>
-            )}
+            <h1 className="text-3xl font-semibold tracking-tight">{financeTitles[tab]}</h1>
             {tab === "cash" && (
               <HelpHint label="Controle de caixa">
                 As movimentações do caixa ficam separadas do faturamento do Mercado Livre para
@@ -154,13 +160,11 @@ export function WorkspaceFinance({
             )}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            {home
-              ? "Acompanhe os resultados da sua loja no período."
-              : tab === "cash"
-                ? "Registre as entradas e saídas da empresa e confira o saldo do período."
-                : tab === "dre"
-                  ? "Confira a composição do resultado mensal e exporte o demonstrativo."
-                  : "Acompanhe vendas, custos e margens do período."}
+            {tab === "cash"
+              ? "Registre as entradas e saídas da empresa e confira o saldo do período."
+              : tab === "dre"
+                ? "Confira a composição do resultado mensal e exporte o demonstrativo."
+                : "Acompanhe vendas, custos e margens do período."}
           </p>
         </div>
         <label className="grid gap-1 text-xs text-muted-foreground">
@@ -179,7 +183,7 @@ export function WorkspaceFinance({
           />
         </label>
       </div>
-      {(home || tab === "summary" || tab === "dre") && (
+      {(tab === "summary" || tab === "dre") && (
         <WorkspaceRevenue
           key={`${organizationId}:${month}:${tab}`}
           organizationId={organizationId}
@@ -190,7 +194,7 @@ export function WorkspaceFinance({
           showListingCosts={requestedMonth === month && params.get("custos") === "1"}
         />
       )}
-      {!home && tab === "cash" && (
+      {tab === "cash" && (
         <>
           {!data ? (
             <p>Carregando movimentações…</p>

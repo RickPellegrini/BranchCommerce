@@ -232,6 +232,7 @@ it("mostra a fatura só uma vez, atravessa a virada do ano e avisa no dia config
   vi.setSystemTime(new Date("2026-12-29T12:00:00Z"))
   view.rerender(page("/dashboard", "home"))
   expect(screen.getByRole("link", { name: "Ver contas" }).getAttribute("href")).toBe(dueHref)
+  expect(screen.getAllByText("Fatura teste")).toHaveLength(1)
   expect(screen.getByText("1 a vencer").parentElement?.textContent).toContain("434,67")
   view.rerender(page("/financeiro?tab=payables&month=2027-01"))
   const bill = screen.getByRole("link", { name: "Ver fatura" })

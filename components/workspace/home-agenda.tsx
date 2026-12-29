@@ -3,9 +3,8 @@ import Link from "next/link"
 import type { ReactNode } from "react"
 import { useQuery } from "convex/react"
 import {
-  ArrowUpRight,
-  CalendarDays,
   ChevronRight,
+  CircleCheck,
   PackageCheck,
   TriangleAlert,
   Truck,
@@ -15,219 +14,186 @@ import {
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { routes } from "@/lib/tenant/navigation"
-import { brDate, billTypes } from "@/lib/finance/payment-calendar"
-import { useBusinessDay, formatReais, PayableNotice } from "./payable-notice"
+import { brDate, billTypes, calendarSummary } from "@/lib/finance/payment-calendar"
+import { useBusinessDay, formatReais, dueHref } from "./payable-notice"
 import { dayGap, upcomingRows } from "./payment-view"
 import { useStockSyncStale } from "./use-stock-sync-stale"
-import { CompanyAvatar } from "./company-logo"
 import "./home-agenda.css"
 
 type Org = Id<"organizations">
 function labelDay(date: string, today: string) {
   const n = dayGap(date, today)
-  if (n < 0) return "Atrasado · " + brDate(date)
+  if (n < 0) return "Em atraso · " + brDate(date)
   if (!n) return "Hoje"
   if (n === 1) return "Amanhã"
   return brDate(date)
 }
 
-function Group({
-  icon: Icon,
-  title,
-  caption,
-  href,
-  tone,
-  children,
-}: {
-  icon: LucideIcon
-  title: string
-  caption: string
-  href: string
-  tone: string
-  children: ReactNode
-}) {
-  return (
-    <section className={"ha-group ha-" + tone} aria-label={title}>
-      <Link className="ha-heading" href={href}>
-        <span className="ha-icon">
-          <Icon size={19} aria-hidden />
-        </span>
-        <div>
-          <h2>{title}</h2>
-          <small>{caption}</small>
-        </div>
-        <ArrowUpRight size={16} aria-hidden />
-      </Link>
-      {children}
-    </section>
-  )
-}
 function Item({
+  icon: Icon,
   title,
   detail,
   value,
   href,
   urgent = false,
+  alert,
 }: {
+  icon: LucideIcon
   title: string
   detail: string
   value: string
   href: string
   urgent?: boolean
+  alert?: string
 }) {
   return (
     <Link href={href} className="ha-item" data-urgent={urgent}>
+      <span className="ha-icon">
+        <Icon size={18} aria-hidden />
+      </span>
       <span>
         <b>{title}</b>
         <small>{detail}</small>
       </span>
-      <strong>{value}</strong>
-      <ChevronRight size={14} aria-hidden />
+      <strong>
+        {value}
+        {alert && <small>{alert}</small>}
+      </strong>
+      <ChevronRight size={16} aria-hidden />
     </Link>
   )
 }
-function BillGroup({ organizationId, today }: { organizationId: Org; today: string }) {
+
+function Bills({ organizationId, today }: { organizationId: Org; today: string }) {
   const data = useQuery(api.payables.upcoming, { organizationId, today, days: 30 })
+  const prefs = useQuery(api.ops.preferences, { organizationId })
+  if (!data) return <p role="status">Buscando vencimentos…</p>
   const items = upcomingRows(data)
-  const href = "/financeiro?tab=payables"
-  const monthHref = (d: string) => href + "&month=" + d.slice(0, 7)
+  const flagged = items.filter(
+    (r) =>
+      r.dueDate <= today ||
+      (prefs && (prefs.alertDays ?? [7, 3, 1]).includes(dayGap(r.dueDate, today))),
+  )
+  const { late, today: due, pending } = calendarSummary(flagged, today)
+  const notice = [
+    late.count ? late.count + (late.count === 1 ? " vencida" : " vencidas") : "",
+    due.count ? due.count + (due.count === 1 ? " vence hoje" : " vencem hoje") : "",
+    pending.count ? pending.count + " a vencer" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  // Keep reminders in the same list, even if an earlier unflagged bill falls between reminders.
+  const visible = [...flagged, ...items.filter((r) => !flagged.includes(r))].slice(0, 3)
+  if (!items.length && !data.truncated) return null
   return (
-    <Group
-      icon={Wallet}
-      title="Contas a pagar"
-      caption="Em atraso e próximos 30 dias"
-      href={href + "&due=1&agenda=1"}
-      tone="gold"
-    >
-      {!data ? (
-        <p role="status">Buscando vencimentos…</p>
-      ) : !items.length ? (
-        <p>Sem contas em aberto neste período.</p>
-      ) : (
-        items.slice(0, 3).map((r) => {
-          const projected = "forecastOnly" in r || !!r.forecast
-          return (
-            <Item
-              key={"forecastOnly" in r ? r.cardId + r.dueDate : r._id}
-              title={r.title}
-              href={monthHref(r.dueDate)}
-              urgent={r.dueDate <= today}
-              value={formatReais(r.amount)}
-              detail={[labelDay(r.dueDate, today), billTypes[r.type], projected ? "Previsão" : ""]
-                .filter(Boolean)
-                .join(" · ")}
-            />
-          )
-        })
+    <section className="ha-group ha-gold" aria-label="Contas a pagar">
+      {visible.map((r, i) => {
+        const projected = "forecastOnly" in r || !!r.forecast
+        return (
+          <Item
+            key={"forecastOnly" in r ? r.cardId + r.dueDate : r._id}
+            icon={Wallet}
+            title={r.type === "card" ? r.title.replace(/ · \d{4}-\d{2}$/, "") : r.title}
+            detail={[labelDay(r.dueDate, today), billTypes[r.type], projected ? "Previsão" : ""]
+              .filter(Boolean)
+              .join(" · ")}
+            href={"/financeiro?tab=payables&month=" + r.dueDate.slice(0, 7)}
+            urgent={r.dueDate <= today}
+            value={formatReais(r.amount)}
+            alert={i === 0 && flagged.length === 1 ? notice : undefined}
+          />
+        )
+      })}
+      {(notice || data.truncated || items.length > 3) && (
+        <div className="ha-more">
+          {data.truncated && <span>Lista parcial</span>}
+          {flagged.length > 1 && <span>{notice}</span>}
+          {notice && <Link href={dueHref}>Ver contas</Link>}
+          {(data.truncated || items.length > 3) && (
+            <Link href={dueHref + "&agenda=1"}>Agenda de pagamentos</Link>
+          )}
+        </div>
       )}
-      {data && (data.truncated || items.length > 3) && (
-        <Link className="ha-more" href={href + "&due=1&agenda=1"}>
-          Ver agenda de pagamentos
-        </Link>
-      )}
-    </Group>
+    </section>
   )
 }
 
 function Operations({ organizationId, today }: { organizationId: Org; today: string }) {
   const data = useQuery(api.homeAgenda.list, { organizationId, today })
   const stale = useStockSyncStale(data?.stockSyncWatch?.since)
-  const syncIssue = data?.stockSyncIssue ?? (stale ? data?.stockSyncWatch : undefined)
+  const issue = data?.stockSyncIssue ?? (stale ? data?.stockSyncWatch : undefined)
   if (!data) return <p role="status">Consultando a operação…</p>
   const { full, receipts } = data
+  const pickups = full?.items.filter((f, i) => i < 3 || f.date === today) ?? []
   return (
     <>
-      {syncIssue && (
-        <Link className="ha-sync-warning" href={routes.automation}>
-          <TriangleAlert size={19} aria-hidden />
-          <div>
-            <strong>
+      {issue && (
+        <Link className="ha-item ha-warning" href={routes.automation}>
+          <span className="ha-icon">
+            <TriangleAlert size={18} aria-hidden />
+          </span>
+          <span>
+            <b>
               {stale
                 ? "Estoque sem sincronização completa há pelo menos 30 minutos"
                 : "Falha na sincronização de estoque"}
-            </strong>
-            <p>
-              {syncIssue.simulation
+            </b>
+            <small>
+              {issue.simulation
                 ? "A simulação não foi concluída. A baixa automática continua desligada."
                 : "Confira os pedidos e o saldo do depósito antes de ajustar o estoque."}
-            </p>
-          </div>
-          <span>
-            Ver sincronização <ChevronRight size={16} aria-hidden />
+            </small>
           </span>
+          <ChevronRight size={16} aria-hidden />
         </Link>
       )}
-      {full && (
-        <Group
-          icon={Truck}
-          title="Envios Full"
-          caption="Próximas retiradas e atrasos"
-          href={routes.full}
-          tone="blue"
-        >
-          {full.items.length === 0 ? (
-            <p>Nenhum envio agendado.</p>
-          ) : (
-            full.items
-              .slice(0, 3)
-              .map((f) => (
-                <Item
-                  key={f.id}
-                  title={f.name}
-                  detail={labelDay(f.date, today) + " · " + f.stageLabel}
-                  urgent={f.date < today}
-                  value={f.units + " un."}
-                  href={routes.full + "#envio=" + f.id}
-                />
-              ))
-          )}
-          {(full.truncated || full.items.length > 3) && (
+      {full && (pickups.length > 0 || full.truncated) && (
+        <section className="ha-group ha-blue" aria-label="Envios Full">
+          {pickups.map((f) => (
+            <Item
+              key={f.id}
+              icon={Truck}
+              title={"Full · " + f.name}
+              detail={labelDay(f.date, today) + " · " + f.stageLabel}
+              urgent={f.date < today}
+              value={f.units + " un."}
+              href={routes.full + "#envio=" + f.id}
+            />
+          ))}
+          {(full.truncated || full.items.length > pickups.length) && (
             <Link className="ha-more" href={routes.full}>
               Ver todos os envios
             </Link>
           )}
-        </Group>
+        </section>
       )}
-      {receipts && (
-        <Group
-          icon={PackageCheck}
-          title="Recebimentos"
-          caption="Entradas registradas hoje"
-          href={routes.receipts}
-          tone="green"
-        >
-          {receipts.items.length === 0 ? (
-            <p>
-              {receipts.truncated
-                ? "Abra Recebimentos para conferir as entradas."
-                : "Nenhuma entrada registrada hoje."}
-            </p>
-          ) : (
-            receipts.items
-              .slice(0, 3)
-              .map((r) => (
-                <Item
-                  key={r.id}
-                  title={r.invoice ? "NF " + r.invoice : "Entrada no depósito"}
-                  detail={
-                    r.damaged
-                      ? r.damaged + " un. avariadas"
-                      : r.discrepancy
-                        ? "Conferir divergência"
-                        : "Recebido hoje"
-                  }
-                  value={r.units + " un."}
-                  urgent={r.discrepancy || r.damaged > 0}
-                  href={routes.receipts + "#entrada=" + r.id}
-                />
-              ))
-          )}
+      {receipts && (receipts.items.length > 0 || receipts.truncated) && (
+        <section className="ha-group ha-green" aria-label="Recebimentos">
+          {receipts.items.slice(0, 3).map((r) => (
+            <Item
+              key={r.id}
+              icon={PackageCheck}
+              title={r.invoice ? "Recebimento · NF " + r.invoice : "Entrada no depósito"}
+              detail={
+                r.damaged
+                  ? r.damaged === 1
+                    ? "1 un. avariada"
+                    : r.damaged + " un. avariadas"
+                  : r.discrepancy
+                    ? "Conferir divergência"
+                    : "Recebido hoje"
+              }
+              value={r.units + " un."}
+              urgent={r.discrepancy || r.damaged > 0}
+              href={routes.receipts + "#entrada=" + r.id}
+            />
+          ))}
           {(receipts.truncated || receipts.items.length > 3) && (
             <Link className="ha-more" href={routes.receipts}>
               Ver todos os recebimentos
             </Link>
           )}
-        </Group>
+        </section>
       )}
     </>
   )
@@ -235,39 +201,37 @@ function Operations({ organizationId, today }: { organizationId: Org; today: str
 
 export function HomeAgenda({
   organizationId,
-  name,
-  logo,
   finance,
   operations,
+  children,
 }: {
   organizationId: Org
-  name: string
-  logo?: string
   finance: boolean
   operations: boolean
+  children?: ReactNode
 }) {
   const today = useBusinessDay()
-  const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: "UTC" }).format(
-    new Date(today),
-  )
+  const date = new Intl.DateTimeFormat("pt-BR", {
+    day: "numeric",
+    month: "short",
+    weekday: "short",
+    timeZone: "UTC",
+  }).format(new Date(today))
   return (
-    <div className="ha">
+    <section className="ha">
       <div className="ha-top">
-        <CompanyAvatar name={name} logo={logo} large />
-        <div>
-          <small>{name}</small>
-          <h1>Agenda do dia</h1>
-        </div>
-        <time dateTime={today}>
-          <CalendarDays size={16} aria-hidden />
-          {date}
-        </time>
+        <h2>Agenda do dia</h2>
+        <time dateTime={today}>{date}</time>
       </div>
-      {finance && <PayableNotice organizationId={organizationId} finance={false} home />}
-      <div className="ha-grid">
-        {finance && <BillGroup organizationId={organizationId} today={today} />}
+      <div className="ha-list">
+        {finance && <Bills organizationId={organizationId} today={today} />}
         {operations && <Operations organizationId={organizationId} today={today} />}
+        {children}
+        <p className="ha-empty">
+          <CircleCheck size={18} aria-hidden />
+          Nada pendente na agenda.
+        </p>
       </div>
-    </div>
+    </section>
   )
 }

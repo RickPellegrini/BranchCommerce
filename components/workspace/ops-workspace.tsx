@@ -11,6 +11,7 @@ import {
   BellRing,
   Check,
   ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   History,
   Inbox,
@@ -105,45 +106,51 @@ export function OpsBell({ organizationId }: Props) {
 export function OpsOverview({ organizationId }: Props) {
   const data = useQuery(api.ops.queue, { organizationId })
   const { data: alerts, failed } = useFullRead("alerts", organizationId)
-  if (!data) return null
+  if (!data || (!alerts && !failed)) return <p role="status">Buscando pendências…</p>
   const count = attention(data)
   const a = alerts?.[0]
+  if (!count && !failed && !a) return null
   return (
     <div className="ops-overview">
-      <Link href="/pendencias">
-        <ClipboardCheck size={21} />
-        <div>
-          <strong>
-            {count === 0
-              ? "Fila em dia"
-              : count === 1
-                ? "1 pendência para revisar"
-                : count + " pendências para revisar"}
-          </strong>
-          <p>{data.rows.find((r) => r.status === "open")?.title ?? "Abrir fila e histórico"}</p>
-        </div>
-        <ArrowRight size={17} />
-      </Link>
+      {count > 0 && (
+        <Link className="ha-item ha-purple" href="/pendencias">
+          <span className="ha-icon">
+            <ClipboardCheck size={18} aria-hidden />
+          </span>
+          <span>
+            <b>{count === 1 ? "1 pendência para revisar" : count + " pendências para revisar"}</b>
+            <small>
+              {data.rows.find((r) => r.status === "open")?.title ?? "Abrir fila e histórico"}
+            </small>
+          </span>
+          <ChevronRight size={16} aria-hidden />
+        </Link>
+      )}
       {failed && (
-        <Link href="/estoque">
-          <AlertTriangle size={21} />
-          <div>
-            <strong>Reposição</strong>
-            <p role="status">Sugestões indisponíveis no momento.</p>
-          </div>
+        <Link className="ha-item ha-gold" href="/estoque">
+          <span className="ha-icon">
+            <AlertTriangle size={18} aria-hidden />
+          </span>
+          <span>
+            <b>Reposição</b>
+            <small role="status">Sugestões indisponíveis no momento.</small>
+          </span>
+          <ChevronRight size={16} aria-hidden />
         </Link>
       )}
       {a && alerts && (
-        <Link href="/estoque">
-          <PackageSearch size={21} />
-          <div>
-            <strong>{a.kind === "purchase" ? "Reposição sugerida" : "Enviar ao Full"}</strong>
-            <p>
-              {a.sku} · {a.quantity} un.{" "}
-              {alerts.length > 1 ? " · Ver mais " + (alerts.length - 1) : ""}
-            </p>
-          </div>
-          <ArrowRight size={17} />
+        <Link className="ha-item ha-blue" href="/estoque">
+          <span className="ha-icon">
+            <PackageSearch size={18} aria-hidden />
+          </span>
+          <span>
+            <b>{a.kind === "purchase" ? "Reposição sugerida" : "Enviar ao Full"}</b>
+            <small>
+              {a.sku} · {a.quantity} un.
+              {alerts.length > 1 ? " · Mais " + (alerts.length - 1) + " sugestões" : ""}
+            </small>
+          </span>
+          <ChevronRight size={16} aria-hidden />
         </Link>
       )}
     </div>

@@ -27,7 +27,7 @@ vi.mock("convex/react", () => ({
 const month = "2024-03"
 const organizationId = "org" as Id<"organizations">
 const request = vi.fn()
-function setup({ missing = 65, unknown = false, pendingFlex = false } = {}) {
+function setup({ missing = 65, unknown = false, pendingFlex = false, shipped = false } = {}) {
   const count = missing ? 129 : 2
   const orders = Array.from({ length: count }, (_, index) => ({
     id: index + 1,
@@ -58,7 +58,7 @@ function setup({ missing = 65, unknown = false, pendingFlex = false } = {}) {
       orders.map(({ id }) => [
         String(id),
         {
-          status: unknown && id === 1 ? null : "delivered",
+          status: unknown && id === 1 ? null : shipped && id === 2 ? "shipped" : "delivered",
           cost: 8,
           logisticType: (pendingFlex || missing) && id === 1 ? "self_service" : "fulfillment",
         },
@@ -155,7 +155,7 @@ it.each([true, false])(
     expect(within(box).getByRole("link", { name: "Ver custos padrão" }).getAttribute("href")).toBe(
       "/organizacoes?aba=custos",
     )
-    expect(screen.queryByText("Situação da operação")).toBeNull()
+    expect(screen.queryByText("Resultado apurado")).toBeNull()
   },
 )
 
@@ -201,7 +201,7 @@ it("com os produtos cobertos identifica apenas as despesas adicionais sem invent
   expect(box.textContent).toContain("Outras despesas / Ads")
   expect(box.textContent).not.toContain("Embalagens")
   expect(within(box).queryByRole("link", { name: "Ver anúncios na DRE" })).toBeNull()
-  expect(screen.queryByText("Situação da operação")).toBeNull()
+  expect(screen.queryByText("Resultado apurado")).toBeNull()
 })
 
 it("não confunde envio sem confirmação com custo faltante e respeita permissões", async () => {
@@ -217,7 +217,7 @@ it("remove o aviso no início quando os dados estão completos", async () => {
   setup({ missing: 0 })
   session.costs = [{ period: month, merchandise: 60, taxes: 8, other: 0 }]
   revenue(true)
-  await screen.findByText("Situação da operação")
+  await screen.findByText("Resultado apurado")
   expect(screen.queryByRole("region", { name: "Conferência do resultado" })).toBeNull()
 })
 
@@ -239,4 +239,48 @@ it("discrimina o contrato antes do crédito, a simulação tributária e o impos
   fireEvent.change(screen.getByLabelText("Situação do envio"), { target: { value: "flex-credit" } })
   expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
   expect(screen.getAllByLabelText("Detalhes da venda")).toHaveLength(1)
+})
+
+it("separa pagos de entregues no gráfico sem alterar a receita do resultado", async () => {
+  setup({ missing: 0, shipped: true })
+  revenue(true)
+  const chart = within(await screen.findByRole("region", { name: "Vendas do mês" }))
+  const result = screen.getByRole("region", { name: "Resultados do mês" })
+  expect(chart.getByText(/200,00/)).toBeTruthy()
+  expect(chart.getByText("2 pedidos")).toBeTruthy()
+  expect(result.textContent).toContain("100,00")
+  fireEvent.click(chart.getByRole("button", { name: "Entregues" }))
+  expect(chart.getByText(/100,00/)).toBeTruthy()
+  expect(chart.getByText("1 pedido")).toBeTruthy()
+  fireEvent.click(chart.getByRole("button", { name: "Pagos" }))
+  expect(chart.getByText(/200,00/)).toBeTruthy()
+  expect(result.textContent).toContain("100,00")
+  expect(chart.getByRole("link", { name: "Ver pedidos" }).getAttribute("href")).toBe(
+    "/financeiro?month=2024-03",
+  )
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it("identifica a prévia Flex e deixa a explicação recolhida no início", async () => {
+  setup({ missing: 0, pendingFlex: true })
+  session.costs = [{ period: month, merchandise: 60, taxes: 6, other: 0 }]
+  revenue(true)
+  const box = await notice()
+  expect(screen.getByText("Resultado parcial").parentElement?.textContent).toContain("94,00")
+  expect(box.closest("details")?.open).toBe(false)
+  fireEvent.click(screen.getByText("Aguardando crédito Flex"))
+  expect(box.closest("details")?.open).toBe(true)
+  expect(screen.getByRole("link", { name: "Ver DRE" }).getAttribute("href")).toBe(
+    "/financeiro?tab=dre&month=2024-03",
+  )
+})
+
+it("localiza o pedido pelo número com # e pelo SKU", async () => {
+  setup({ missing: 0 })
+  revenue(false)
+  const input = await screen.findByLabelText("Buscar vendas")
+  fireEvent.change(input, { target: { value: "#1" } })
+  expect(screen.getByText("1 pedido encontrado")).toBeTruthy()
+  fireEvent.change(input, { target: { value: "custeado" } })
+  expect(screen.getAllByLabelText("Detalhes da venda")).toHaveLength(2)
 })

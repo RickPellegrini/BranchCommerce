@@ -1,0 +1,339 @@
+"use client"
+
+import { useState, type ReactNode, type CSSProperties } from "react"
+import Link from "next/link"
+import {
+  ArrowUpRight,
+  CalendarDays,
+  ChevronDown,
+  CircleAlert,
+  PackageCheck,
+  RefreshCw,
+  ReceiptText,
+  TrendingUp,
+  Percent,
+  ShoppingBag,
+} from "lucide-react"
+import type { SalesStatement } from "@/lib/finance/dre-statement"
+import { formatCurrency } from "@/lib/finance/calculations"
+import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
+import { settingsHref } from "@/lib/tenant/navigation"
+import { useBusinessDay } from "./payable-notice"
+import "./home-results.css"
+
+const clock = new Intl.DateTimeFormat("pt-BR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "America/Sao_Paulo",
+})
+const monthName = new Intl.DateTimeFormat("pt-BR", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+})
+const shortValue = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 })
+const money = (v: number | null) => (v == null ? "—" : formatCurrency(v))
+
+function SalesChart({ summary, today }: { summary: WorkspaceSalesSummary; today: string }) {
+  const [paid, setPaid] = useState(true)
+  const [selected, select] = useState<number | null>(null)
+  const { financial } = summary
+  const amount = paid ? summary.gross : financial.gross
+  const count = paid ? summary.paid : financial.completed
+  const days = (
+    paid
+      ? summary.days.map((d) => ({ date: d.date, value: d.amount, orders: d.orders }))
+      : financial.days.map((d) => ({ date: d.date, value: d.gross, orders: d.completed }))
+  ).filter((d) => d.date <= today)
+  const day = selected != null ? days[selected] : undefined
+  const highest = Math.max(1, ...days.map((d) => d.value ?? 0))
+  const step = 10 ** Math.floor(Math.log10(highest))
+  const ceiling = (Math.ceil((highest / step) * 2) * step) / 2
+  const detail = day
+    ? day.date.slice(-2) +
+      "/" +
+      day.date.slice(5, 7) +
+      " · " +
+      money(day.value) +
+      " · " +
+      day.orders +
+      (day.orders === 1 ? " pedido" : " pedidos")
+    : ""
+  return (
+    <section className="hr-sales" aria-label="Vendas do mês">
+      <div className="hr-row">
+        <h2>Vendas do mês</h2>
+        <div className="hr-switch" role="group" aria-label="Base das vendas">
+          {[true, false].map((p) => (
+            <button
+              type="button"
+              key={String(p)}
+              aria-pressed={paid === p}
+              onClick={() => {
+                setPaid(p)
+                select(null)
+              }}
+            >
+              {p ? "Pagos" : "Entregues"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="hr-amount">
+        <strong>{money(amount)}</strong>
+        {count != null && (
+          <span>
+            {count.toLocaleString("pt-BR")} {count === 1 ? "pedido" : "pedidos"}
+          </span>
+        )}
+      </div>
+      {amount == null || !days.length || days.some((d) => d.value == null) ? (
+        <p className="hr-blank">Ainda faltam dados para mostrar as vendas deste período.</p>
+      ) : !count ? (
+        <p className="hr-blank">Nenhum pedido {paid ? "pago" : "entregue"} neste mês.</p>
+      ) : (
+        <div className="hr-chart">
+          {[1, 0.5, 0].map((t) => (
+            <div className="hr-line" key={t} style={{ top: (1 - t) * 100 + "%" }}>
+              <span>{shortValue.format(ceiling * t)}</span>
+            </div>
+          ))}
+          <div
+            className="hr-bars"
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse" && !e.currentTarget.matches(":focus-within"))
+                select(null)
+            }}
+          >
+            {days.map((d, i) => (
+              <div key={d.date} data-selected={selected === i}>
+                <i style={{ height: ((d.value ?? 0) / ceiling) * 100 + "%" }} />
+                {(i === 0 ||
+                  i === days.length - 1 ||
+                  ((i + 1) % 5 === 0 && days.length - 1 - i >= 3 && days.length > 12)) && (
+                  <small>{d.date.slice(-2)}</small>
+                )}
+              </div>
+            ))}
+            <input
+              type="range"
+              style={{ "--day-width": `${100 / days.length}%` } as CSSProperties}
+              min={0}
+              max={days.length - 1}
+              value={selected ?? days.length - 1}
+              aria-label="Vendas por dia de criação do pedido"
+              aria-valuetext={detail || "Escolha um dia"}
+              onFocus={() => select(selected ?? days.length - 1)}
+              onBlur={() => select(null)}
+              onChange={(e) => select(Number(e.currentTarget.value))}
+              onPointerMove={(e) => {
+                if (e.pointerType !== "mouse") return
+                const bounds = e.currentTarget.getBoundingClientRect()
+                select(
+                  Math.max(
+                    0,
+                    Math.min(
+                      days.length - 1,
+                      Math.floor(((e.clientX - bounds.left) * days.length) / bounds.width),
+                    ),
+                  ),
+                )
+              }}
+            />
+            {day && <output>{detail}</output>}
+          </div>
+        </div>
+      )}
+      <div className="hr-row hr-bottom">
+        <span>
+          {summary.outcomes &&
+          summary.complete &&
+          financial.complete &&
+          summary.outcomes.pendingOrders > 0
+            ? summary.outcomes.pendingOrders + " aguardando entrega"
+            : "Por data de criação do pedido"}
+        </span>
+        <Link href={"/financeiro?month=" + summary.month}>
+          Ver pedidos <ArrowUpRight size={15} aria-hidden />
+        </Link>
+      </div>
+      {!!summary.outcomes?.losses.length && (
+        <details className="hr-loss">
+          <summary>
+            <span>
+              {summary.outcomes.losses.length === 1
+                ? "1 anúncio com prejuízo"
+                : summary.outcomes.losses.length + " anúncios com prejuízo"}
+            </span>
+            <ChevronDown size={15} aria-hidden />
+          </summary>
+          {summary.outcomes.losses.map((r) => (
+            <div className="hr-row" key={r.id}>
+              <span>
+                {r.title} · {r.id}
+              </span>
+              <b>{money(r.profit)}</b>
+            </div>
+          ))}
+          <p>
+            Entregas com custos completos e sem rateio entre produtos, antes das demais despesas.
+          </p>
+        </details>
+      )}
+    </section>
+  )
+}
+
+type Props = {
+  summary: WorkspaceSalesSummary | null
+  statement: SalesStatement
+  month: string
+  refresh: () => void
+  onMonthChange?: (date: string) => void
+  error: string
+  canConfigure: boolean
+  children: ReactNode
+}
+export function HomeResults({
+  summary,
+  statement,
+  month,
+  refresh,
+  onMonthChange,
+  error,
+  canConfigure,
+  children,
+}: Props) {
+  const today = useBusinessDay()
+  const loading = !summary && !error
+  const result = statement.beforeCredit ?? statement
+  const partial = result.total == null
+  const cost =
+    partial && statement.breakdown.some((r) => r.value != null) ? statement.known : result.total
+  const { financial, productCosts } = summary ?? {}
+  const missing = productCosts ? productCosts.delivered - productCosts.covered : 0
+  const prompt = statement.beforeCredit
+    ? "Aguardando crédito Flex"
+    : !financial?.complete || !summary?.monetaryComplete
+      ? "Vendas em conferência"
+      : missing > 0
+        ? missing === 1
+          ? "1 pedido sem custo"
+          : missing + " pedidos sem custo"
+        : statement.conflicts.length
+          ? "Custos divergentes"
+          : "Custos a conferir"
+  const stats = [
+    {
+      label: statement.beforeCredit ? "Resultado parcial" : "Resultado",
+      value: result.profit == null ? "Em apuração" : money(result.profit),
+      icon: TrendingUp,
+    },
+    {
+      label: "Margem",
+      value:
+        result.margin == null
+          ? "—"
+          : result.margin.toLocaleString("pt-BR", {
+              maximumFractionDigits: 1,
+              minimumFractionDigits: 1,
+            }) + "%",
+      icon: Percent,
+    },
+    { label: "Receita entregue", value: money(financial?.gross ?? null), icon: ShoppingBag },
+    { label: partial ? "Custos parciais" : "Custos", value: money(cost), icon: ReceiptText },
+  ]
+  return (
+    <>
+      <header className="hr-head hr-row">
+        <h1>Visão geral</h1>
+        <div className="hr-controls">
+          {summary && <small>Atualizado às {clock.format(new Date(summary.fetchedAt))}</small>}
+          <button
+            type="button"
+            disabled={loading}
+            aria-label="Atualizar vendas"
+            title="Atualizar vendas"
+            onClick={refresh}
+          >
+            <RefreshCw size={16} aria-hidden />
+          </button>
+          <label>
+            <CalendarDays size={16} aria-hidden />
+            {monthName.format(new Date(month + "-01T00:00:00Z")).replace(" de ", " ")}
+            <ChevronDown size={15} aria-hidden />
+            <input
+              aria-label="Período"
+              type="month"
+              value={month}
+              min="2000-01"
+              max={today.slice(0, 7)}
+              onChange={(e) => {
+                if (e.target.value && e.target.validity.valid) onMonthChange?.(e.target.value)
+              }}
+            />
+          </label>
+        </div>
+      </header>
+      {error ? (
+        <div role="alert" className="hr-unavailable">
+          <strong>Vendas indisponíveis</strong>
+          <p>{error}</p>
+          {canConfigure && <Link href={settingsHref("integracao")}>Ver integração</Link>}
+        </div>
+      ) : (
+        <section className="bc-home-result" aria-label="Resultados do mês" aria-busy={loading}>
+          <div className="hr-stats">
+            {stats.map(({ label, value, icon: Icon }, index) => (
+              <div key={index} className="hr-stat">
+                <div>
+                  <Icon size={16} aria-hidden />
+                  {label}
+                </div>
+                <strong data-negative={index <= 1 && (result.profit ?? 0) < 0}>
+                  {loading ? "—" : value}
+                </strong>
+              </div>
+            ))}
+          </div>
+          {loading ? (
+            <p role="status" className="hr-status">
+              Consultando vendas do período…
+            </p>
+          ) : (
+            <div className="hr-status">
+              <span>
+                <PackageCheck size={16} aria-hidden />
+                {financial?.completed == null
+                  ? "Entregas em conferência"
+                  : financial.completed === 1
+                    ? "1 pedido entregue"
+                    : financial.completed + " pedidos entregues"}
+              </span>
+              {statement.profit == null ? (
+                <details className="hr-review">
+                  <summary>
+                    <CircleAlert size={15} aria-hidden />
+                    {prompt} <ChevronDown size={15} aria-hidden />
+                  </summary>
+                  {children}
+                </details>
+              ) : (
+                <span className="sr-only">Resultado apurado</span>
+              )}
+              <Link href={"/financeiro?tab=dre&month=" + month}>
+                Ver DRE <ArrowUpRight size={15} aria-hidden />
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+      {!error &&
+        (summary ? (
+          <SalesChart summary={summary} today={today} />
+        ) : (
+          <div className="hr-sales hr-loading" aria-hidden />
+        ))}
+    </>
+  )
+}

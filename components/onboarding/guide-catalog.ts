@@ -49,7 +49,7 @@ const guides: Guide[] = [
       [
         ".ha-top",
         "Comece pela agenda",
-        "Confira a empresa e a data. A agenda organiza o que precisa de atenção hoje.",
+        "A agenda reúne as tarefas de hoje e os próximos vencimentos. Abra um item para ver os detalhes.",
       ],
       [
         '.ha-group[aria-label="Contas a pagar"]',
@@ -65,8 +65,8 @@ const guides: Guide[] = [
       ],
       [
         '.ha-group[aria-label="Recebimentos"]',
-        "Veja o que está chegando",
-        "Confira as entregas previstas. Registre a entrada só depois de conferir a mercadoria.",
+        "Confira as entradas de hoje",
+        "Abra o recebimento para conferir as quantidades registradas e as avarias.",
         "receipts",
       ],
       [
@@ -78,7 +78,13 @@ const guides: Guide[] = [
       [
         ".bc-home-result",
         "Confira as vendas do mês",
-        "Use o mês selecionado para comparar as vendas e os custos da operação.",
+        "O resultado considera pedidos pagos e entregues. Abra o aviso de pendência para saber o que ainda falta conferir.",
+        "finance",
+      ],
+      [
+        ".hr-sales",
+        "Compare pagamentos e entregas",
+        "Alterne entre Pagos e Entregues. Toque nas barras para conferir as vendas por dia de criação do pedido.",
         "finance",
       ],
     ],

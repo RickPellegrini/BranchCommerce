@@ -876,17 +876,13 @@
 .bc-folder-actions button:last-child:hover {
   color: #b94040;
 }
-.bc-home-result {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 14px;
+.bc-overview-grid > section {
+  min-width: 0;
 }
-.bc-result-hero {
-  background: var(--bc-panel);
-  border: 1px solid var(--bc-line);
-  border-left: 4px solid #6b9b45;
-  padding: 22px;
-  border-radius: 14px;
+@media (max-width: 380px) {
+  .bc-overview-grid .bc-finance-chart {
+    gap: 2px;
+  }
 }
 .bc-finance-chart {
   display: flex;

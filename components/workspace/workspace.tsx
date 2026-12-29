@@ -9,6 +9,7 @@ import {
   Calculator,
   BadgeDollarSign,
   FileCheck2,
+  ChevronRight,
   Settings,
   Lock,
   Menu,
@@ -233,16 +234,7 @@ export function Workspace({
     )
   else if (activePage === "home")
     content = (
-      <div className="bc-stack">
-        <HomeAgenda
-          name={current.organization.name}
-          logo={current.organization.logoDataUrl}
-          organizationId={organizationId}
-          finance={canFinance}
-          operations={managers}
-        />
-        {managers && <FiscalShortcut organizationId={organizationId} />}
-        {managers && <OpsOverview organizationId={organizationId} />}
+      <div className="home-board">
         {canFinance && (
           <WorkspaceFinance
             key={organizationId}
@@ -251,6 +243,10 @@ export function Workspace({
             canConfigure={managers}
           />
         )}
+        <HomeAgenda organizationId={organizationId} finance={canFinance} operations={managers}>
+          {managers && <OpsOverview organizationId={organizationId} />}
+          {managers && <FiscalShortcut organizationId={organizationId} compact />}
+        </HomeAgenda>
       </div>
     )
   else if (activePage === "settings")
@@ -493,13 +489,7 @@ export function Workspace({
             requested === "home" &&
             (role === "stock" || role === "purchasing") && (
               <div className="mb-6" key={scope + "agenda"}>
-                <HomeAgenda
-                  name={current.organization.name}
-                  logo={current.organization.logoDataUrl}
-                  organizationId={organizationId}
-                  finance={false}
-                  operations
-                />
+                <HomeAgenda organizationId={organizationId} finance={false} operations />
               </div>
             )}
           {switching ? "Trocando empresa…" : <div key={scope}>{content}</div>}
@@ -525,14 +515,33 @@ function AppearanceToggle() {
 function FiscalShortcut({
   organizationId,
   archive = false,
+  compact = false,
 }: {
   organizationId: Id<"organizations">
   archive?: boolean
+  compact?: boolean
 }) {
   const stats = useQuery(api.fiscal.summary, { organizationId })
   if (!stats || !stats.total) return null
   const pending = stats.active - stats.matched
   if (!archive && !pending) return null
+  if (compact)
+    return (
+      <Link href={routes.fiscal} className="ha-item ha-green">
+        <span className="ha-icon">
+          <FileCheck2 size={18} aria-hidden />
+        </span>
+        <span>
+          <b>Notas fiscais</b>
+          <small>
+            {pending === 1
+              ? "1 nota sem pedido vinculado"
+              : pending + " notas sem pedido vinculado"}
+          </small>
+        </span>
+        <ChevronRight size={16} aria-hidden />
+      </Link>
+    )
   return (
     <Link href={routes.fiscal} className="bc-panel bc-row bc-between">
       <span className="bc-row">

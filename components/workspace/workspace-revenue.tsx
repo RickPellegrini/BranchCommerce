@@ -1,5 +1,8 @@
 "use client"
 import { routes, settingsHref } from "@/lib/tenant/navigation"
+import { HomeResults } from "./home-results"
+import { SalesReconciliation } from "./sales-reconciliation"
+import { OrderAudit } from "./order-audit"
 import { FlexCostNotice } from "./flex-cost-notice"
 import { DrePanel } from "./dre-panel"
 import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
@@ -39,6 +42,7 @@ type RevenueProps = {
   canConfigure: boolean
   dre?: boolean
   showListingCosts?: boolean
+  onMonthChange?: (month: string) => void
 }
 function RevenueNotice({
   summary,
@@ -145,7 +149,10 @@ function RevenueNotice({
           </Link>
         )}
         {home && (
-          <Link className="bc-button bc-button-outline bc-button-size-sm" href={routes.finance}>
+          <Link
+            className="bc-button bc-button-outline bc-button-size-sm"
+            href={routes.finance + "?month=" + month}
+          >
             Abrir financeiro
           </Link>
         )}
@@ -179,6 +186,7 @@ function RevenuePeriod({
   canConfigure,
   dre = false,
   showListingCosts,
+  onMonthChange,
 }: RevenueProps) {
   const saveCredit = useMutation(api.finance.saveFlexCredit)
   const [creditStatus, setCreditStatus] = useState("")
@@ -219,11 +227,19 @@ function RevenuePeriod({
   }, [organizationId, month, attempt, home, dre])
   const summary =
     data?.month === month && data.organizationId === organizationId && !error ? data : null
+  const search = filter.trim().toLowerCase()
+  const exactOrder = /^#\s*(\d+)$/.exec(search)?.[1]
   const sales =
     summary?.recent.filter((r) =>
-      `${r.title} ${r.items.map((x) => x.item.seller_sku ?? "").join(" ")}`
-        .toLowerCase()
-        .includes(filter.toLowerCase()),
+      exactOrder
+        ? r.id === exactOrder
+        : !search ||
+          [
+            r.title,
+            r.id,
+            r.shipmentId,
+            ...r.items.flatMap(({ item }) => [item.id, item.seller_sku, item.title]),
+          ].some((value) => value?.toLowerCase().includes(search)),
     ) ?? []
   const costs = useQuery(api.finance.getSaleCosts, { organizationId, month })
   const [statusFilter, setStatusFilter] = useState("all")
@@ -259,17 +275,39 @@ function RevenuePeriod({
   )
   const images = useProductImages(
     organizationId,
-    dre
+    dre || home
       ? []
       : [
           ...filteredSales
             .slice(page * 20, page * 20 + 20)
             .flatMap((r) => r.items?.map((x) => x.item.id) ?? []),
           ...((rankingMode === "abc" ? summary?.abc : summary?.ranking)
-            ?.slice(0, home ? 1 : 10)
+            ?.slice(0, 10)
             .map((r) => r.id) ?? []),
         ],
   )
+  function refresh() {
+    setData(null)
+    setPage(0)
+    setError("")
+    setAttempt((x) => x + 1)
+  }
+  if (home)
+    return (
+      <HomeResults
+        month={month}
+        onMonthChange={onMonthChange}
+        summary={costs !== undefined ? summary : null}
+        statement={statement}
+        refresh={refresh}
+        error={error}
+        canConfigure={canConfigure}
+      >
+        {summary && costs !== undefined && (
+          <RevenueNotice summary={summary} statement={statement} home canConfigure={canConfigure} />
+        )}
+      </HomeResults>
+    )
   const stats = [
     {
       title: beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas",
@@ -297,9 +335,7 @@ function RevenuePeriod({
       value: financial?.completed?.toLocaleString("pt-BR") ?? "Indisponível",
       icon: ShoppingBag,
     },
-    ...(!home
-      ? [{ title: "Faturamento (entregues)", value: money(financial?.gross), icon: Receipt }]
-      : []),
+    { title: "Faturamento (entregues)", value: money(financial?.gross), icon: Receipt },
   ]
   if (dre) {
     return error ? (
@@ -345,16 +381,7 @@ function RevenuePeriod({
             ? `Mercado Livre · atualizado ${new Date(summary.fetchedAt).toLocaleString("pt-BR")}`
             : "Mercado Livre"}
         </p>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            setData(null)
-            setPage(0)
-            setError("")
-            setAttempt((x) => x + 1)
-          }}
-        >
+        <Button size="sm" variant="outline" onClick={refresh}>
           <RefreshCw size={15} /> Atualizar
         </Button>
       </div>
@@ -371,11 +398,9 @@ function RevenuePeriod({
           <ShoppingBag size={28} />
           <strong>Vendas indisponíveis</strong>
           <p role="alert">{error}</p>
-          {!home && (
-            <Link className="bc-button bc-button-outline" href="/mercado-livre?tab=listings">
-              Configurar custos em Anúncios
-            </Link>
-          )}
+          <Link className="bc-button bc-button-outline" href="/mercado-livre?tab=listings">
+            Configurar custos em Anúncios
+          </Link>
           {canConfigure ? (
             <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
               Ver integração
@@ -387,8 +412,8 @@ function RevenuePeriod({
       ) : !summary ? (
         <p className="p-4 bc-subtle">Consultando vendas do período…</p>
       ) : (
-        <div className="space-y-5">
-          <div className={home ? "bc-home-result" : "bc-revenue-kpis"}>
+        <div className="min-w-0 space-y-5">
+          <div className="bc-revenue-kpis">
             {stats.map((stat, index) => (
               <div
                 key={stat.title}
@@ -404,6 +429,9 @@ function RevenuePeriod({
               </div>
             ))}
           </div>
+          <SalesReconciliation summary={summary}>
+            <OrderAudit summary={summary} />
+          </SalesReconciliation>
           {summary.outcomes &&
             (summary.outcomes.pendingOrders > 0 || summary.outcomes.losses.length > 0) && (
               <section className="bc-panel space-y-3">
@@ -428,7 +456,7 @@ function RevenuePeriod({
                   </div>
                 )}
                 {summary.outcomes.losses.length > 0 && (
-                  <details open={!home}>
+                  <details open>
                     <summary className="cursor-pointer font-semibold text-red-700 dark:text-red-400">
                       Anúncios com prejuízo nas entregas ({summary.outcomes.losses.length})
                     </summary>
@@ -456,250 +484,202 @@ function RevenuePeriod({
               conectada.
             </p>
           )}
-          {home ? (
-            profit != null && (
-              <div className="bc-result-hero bc-row bc-between">
-                <div>
-                  <h2 className="font-semibold bc-section-heading">
-                    <span className="bc-section-icon">
-                      <CircleCheck size={17} />
-                    </span>
-                    Situação da operação
-                  </h2>
-                  <p className="bc-subtle">
-                    Resultado das vendas entregues, com os custos registrados.
-                  </p>
-                  <p className="bc-subtle mt-2">
-                    {summary.paid ?? "—"} pedidos pagos · {financial?.verified ?? "—"} entregas
-                    verificadas
-                  </p>
-                </div>
-                <Link href="/financeiro" className="bc-button bc-button-outline">
-                  Abrir financeiro <ChevronRight size={16} />
-                </Link>
-              </div>
-            )
-          ) : (
-            <>
-              <div className="bc-overview-grid">
-                <section className="bc-panel">
-                  <h2 className="font-semibold bc-section-heading">
-                    <span className="bc-section-icon">
-                      <ChartNoAxesCombined size={17} />
-                    </span>
-                    Evolução de custos e resultado
-                  </h2>
-                  <p className="bc-subtle">
-                    Por dia de criação do pedido entregue. Verde: resultado positivo; vermelho:
-                    prejuízo.
-                  </p>
-                  <div
-                    className="bc-finance-chart"
-                    aria-label="Gráfico de custos e resultado diário"
+          <div className="bc-overview-grid">
+            <section className="bc-panel">
+              <h2 className="font-semibold bc-section-heading">
+                <span className="bc-section-icon">
+                  <ChartNoAxesCombined size={17} />
+                </span>
+                Evolução de custos e resultado
+              </h2>
+              <p className="bc-subtle">
+                Por dia de criação do pedido entregue. Verde: resultado positivo; vermelho:
+                prejuízo.
+              </p>
+              <div className="bc-finance-chart" aria-label="Gráfico de custos e resultado diário">
+                {chartDays.map((d) => (
+                  <button
+                    type="button"
+                    key={d.date}
+                    onClick={() => setSelectedDay(d.date)}
+                    title={d.date + ": custo " + money(d.cost) + ", resultado " + money(d.profit)}
+                    aria-label={d.date + ": " + money(d.profit)}
                   >
-                    {chartDays.map((d) => (
-                      <button
-                        type="button"
-                        key={d.date}
-                        onClick={() => setSelectedDay(d.date)}
-                        title={
-                          d.date + ": custo " + money(d.cost) + ", resultado " + money(d.profit)
-                        }
-                        aria-label={d.date + ": " + money(d.profit)}
-                      >
-                        <div className="bar-pair">
-                          <span
-                            style={{
-                              height: ((d.cost ?? d.charges ?? 0) / peak) * 100 + "%",
-                              background: d.cost === null ? "#9aa4a3" : "#b38b47",
-                            }}
-                          />
-                          <span
-                            style={{
-                              height: (Math.abs(d.profit ?? 0) / peak) * 100 + "%",
-                              background: (d.profit ?? 0) < 0 ? "#bc5757" : "#61964c",
-                            }}
-                          />
-                        </div>
-                        <small className="bc-subtle">
-                          {Number(d.date.slice(8)) % 5 === 1 ? d.date.slice(8) : ""}
-                        </small>
-                      </button>
-                    ))}
-                  </div>
-                  <p className="bc-subtle mt-3">
-                    O cinza indica apenas tarifas + frete conhecidos. Resultado diário exige custos
-                    diários registrados.
-                  </p>
-                  {day && (
-                    <div className="bc-row bc-between mt-3">
-                      <strong>
-                        {day.date.slice(8)}/{day.date.slice(5, 7)}
-                      </strong>
-                      <span>Custos {money(day.cost)}</span>
-                      <span>Resultado {money(day.profit)}</span>
+                    <div className="bar-pair">
+                      <span
+                        style={{
+                          height: ((d.cost ?? d.charges ?? 0) / peak) * 100 + "%",
+                          background: d.cost === null ? "#9aa4a3" : "#b38b47",
+                        }}
+                      />
+                      <span
+                        style={{
+                          height: (Math.abs(d.profit ?? 0) / peak) * 100 + "%",
+                          background: (d.profit ?? 0) < 0 ? "#bc5757" : "#61964c",
+                        }}
+                      />
                     </div>
-                  )}
-                  <details className="mt-4">
-                    <summary className="cursor-pointer">Ver apuração diária</summary>
-                    <div className="bc-table-wrap">
-                      <table className="bc-table">
-                        <thead>
-                          <tr>
-                            <th>Dia</th>
-                            <th>Custos</th>
-                            <th>Resultado</th>
-                            <th>Margem</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {chartDays.map((d) => (
-                            <tr key={d.date}>
-                              <td>
-                                {d.date.slice(8)}/{d.date.slice(5, 7)}
-                              </td>
-                              <td>{money(d.cost)}</td>
-                              <td>{money(d.profit)}</td>
-                              <td>
-                                {d.profit != null && d.gross
-                                  ? ((d.profit / d.gross) * 100).toFixed(1).replace(".", ",") + "%"
-                                  : "—"}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </details>
-                </section>
-                <section className="bc-panel bc-cost-card">
-                  <div className="bc-panel-title">
-                    <h2 className="bc-section-heading">
-                      <span className="bc-section-icon">
-                        <ChartPie size={17} />
-                      </span>
-                      Composição dos custos
-                    </h2>
-                    <p>Pedidos pagos e entregues</p>
-                  </div>
-                  <div className="bc-cost-list">
-                    {displayedCosts.map((d) => (
-                      <div key={d.label}>
-                        <div className="bc-row bc-between">
-                          <span>
-                            {d.label} <small className="bc-subtle">· {d.source}</small>
-                          </span>
-                          <strong>{money(d.value)}</strong>
-                        </div>
-                        {d.value != null && financial?.gross ? (
-                          <div className="bc-cost-track">
-                            <div
-                              style={{
-                                width: Math.min(100, (d.value / financial.gross) * 100) + "%",
-                                background: d.color,
-                              }}
-                            />
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
+                    <small className="bc-subtle">
+                      {Number(d.date.slice(8)) % 5 === 1 ? d.date.slice(8) : ""}
+                    </small>
+                  </button>
+                ))}
+              </div>
+              <p className="bc-subtle mt-3">
+                O cinza indica apenas tarifas + frete conhecidos. Resultado diário exige custos
+                diários registrados.
+              </p>
+              {day && (
+                <div className="bc-row bc-between mt-3">
+                  <strong>
+                    {day.date.slice(8)}/{day.date.slice(5, 7)}
+                  </strong>
+                  <span>Custos {money(day.cost)}</span>
+                  <span>Resultado {money(day.profit)}</span>
+                </div>
+              )}
+              <details className="mt-4">
+                <summary className="cursor-pointer">Ver apuração diária</summary>
+                <div className="bc-table-wrap">
+                  <table className="bc-table">
+                    <thead>
+                      <tr>
+                        <th>Dia</th>
+                        <th>Custos</th>
+                        <th>Resultado</th>
+                        <th>Margem</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chartDays.map((d) => (
+                        <tr key={d.date}>
+                          <td>
+                            {d.date.slice(8)}/{d.date.slice(5, 7)}
+                          </td>
+                          <td>{money(d.cost)}</td>
+                          <td>{money(d.profit)}</td>
+                          <td>
+                            {d.profit != null && d.gross
+                              ? ((d.profit / d.gross) * 100).toFixed(1).replace(".", ",") + "%"
+                              : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+            <section className="bc-panel bc-cost-card">
+              <div className="bc-panel-title">
+                <h2 className="bc-section-heading">
+                  <span className="bc-section-icon">
+                    <ChartPie size={17} />
+                  </span>
+                  Composição dos custos
+                </h2>
+                <p>Pedidos pagos e entregues</p>
+              </div>
+              <div className="bc-cost-list">
+                {displayedCosts.map((d) => (
+                  <div key={d.label}>
                     <div className="bc-row bc-between">
                       <span>
-                        {beforeCredit ? "Subtotal antes do crédito Flex" : "Subtotal conhecido"}
+                        {d.label} <small className="bc-subtle">· {d.source}</small>
                       </span>
-                      <strong>
-                        {breakdown.some((d) => d.value != null)
-                          ? money(beforeCredit?.total ?? known)
-                          : "Indisponível"}
-                      </strong>
+                      <strong>{money(d.value)}</strong>
                     </div>
-                    <div className="bc-cost-result">
-                      <span>
-                        {beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas"}
-                      </span>
-                      <strong>{money(shownProfit)}</strong>
-                      <p className="bc-subtle">
-                        Não é conciliação de repasses nem DRE. Inclui somente custos informados e
-                        valores confirmados pelo Mercado Livre.
-                      </p>
-                    </div>
+                    {d.value != null && financial?.gross ? (
+                      <div className="bc-cost-track">
+                        <div
+                          style={{
+                            width: Math.min(100, (d.value / financial.gross) * 100) + "%",
+                            background: d.color,
+                          }}
+                        />
+                      </div>
+                    ) : null}
                   </div>
-                </section>
+                ))}
+                <div className="bc-row bc-between">
+                  <span>
+                    {beforeCredit ? "Subtotal antes do crédito Flex" : "Subtotal conhecido"}
+                  </span>
+                  <strong>
+                    {breakdown.some((d) => d.value != null)
+                      ? money(beforeCredit?.total ?? known)
+                      : "Indisponível"}
+                  </strong>
+                </div>
+                <div className="bc-cost-result">
+                  <span>
+                    {beforeCredit ? "Resultado antes do crédito Flex" : "Resultado das vendas"}
+                  </span>
+                  <strong>{money(shownProfit)}</strong>
+                  <p className="bc-subtle">
+                    Não é conciliação de repasses nem DRE. Inclui somente custos informados e
+                    valores confirmados pelo Mercado Livre.
+                  </p>
+                </div>
               </div>
-              <SaleCostPanel
-                productCosts={summary.productCosts}
-                organizationId={organizationId}
-                month={month}
-                costs={costs ?? []}
-              />
-            </>
-          )}
-          {!home && (
-            <ShippingValidation
-              key={organizationId + month}
-              organizationId={organizationId}
-              month={month}
-            />
-          )}
+            </section>
+          </div>
+          <SaleCostPanel
+            productCosts={summary.productCosts}
+            organizationId={organizationId}
+            month={month}
+            costs={costs ?? []}
+          />
+          <ShippingValidation
+            key={organizationId + month}
+            organizationId={organizationId}
+            month={month}
+          />
           {financial && !financial.complete && (
             <p className="bc-alert">
               Não foi possível verificar todos os envios. {financial.verified} entregas confirmadas;
               totais completos não estimados.
             </p>
           )}
-          <p className="bc-subtle">
-            Pedidos completos = pagos e entregues. Um pedido pode conter várias unidades.{" "}
-            {summary.units != null
-              ? `Pedidos pagos: ${summary.paid} · Unidades dos pedidos pagos: ${summary.units}.`
-              : ""}
-          </p>
-          {!home && (
-            <div className="bc-tabs">
-              <button
-                type="button"
-                aria-pressed={view === "sales"}
-                onClick={() => setView("sales")}
-              >
-                <ShoppingBag size={17} /> Vendas detalhadas
-              </button>
-              <button
-                type="button"
-                aria-pressed={view === "ranking"}
-                onClick={() => setView("ranking")}
-              >
-                <TrendingUp size={17} /> Ranking e Curva ABC
-              </button>
-            </div>
-          )}
-          {(home || view === "ranking") && (
+          <div className="bc-tabs">
+            <button type="button" aria-pressed={view === "sales"} onClick={() => setView("sales")}>
+              <ShoppingBag size={17} /> Vendas detalhadas
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === "ranking"}
+              onClick={() => setView("ranking")}
+            >
+              <TrendingUp size={17} /> Ranking e Curva ABC
+            </button>
+          </div>
+          {view === "ranking" && (
             <div className="bc-panel">
               <div className="bc-row bc-between">
                 <h3 className="font-semibold bc-section-heading">
                   <span className="bc-section-icon">
                     <Trophy size={17} />
                   </span>
-                  {home ? "Produto destaque" : "Ranking de produtos"}
+                  Ranking de produtos
                 </h3>
-                {!home && (
-                  <div className="bc-row">
-                    <Button
-                      size="sm"
-                      variant={rankingMode === "units" ? "default" : "outline"}
-                      onClick={() => setRankingMode("units")}
-                    >
-                      Unidades
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={rankingMode === "abc" ? "default" : "outline"}
-                      onClick={() => setRankingMode("abc")}
-                    >
-                      Curva ABC
-                    </Button>
-                  </div>
-                )}
+                <div className="bc-row">
+                  <Button
+                    size="sm"
+                    variant={rankingMode === "units" ? "default" : "outline"}
+                    onClick={() => setRankingMode("units")}
+                  >
+                    Unidades
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={rankingMode === "abc" ? "default" : "outline"}
+                    onClick={() => setRankingMode("abc")}
+                  >
+                    Curva ABC
+                  </Button>
+                </div>
               </div>
-              {rankingMode === "abc" && !home ? (
+              {rankingMode === "abc" ? (
                 <div className="bc-table-wrap mt-4">
                   <p className="bc-subtle">
                     Classes por receita dos produtos: A até 80%, B até 95%, C restante.
@@ -751,7 +731,7 @@ function RevenuePeriod({
                   {summary.ranking.length === 0 && (
                     <p className="bc-subtle">Nenhum produto vendido no período.</p>
                   )}
-                  {summary.ranking.slice(0, home ? 1 : 10).map((r) => (
+                  {summary.ranking.slice(0, 10).map((r) => (
                     <div
                       key={r.id}
                       className="flex items-center justify-between gap-4 border-b pb-2 text-sm"
@@ -764,7 +744,7 @@ function RevenuePeriod({
               )}
             </div>
           )}
-          {!home && view === "sales" && (
+          {view === "sales" && (
             <div className="bc-panel bc-table-wrap">
               <h3 className="mb-3 font-semibold bc-section-heading">
                 <span className="bc-section-icon">
@@ -779,7 +759,7 @@ function RevenuePeriod({
                     setFilter(e.target.value)
                     setPage(0)
                   }}
-                  placeholder="Buscar produto ou SKU"
+                  placeholder="Pedido, envio, anúncio, produto ou SKU"
                   aria-label="Buscar vendas"
                 />
                 <select

@@ -1,202 +1,179 @@
 .ha {
-  display: grid;
-  gap: 16px;
+  padding: 20px 0 6px;
   min-width: 0;
   container: agenda / inline-size;
 }
+.ha-top,
+.ha-item,
+.ha-more,
+.ha-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .ha-top {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 6px 0;
+  justify-content: space-between;
   flex-wrap: wrap;
+  margin: 0 20px 9px;
 }
-.ha .ha-top .bc-company-avatar {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  flex: none;
-}
-.ha-top > div {
-  flex: 1 1 185px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.ha-top h1 {
-  font-size: clamp(23px, 3vw, 29px);
-  margin-top: 2px;
-}
-.ha-top time {
-  display: flex;
-  align-items: center;
+.ha-top time,
+.ha-list small,
+.ha-list > p {
   color: var(--bc-muted);
-  font-size: 13px;
-  gap: 8px;
-  font-weight: 500;
+  font-size: 12px;
 }
-.ha .bc-due-banner {
-  margin: 0;
+.ha-top time::first-letter {
+  text-transform: uppercase;
 }
-.ha .ha-sync-warning {
-  order: -1;
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-  padding: 14px 18px;
-  border-radius: 12px;
-  background: color-mix(in srgb, #f59e0b 10%, var(--bc-panel));
-  border: 1px solid color-mix(in srgb, #f59e0b 42%, var(--bc-line));
-  color: var(--bc-text);
+.ha-list > p {
+  padding: 15px 20px;
 }
-.ha .ha-sync-warning > svg {
-  color: #ba6805;
+.ha-list > :not(:first-child) {
+  border-top: 1px solid var(--bc-line);
 }
-.ha .ha-sync-warning div {
-  flex: 1 1 235px;
+.ha-empty:not(:only-child) {
+  display: none;
 }
-.ha .ha-sync-warning p {
-  font-size: 13px;
-  margin-top: 2px;
-}
-.ha .ha-sync-warning span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 650;
-  font-size: 13px;
-}
-.ha .ha-sync-warning:hover span {
-  text-decoration: underline;
-}
-.ha-grid {
-  display: grid;
-  gap: 14px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-}
-.ha-group {
-  border-radius: 16px;
-  border: 1px solid var(--bc-line);
-  background: var(--bc-panel);
-  min-width: 0;
-  overflow: hidden;
+.ha-empty svg {
+  color: var(--bc-accent);
 }
 .ha-gold {
-  --ha-tone: #925100;
+  --ha-tone: #965508;
 }
 .ha-blue {
-  --ha-tone: #315bad;
+  --ha-tone: #305ba1;
 }
 .ha-green {
-  --ha-tone: #157250;
+  --ha-tone: #087957;
+}
+.ha-purple {
+  --ha-tone: #7550a7;
 }
 .dark .ha-gold {
-  --ha-tone: #ffc379;
+  --ha-tone: #ffca86;
 }
 .dark .ha-blue {
-  --ha-tone: #98bcff;
+  --ha-tone: #accbff;
 }
 .dark .ha-green {
-  --ha-tone: #8addb6;
+  --ha-tone: #7de2bd;
 }
-.ha-heading,
-.ha-item {
+.dark .ha-purple {
+  --ha-tone: #d8b6ff;
+}
+.ha .ops-overview {
+  display: block;
+}
+.ha .ha-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 12px;
+  padding: 14px 20px;
+  border: 0;
+  border-radius: 0;
+  color: var(--bc-text);
+  background: transparent;
+  text-align: left;
 }
-.ha-heading {
-  padding: 16px;
-  background: color-mix(in srgb, var(--ha-tone) 4%, var(--bc-panel));
+.ha .ha-item + .ha-item {
+  border-top: 1px solid var(--bc-line);
 }
-.ha-heading h2 {
-  font-weight: 700;
-  font-size: 16px;
-  letter-spacing: -0.3px;
+.ha .ha-item:hover {
+  background: color-mix(in srgb, var(--ha-tone) 5%, var(--bc-panel));
 }
-.ha-heading > svg,
-.ha-item > svg {
-  color: var(--bc-muted);
-  flex: none;
-}
-.ha-icon {
-  background: color-mix(in srgb, var(--ha-tone) 12%, var(--bc-panel));
-  color: var(--ha-tone);
-  border-radius: 11px;
+.ha .ha-icon {
+  background: color-mix(in srgb, var(--ha-tone) 10%, var(--bc-panel));
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.ha .ha-icon svg {
+  color: var(--ha-tone);
+}
+.ha .ha-item > svg {
+  color: var(--bc-muted);
   flex: none;
 }
-.ha-heading > div,
-.ha-item > span {
-  flex: 1;
+.ha-item > span:nth-child(2) {
   min-width: 0;
+  flex: 1;
   overflow-wrap: anywhere;
 }
-.ha small {
+.ha-list b {
+  font-size: 14px;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+  font-weight: 640;
   display: block;
-  font-size: 12px;
-  color: var(--bc-muted);
-  line-height: 1.5;
 }
-.ha-item {
-  border-top: 1px solid var(--bc-line);
-  padding: 13px 16px;
-  font-size: 13px;
-  gap: 6px;
-}
-.ha-item b {
+.ha-list small {
   display: block;
-  font-weight: 600;
+  line-height: 1.45;
+  margin-top: 3px;
 }
 .ha-item strong {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
   font-size: 14px;
   font-weight: 680;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
-.ha-item[data-urgent="true"] small,
-.ha-item[data-urgent="true"] strong {
+.ha-item strong small {
+  color: var(--ha-tone);
+  font-weight: 550;
+}
+.ha .ha-warning,
+.ha [data-urgent="true"] {
+  --ha-tone: var(--bc-danger);
+}
+.ha .ha-warning b,
+.ha [data-urgent="true"] small,
+.ha [data-urgent="true"] strong {
   color: var(--bc-danger);
 }
-.ha-group > p,
-.ha-more {
-  display: block;
-  padding: 18px 16px;
-  color: var(--bc-muted);
-  font-size: 13px;
-}
 .ha .ha-more {
+  padding: 0 20px 11px;
+  justify-content: flex-end;
   color: var(--ha-tone);
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 640;
+  flex-wrap: wrap;
 }
-.ha-group a:hover {
-  background: color-mix(in srgb, var(--ha-tone) 8%, var(--bc-panel));
+.ha .ha-more span {
+  margin-right: auto;
 }
-.ha-group a:focus-visible {
-  outline: 2px solid var(--ha-tone);
-  outline-offset: -3px;
+.ha .ha-more a:hover,
+.ha a.ha-more:hover {
+  text-decoration: underline;
 }
-@container agenda (max-width:780px) {
-  .ha-grid {
-    grid-template-columns: 1fr 1fr;
+@container agenda (max-width:410px) {
+  .ha-top {
+    margin-inline: 14px;
   }
-  .ha-gold {
-    grid-column: 1/-1;
+  .ha .ha-item {
+    padding: 12px 14px;
+    gap: 9px;
+  }
+  .ha .ha-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .ha .ha-item b,
+  .ha .ha-item strong {
+    font-size: 13px;
+  }
+  .ha .ha-more {
+    padding-inline: 14px;
   }
 }
-@container agenda (max-width:545px) {
-  .ha-grid {
-    grid-template-columns: 1fr;
-  }
-  .ha-top time {
-    width: 100%;
+@container agenda (max-width:330px) {
+  .ha .ha-item > svg {
+    display: none;
   }
   .ha-top {
-    gap: 9px;
+    gap: 4px;
   }
 }
