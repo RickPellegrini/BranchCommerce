@@ -340,6 +340,11 @@ function RevenuePeriod({
           <ShoppingBag size={28} />
           <strong>Vendas indisponíveis</strong>
           <p role="alert">{error}</p>
+          {!home && (
+            <Link className="bc-button bc-button-outline" href="/mercado-livre?tab=listings">
+              Configurar custos em Anúncios
+            </Link>
+          )}
           {canConfigure ? (
             <Link href={settingsHref("integracao")} className="bc-button bc-button-outline">
               Ver integração
