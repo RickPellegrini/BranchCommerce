@@ -4,9 +4,11 @@ import { ResultsOverview } from "./home-results"
 import { RevenueChart } from "./revenue-chart"
 import { RevenueCosts } from "./revenue-costs"
 import "./revenue.css"
+import { SkuProfitability } from "./sku-profitability"
 import { SalesReconciliation } from "./sales-reconciliation"
 import { OrderAudit } from "./order-audit"
 import { FlexCostNotice } from "./flex-cost-notice"
+import { ClosedPeriod } from "./month-review"
 import { DrePanel } from "./dre-panel"
 import { DasForecast } from "./das-forecast"
 import { salesStatement, type SalesStatement } from "@/lib/finance/dre-statement"
@@ -213,6 +215,8 @@ function RevenuePeriod({
   showFreightFilter = false,
   onMonthChange,
 }: RevenueProps) {
+  const closure = useQuery(api.finance.monthClosure, dre ? { organizationId, month } : "skip")
+  const frozen = !!closure?.active
   const saveCredit = useMutation(api.finance.saveFlexCredit)
   const [creditStatus, setCreditStatus] = useState("")
   const [data, setData] = useState<WorkspaceSalesSummary | null>(null)
@@ -225,6 +229,7 @@ function RevenuePeriod({
   const [view, setView] = useState<"sales" | "ranking" | "costs">("sales")
   const [rankingMode, setRankingMode] = useState<"units" | "abc">("units")
   useEffect(() => {
+    if (frozen) return
     const controller = new AbortController()
     fetch(
       `/api/ml/workspace-sales-summary?organizationId=${encodeURIComponent(organizationId)}&month=${encodeURIComponent(month)}&detail=${!home && !dre}`,
@@ -249,7 +254,7 @@ function RevenuePeriod({
           setError(err instanceof Error ? err.message : "Não foi possível consultar as vendas.")
       })
     return () => controller.abort()
-  }, [organizationId, month, attempt, home, dre])
+  }, [organizationId, month, attempt, home, dre, frozen])
   const summary =
     data?.month === month && data.organizationId === organizationId && !error ? data : null
   const search = filter.trim().toLowerCase()
@@ -276,7 +281,14 @@ function RevenuePeriod({
     focusFreightFilter()
   }, [showFreightFilter, summary, costs])
   const financial = summary?.financial
-  const statement = salesStatement(summary, month, costs)
+  const taxHistory = useQuery(api.finance.taxHistory, { organizationId, month })
+  const statement = salesStatement(
+    summary && taxHistory && summary.das
+      ? { ...summary, das: { ...summary.das, guideCents: taxHistory.guideCents } }
+      : summary,
+    month,
+    costs,
+  )
   function showFreight() {
     setView("sales")
     setPage(0)
@@ -340,6 +352,7 @@ function RevenuePeriod({
       )}
     </ResultsOverview>
   )
+  if (closure?.active && dre) return <ClosedPeriod closure={closure} />
   if (home) return overview
   if (dre) {
     return error ? (
@@ -357,6 +370,8 @@ function RevenuePeriod({
           </p>
         )}
         <DrePanel
+          closure={closure}
+          guide={taxHistory?.guideCents ?? null}
           onCostsSaved={
             canConfigure
               ? (message) => {
@@ -381,6 +396,7 @@ function RevenuePeriod({
           }
           additionalCosts={
             <SaleCostPanel
+              guideCents={taxHistory?.guideCents ?? summary.das?.guideCents}
               productCosts={summary.productCosts}
               organizationId={organizationId}
               month={month}
@@ -405,6 +421,7 @@ function RevenuePeriod({
           <SalesReconciliation summary={summary}>
             <OrderAudit summary={summary} />
           </SalesReconciliation>
+          <SkuProfitability summary={summary} />
           {financial && !financial.complete && (
             <p className="bc-alert">
               Não foi possível verificar todos os envios. {financial.verified} entregas confirmadas;
@@ -445,6 +462,7 @@ function RevenuePeriod({
                 )}
               </div>
               <SaleCostPanel
+                guideCents={taxHistory?.guideCents ?? summary.das?.guideCents}
                 productCosts={summary.productCosts}
                 organizationId={organizationId}
                 month={month}
@@ -732,7 +750,7 @@ function RevenuePeriod({
                                 </strong>
                               </div>
                               <div className="bc-row bc-between">
-                                <span>Imposto pela alíquota cadastrada</span>
+                                <span>Provisão de imposto na venda</span>
                                 <strong>{money(summary.productCosts?.details[r.id]?.taxes)}</strong>
                               </div>
                               <div className="bc-row bc-between">

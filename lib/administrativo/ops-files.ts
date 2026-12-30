@@ -2,6 +2,7 @@ export const fileKinds = {
   invoice: "Notas fiscais",
   evidence: "Evidências",
   proof: "Comprovantes",
+  personalReceipt: "Comprovantes de reembolso",
   label: "Etiquetas e instruções",
   boleto: "Boletos",
   statement: "Extratos empresariais",

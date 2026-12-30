@@ -7,12 +7,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { Id } from "./_generated/dataModel"
 import { SupplyWorkspace } from "../components/workspace/supply-workspace"
 import { OpsOverview } from "../components/workspace/ops-workspace"
+import { clearBatch, stageBatch, readBatch } from "../components/workspace/stock-batch"
 import { FullWorkspace } from "../components/workspace/full-workspace"
 
 const mock = vi.hoisted(() => ({
   mutation: vi.fn(),
   queries: new Map<string, unknown>(),
   orders: [] as unknown[],
+}))
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }))
 vi.mock("convex/react", () => ({
   useQueries: ({ result }: { result: { query: Parameters<typeof getFunctionName>[0] } }) => ({
@@ -284,13 +288,27 @@ it("financeiro confirma a situação e escolhe a fatura antes do lançamento", a
   })
 })
 
-it("destaca só o saldo físico bom e deixa as compras e o Full em detalhes", () => {
+it("mostra saldo livre por canal e compras sem confundir físico, reservas e trânsito", () => {
   const { container } = show("stock")
   const row = container.querySelector("article summary")!
-  expect(row.querySelector(".sp-units strong")?.textContent).toBe("40")
+  expect(Array.from(row.querySelectorAll(".sp-units strong"), (el) => el.textContent)).toEqual([
+    "35",
+    "10",
+    "20",
+  ])
+  const totals = container.querySelector(".sp-stock-totals")!
+  expect(Array.from(totals.querySelectorAll("dd:nth-child(2)"), (el) => el.textContent)).toEqual([
+    "45 un.",
+    "35 un.",
+    "10 un.",
+    "20 un.",
+  ])
+  expect(container.querySelector(".sp-valuation summary")?.textContent).toContain("52 un.")
   expect(row.textContent).toContain(product.name)
   expect(row.textContent).toContain(product.sku)
-  expect(row.textContent).not.toMatch(/60 dias|Full|Reservado|Histórico|A receber|35|55/)
+  expect(row.textContent).not.toMatch(/60 dias|Reservado|Histórico|55/)
+  expect(row.textContent).toContain("Full livre")
+  expect(row.textContent).toContain("A receber")
   expect(screen.getByText("1 produto · 40 un. no depósito")).toBeTruthy()
   expect(screen.queryByRole("link", { name: "Sincronização" })).toBeNull()
   const details = row.closest("details")!
@@ -335,7 +353,7 @@ it("prioriza a foto do anúncio sobre a referência e libera a imagem privada ao
   })
   const { container, unmount } = show("stock")
   expect(screen.getByRole("link", { name: "Sincronização" }).getAttribute("href")).toBe(
-    "/reposicao",
+    "/estoque?aba=sincronizacao",
   )
   expect(container.querySelector("summary img")?.getAttribute("src")).toBe(official)
   await waitFor(() =>
@@ -349,4 +367,120 @@ it("prioriza a foto do anúncio sobre a referência e libera a imagem privada ao
   expect(container.querySelector(".is-empty strong")?.textContent).toBe("0")
   unmount()
   expect(revoke).toHaveBeenCalledWith("blob:produto")
+})
+
+it("separa a meta por vendas da recomendação Full, filtra e abre o histórico sob demanda", () => {
+  const a = { ...product, quantity: 14, full: 2, transit: 0, incoming: 0, unitCost: 10 }
+  const b = { ...product, _id: "sku2", sku: "EXEMPLO-B", quantity: 0, full: 0, reserved: 0 }
+  mock.queries.set("supply:inventory", {
+    admin: true,
+    finance: true,
+    stock: true,
+    products: [a, b],
+  })
+  mock.queries.set("outlook:stock", {
+    available: true,
+    products: [
+      {
+        productId: a._id,
+        version: a.version,
+        full: a.full,
+        available: 9,
+        transit: 0,
+        days: 60,
+        units: 15,
+        transferQty: 1,
+        suggest: 1,
+        plan: { buy: 19, coverage: 22, incoming: 0 },
+      },
+      {
+        productId: b._id,
+        version: b.version - 1,
+        transferQty: 2,
+        suggest: 2,
+        plan: { buy: 100, coverage: 1 },
+      },
+    ],
+  })
+  mock.queries.set("supply:movements", [
+    { _id: "mv", at: 1, before: 13, after: 14, reason: "Balanço mensal" },
+  ])
+  const { container } = show("stock")
+  expect(screen.queryByText(/Compra · 100/)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: /Compras 1/ }))
+  expect(container.querySelectorAll(".sp-stock-row")).toHaveLength(1)
+  expect(screen.getByText("Compra · 19 un.")).toBeTruthy()
+  fireEvent.click(screen.getByText("Por quê?"))
+  expect(screen.getByText(/O Mercado Livre sugeriu 1 un/)).toBeTruthy()
+  expect(screen.getByText("Meta de 60 dias · 15 ÷ 30 × 60")).toBeTruthy()
+  expect(screen.getByText(/190,00 ao custo médio/)).toBeTruthy()
+  expect(screen.queryByText(/Balanço mensal/)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Histórico" }))
+  expect(screen.getByText(/Balanço mensal/)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Fechar" }))
+  expect(screen.queryByText(/Balanço mensal/)).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Limpar" }))
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "sintetico B EXEMPLO" } })
+  expect(container.querySelectorAll(".sp-stock-row")).toHaveLength(1)
+  expect(container.querySelector("article summary")?.textContent).toContain("EXEMPLO-B")
+  expect(mock.mutation).not.toHaveBeenCalled()
+})
+
+it("agrupa a transferência de SKUs do operador sem expor custos nem sugerir envio avulso", () => {
+  const b = { ...product, _id: "sku2", sku: "OUTRO", quantity: 2, reserved: 1, transit: 0 }
+  mock.queries.set("supply:inventory", {
+    stock: true,
+    admin: false,
+    finance: false,
+    products: [{ ...product, transit: 0 }, b],
+  })
+  mock.queries.set("full:alerts", [
+    { productId: product._id, kind: "transfer", suggest: 1, quantity: 1 },
+    { productId: b._id, kind: "transfer", suggest: 8, quantity: 1 },
+  ])
+  const { container } = show("stock")
+  expect(screen.getByText(/Faltam 18 un. para juntar 20/)).toBeTruthy()
+  fireEvent.click(container.querySelector(".sp-batch summary")!)
+  fireEvent.change(screen.getByLabelText(/Meta do lote/), { target: { value: "3" } })
+  expect(screen.getByText(/Falta 1 un. para juntar 3/)).toBeTruthy()
+  fireEvent.click(screen.getAllByRole("checkbox")[0])
+  expect(screen.getByText(/Faltam 2 un. para juntar 3/)).toBeTruthy()
+  expect(screen.getByRole("link", { name: /Revisar rascunho · 1 un/ }).getAttribute("href")).toBe(
+    "/envios-full?lote=estoque",
+  )
+  fireEvent.click(screen.getAllByText("Detalhes")[1])
+  expect(screen.getByText(/O Mercado Livre sugeriu 8 un/)).toBeTruthy()
+  expect(screen.getByText(/limitado ao saldo livre de 1 un/)).toBeTruthy()
+  expect(container.textContent).not.toMatch(/R\$|vendas pagas|custo médio|Enviar ao Full/i)
+  expect(mock.mutation).not.toHaveBeenCalled()
+})
+
+it("só transfere o lote à própria empresa e exige saldos e sugestões atuais no rascunho", () => {
+  const item = { productId: "sku1" as Id<"supplyInventory">, quantity: 1 }
+  const p = { ...product, ...item, available: 4, transferQty: 1, transit: 0 }
+  const dashboard = { products: [p], shipments: [], recent: [] }
+  try {
+    window.history.replaceState(null, "", "?lote=estoque")
+    stageBatch(organizationId, [item])
+    expect(readBatch("outra" as Id<"organizations">, [p])).toEqual([])
+    expect(readBatch(organizationId, [{ ...p, available: 0 }])).toEqual([])
+    expect(readBatch(organizationId, [{ ...p, transferQty: 2 }])).toEqual([])
+    expect(readBatch(organizationId, [p])).toEqual([item])
+    mock.queries.set("full:dashboard", dashboard)
+    const view = render(createElement(FullWorkspace, { organizationId, section: "full" }))
+    expect(screen.getByText(/Lote de Estoque · 1 SKU/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Salvar rascunho" }).hasAttribute("disabled")).toBe(
+      false,
+    )
+    mock.queries.set("full:dashboard", { ...dashboard, products: [{ ...p, transferQty: null }] })
+    view.rerender(createElement(FullWorkspace, { organizationId, section: "full" }))
+    expect(screen.getByRole("button", { name: "Salvar rascunho" }).hasAttribute("disabled")).toBe(
+      true,
+    )
+    expect(screen.getByText(/O saldo ou a sugestão mudou/)).toBeTruthy()
+    expect(mock.mutation).not.toHaveBeenCalled()
+  } finally {
+    window.history.replaceState(null, "", window.location.pathname)
+    clearBatch()
+  }
 })

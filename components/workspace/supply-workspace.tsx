@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
-import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { privateFileUrl } from "@/lib/administrativo/private-files"
 import { fileMime } from "@/lib/administrativo/ops-files"
 import { usePaginatedQuery, useQuery, useMutation } from "convex/react"
@@ -11,6 +11,9 @@ import {
   ArrowUpRight,
   ChevronDown,
   Settings2,
+  Search as SearchIcon,
+  ListFilter,
+  TriangleAlert,
   CalendarDays,
   Check,
   Download,
@@ -30,7 +33,15 @@ import { mlImageUrl } from "@/lib/mercadolivre/item-images"
 import { ProductImage, useProductImages } from "./product-image"
 import { Button, Input, PageHeader, Section } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
-import { useFullRead } from "./use-full-read"
+import { StockTabs } from "./stock-tabs"
+import {
+  StockBatch,
+  StockProjection,
+  StockOutlook,
+  stockFree as free,
+  stockSignals,
+  useStockOutlook,
+} from "./stock-outlook"
 import "./supply.css"
 
 type Org = Id<"organizations">
@@ -1158,6 +1169,7 @@ function ProductHistory({
         <X />
         Fechar
       </Button>
+      {!moves && <p role="status">Carregando histórico…</p>}
       {moves?.length === 0 && <p>Nenhuma movimentação registrada.</p>}
       {moves?.map((x) => (
         <article key={x._id} className="sp-line">
@@ -1194,9 +1206,15 @@ function ProductHistory({
 }
 function Export({ onClick }: { onClick: () => void }) {
   return (
-    <Button size="sm" variant="outline" onClick={onClick}>
+    <Button
+      size="sm"
+      variant="outline"
+      onClick={onClick}
+      aria-label="Exportar CSV"
+      title="Exportar CSV"
+    >
       <Download />
-      Exportar CSV
+      <span>Exportar CSV</span>
     </Button>
   )
 }
@@ -1390,71 +1408,149 @@ function StockIdentity({
   )
 }
 
+type StockFilter = { text: string; status: string }
 function StockList({
   organizationId,
   inventory,
   open,
+  filters,
+  setFilters,
 }: {
   organizationId: Org
   inventory: Inventory
   open: Open
+  filters: StockFilter
+  setFilters: (next: StockFilter) => void
 }) {
-  const [filter, setFilter] = useState("")
-  const [status, setStatus] = useState("")
   const [history, setHistory] = useState("")
-  const { data: alerts, failed } = useFullRead("alerts", organizationId)
-  const balanceFilter = status === "alert" && !alerts ? "" : status
-  const search = normalize(filter)
-  const free = (p: Product) => (p.quantity ?? 0) - (p.reserved ?? 0)
+  const { text: filter, status } = filters
+  const setStatus = (next: string) => setFilters({ ...filters, status: next })
+  const {
+    alerts,
+    failed,
+    data,
+    today,
+    products: projections,
+  } = useStockOutlook(organizationId, inventory)
   const products: StockProduct[] = inventory.products
-  const rows = products.filter(
-    (p) =>
-      (normalize(sku(p) + " " + (p.barcode ?? "")).includes(search) ||
-        p.listings?.some((l) => normalize(l.itemId + " " + l.variationId).includes(search))) &&
-      (!balanceFilter ||
-        (balanceFilter === "free" && free(p) > 0) ||
-        (balanceFilter === "zero" && free(p) <= 0) ||
-        (balanceFilter === "incoming" && !!p.incoming) ||
-        (balanceFilter === "blocked" && (p.blocked || p.fullBlocked)) ||
-        (balanceFilter === "alert" && alerts?.some((a) => a.productId === p._id))),
+  const byId = new Map(projections?.map((p) => [p.productId, p]))
+  const transfer = new Map(
+    alerts?.filter((a) => a.kind === "transfer").map((a) => [a.productId, a]),
   )
+  const purchase = new Map(
+    alerts?.filter((a) => a.kind === "purchase").map((a) => [a.productId, a.quantity]),
+  )
+  const batches = products.flatMap((product) => {
+    const quantity = transfer.get(product._id)?.quantity
+    return quantity && free(product) >= quantity && !product.transit ? [{ product, quantity }] : []
+  })
+  const forecast = inventory.admin && !!data?.available
+  const signals = new Map(products.map((p) => [p._id, stockSignals(byId.get(p._id))]))
+  const conditions = [
+    { key: "free", title: "Livre no depósito", test: (p: Product) => free(p) > 0 },
+    { key: "zero", title: "Sem saldo no depósito", test: (p: Product) => free(p) <= 0 },
+    { key: "full", title: "Livre no Full", test: (p: Product) => !!p.full },
+    { key: "incoming", title: "A receber", test: (p: Product) => !!p.incoming },
+    { key: "blocked", title: "Com bloqueio", test: (p: Product) => !!(p.blocked || p.fullBlocked) },
+    {
+      key: "alert",
+      title: "Com sugestão",
+      disabled: !alerts,
+      test: (p: Product) => transfer.has(p._id) || purchase.has(p._id),
+    },
+    {
+      key: "transfer",
+      title: "Para o lote Full",
+      disabled: !alerts,
+      test: (p: Product) => transfer.has(p._id),
+    },
+    ...(inventory.admin
+      ? [
+          {
+            key: "purchase",
+            title: "Compra estimada",
+            disabled: !forecast,
+            test: (p: Product) => purchase.has(p._id),
+          },
+          {
+            key: "risk",
+            title: "Risco de ruptura",
+            disabled: !forecast,
+            test: (p: Product) => !!signals.get(p._id)?.risk,
+          },
+          {
+            key: "projected",
+            title: "Com histórico",
+            disabled: !forecast,
+            test: (p: Product) => !!signals.get(p._id)?.projected,
+          },
+          {
+            key: "slow",
+            title: "Com saldo e sem vendas",
+            disabled: !forecast,
+            test: (p: Product) => !!signals.get(p._id)?.slow,
+          },
+          {
+            key: "pending",
+            title: "Sem projeção",
+            disabled: !forecast,
+            test: (p: Product) => !signals.get(p._id)?.projected,
+          },
+        ]
+      : []),
+  ]
+  const currentFilter = conditions.find((c) => c.key === status && !c.disabled)
+  const search = normalize(filter)
+    .replace(/mlb-?(?=\d)/g, "mlb")
+    .split(/\s+/)
+  const matching = products.filter((p) => {
+    if (!search[0]) return true
+    const text = normalize(
+      [sku(p), p.barcode, ...(p.listings ?? []).map((l) => l.itemId + " " + l.variationId)].join(
+        " ",
+      ),
+    )
+    return search.every((q) => text.includes(q))
+  })
+  const rows = currentFilter ? matching.filter(currentFilter.test) : matching
   const images = useProductImages(
     organizationId,
     inventory.admin ? products.map((p) => stockPhoto(p).fallback) : [],
   )
-  const current = inventory.products.find((x) => x._id === history)
+  const balanceFilter = currentFilter?.key ?? ""
+  const filtered = !!(balanceFilter || filter)
+  const pending = forecast ? products.filter((p) => !signals.get(p._id)?.projected).length : 0
   return (
     <>
-      {current && (
-        <ProductHistory
-          p={current}
-          organizationId={organizationId}
-          open={open}
-          close={() => setHistory("")}
-        />
-      )}
+      <StockOutlook inventory={inventory} />
+      <StockBatch organizationId={organizationId} transfers={batches} />
       <section className="bc-panel sp-inventory" aria-label="Produtos em estoque">
-        {failed && (
-          <p role="status" className="sp-warning">
-            Sugestões de reposição indisponíveis no momento. Os saldos continuam disponíveis.
-          </p>
-        )}
         <div className="sp-tools">
-          <Search value={filter} set={setFilter} placeholder="Buscar produto, SKU ou anúncio" />
-          <select
-            aria-label="Filtrar saldos"
-            value={balanceFilter}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="">Todos os saldos</option>
-            <option value="free">Livre no depósito</option>
-            <option value="zero">Sem saldo livre</option>
-            <option value="incoming">A receber</option>
-            <option value="blocked">Com bloqueio</option>
-            <option value="alert" disabled={!alerts}>
-              Com sugestão
-            </option>
-          </select>
+          <div className="sp-stock-search">
+            <SearchIcon size={17} aria-hidden="true" />
+            <Input
+              type="search"
+              value={filter}
+              onChange={(e) => setFilters({ ...filters, text: e.target.value })}
+              aria-label="Buscar produto, SKU ou anúncio"
+              placeholder="Produto, SKU ou anúncio"
+            />
+          </div>
+          <div className="sp-stock-filter" title="Filtrar saldos">
+            <ListFilter aria-hidden="true" size={19} />
+            <select
+              aria-label="Filtrar saldos"
+              value={balanceFilter}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="">Todos os saldos</option>
+              {conditions.map(({ key, title, disabled }) => (
+                <option key={key} value={key} disabled={disabled}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </div>
           <Export
             onClick={() =>
               csv("estoque", [
@@ -1492,35 +1588,177 @@ function StockList({
             }
           />
         </div>
-        {rows.length === 0 && (
+        <div className="sp-controls" data-filtered={filtered}>
+          {(
+            [
+              ["purchase", "Compras", ShoppingCart],
+              ["transfer", "Lote Full", Truck],
+              ["risk", "Em risco", TriangleAlert],
+            ] as const
+          ).map(([key, label, Icon]) => {
+            const condition = conditions.find((c) => c.key === key && !c.disabled)
+            if (!condition) return null
+            const count = matching.filter(condition.test).length
+            if (!count && balanceFilter !== key) return null
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={balanceFilter === key}
+                onClick={() => setStatus(balanceFilter === key ? "" : key)}
+              >
+                <Icon size={15} aria-hidden="true" />
+                {label} <b>{count}</b>
+              </button>
+            )
+          })}
+          {pending > 0 && (
+            <button
+              type="button"
+              className="sp-pending"
+              aria-pressed={balanceFilter === "pending"}
+              onClick={() => setStatus(balanceFilter === "pending" ? "" : "pending")}
+            >
+              Sem projeção <b>{matching.filter((p) => !signals.get(p._id)?.projected).length}</b>
+            </button>
+          )}
+          <small role="status">
+            {currentFilter && <span className="sp-current-filter">{currentFilter.title} · </span>}
+            {rows.length} {rows.length === 1 ? "SKU" : "SKUs"}
+          </small>
+          {filtered && (
+            <button
+              type="button"
+              className="sp-clear"
+              onClick={() => setFilters({ text: "", status: "" })}
+            >
+              <X size={14} aria-hidden="true" /> Limpar
+            </button>
+          )}
+        </div>
+        {failed ? (
+          <p role="status" className="sp-warning">
+            Sugestões de reposição indisponíveis no momento. Os saldos continuam disponíveis.
+          </p>
+        ) : inventory.admin && !data ? (
+          <small role="status">Calculando a cobertura por SKU…</small>
+        ) : data && !data.available ? (
+          <small>
+            {data.conflict
+              ? "Revise o vínculo da conta do Mercado Livre."
+              : "Conecte e sincronize o Mercado Livre para calcular a cobertura."}
+          </small>
+        ) : null}
+        {balanceFilter === "risk" && (
+          <small>Menos de 7 dias de cobertura ou risco de faltar antes da próxima entrega.</small>
+        )}
+        {balanceFilter === "pending" && (
+          <small>
+            Abra o SKU para conferir o motivo. Verifique os vínculos e as vendas dos últimos 30
+            dias.
+          </small>
+        )}
+        {rows.length === 0 ? (
           <p>
-            {inventory.products.length
+            {products.length
               ? "Nenhum SKU neste filtro."
               : "Comece cadastrando um produto ou importando um saldo já conferido."}
           </p>
+        ) : (
+          <div className="sp-stock-heading" aria-hidden="true">
+            <span>Produto / SKU</span>
+            <span>Depósito livre</span>
+            <span>Full livre</span>
+            <span>A receber</span>
+            <span>Reposição</span>
+          </div>
         )}
         {rows.map((p) => {
-          const suggestions = alerts?.filter((a) => a.productId === p._id)
+          const projection = byId.get(p._id)
+          const { projected, risk, slow } = signals.get(p._id)!
+          const buy = purchase.get(p._id)
+          const move = transfer.get(p._id)
+          const days = projection?.plan?.coverage
           return (
             <article key={p._id} className="sp-stock-row">
-              <details>
+              <details
+                onToggle={(e) => {
+                  if (!e.currentTarget.open && history === p._id) setHistory("")
+                }}
+              >
                 <summary>
                   <StockIdentity organizationId={organizationId} product={p} images={images} />
-                  <span className={"sp-units" + (p.quantity === 0 ? " is-empty" : "")}>
-                    <strong>{p.quantity?.toLocaleString("pt-BR") ?? "—"}</strong>
-                    <span>un.</span>
+                  <span className="sp-balances">
+                    {(
+                      [
+                        ["Depósito livre", free(p)],
+                        ["Full livre", p.full],
+                        ["A receber", p.incoming],
+                      ] as const
+                    ).map(([label, value], i) => (
+                      <span
+                        key={label}
+                        className={"sp-units" + (i === 0 && free(p) <= 0 ? " is-empty" : "")}
+                      >
+                        <small>{label}</small>
+                        <strong>{value?.toLocaleString("pt-BR") ?? "—"}</strong>
+                      </span>
+                    ))}
+                  </span>
+                  <span className="sp-replenish">
+                    {!!buy && (
+                      <span className="sp-buy">Compra · {buy.toLocaleString("pt-BR")} un.</span>
+                    )}
+                    {move && (
+                      <span className="sp-move">
+                        Lote Full · {move.quantity.toLocaleString("pt-BR")} un.
+                      </span>
+                    )}
+                    {free(p) < 0 ? (
+                      <small className="sp-attention">Conferir reservas</small>
+                    ) : forecast && !projected ? (
+                      <small>Sem projeção</small>
+                    ) : days != null ? (
+                      <small className={risk ? "sp-attention" : undefined}>
+                        {days === 0
+                          ? "Menos de 1 dia"
+                          : days === 1
+                            ? "1 dia"
+                            : days.toLocaleString("pt-BR") + " dias"}{" "}
+                        de cobertura{projection?.plan?.gap ? " · Risco" : ""}
+                      </small>
+                    ) : slow || projected ? (
+                      <small>Sem vendas em 30 dias</small>
+                    ) : !move ? (
+                      <small className="sp-no-plan">{alerts ? "Sem sugestão" : "—"}</small>
+                    ) : null}
                   </span>
                   <span className="sp-disclose">
                     <span>Detalhes</span>
+                    {(buy || move) && <b>Por quê?</b>}
                     <ChevronDown aria-hidden="true" />
                   </span>
                 </summary>
                 <div className="sp-more">
+                  <StockProjection
+                    product={p}
+                    p={projection}
+                    today={today}
+                    finance={inventory.finance}
+                    transfer={move?.quantity}
+                    suggest={projection?.suggest ?? move?.suggest}
+                    forecast={forecast}
+                  />
                   <div className="sp-locations">
                     <div>
                       <h3>Depósito</h3>
+                      <Stat label="Saldo físico bom" value={p.quantity} />
                       <Stat label="Reservado" value={p.reserved} />
-                      <Stat label="Disponível para venda" value={free(p)} attention={free(p) < 0} />
+                      <Stat
+                        label="Disponível para venda"
+                        value={free(p) + " un."}
+                        attention={free(p) < 0}
+                      />
                       <Stat label="Com avaria" value={p.blocked} attention={!!p.blocked} />
                     </div>
                     <div>
@@ -1560,10 +1798,8 @@ function StockList({
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        setHistory(p._id)
-                        window.scrollTo({ top: 0, behavior: "smooth" })
-                      }}
+                      aria-expanded={history === p._id}
+                      onClick={() => setHistory(history === p._id ? "" : p._id)}
                     >
                       <History />
                       Histórico
@@ -1574,6 +1810,7 @@ function StockList({
                         size="sm"
                         onClick={() => open({ kind: "product", product: p })}
                       >
+                        <Settings2 />
                         Configurar
                       </Button>
                     )}
@@ -1581,19 +1818,16 @@ function StockList({
                       Contar estoque
                     </Button>
                   </div>
+                  {history === p._id && (
+                    <ProductHistory
+                      p={p}
+                      organizationId={organizationId}
+                      open={open}
+                      close={() => setHistory("")}
+                    />
+                  )}
                 </div>
               </details>
-              {!!p.reserved && (
-                <small className={free(p) <= 0 ? "sp-attention" : ""}>
-                  {free(p) <= 0 ? "Sem unidades livres" : free(p) + " livres após reservas"}
-                </small>
-              )}
-              {suggestions?.map((a) => (
-                <p key={a.kind} className="sp-warning">
-                  Sugestão de reposição · {a.kind === "purchase" ? "Comprar" : "Enviar ao Full"}{" "}
-                  {a.quantity} un.
-                </p>
-              ))}
             </article>
           )
         })}
@@ -1999,8 +2233,9 @@ function OrderList({
   )
 }
 
-function Screen({ section, organizationId }: Props) {
+function Screen({ section, organizationId, initialFilter }: Props & { initialFilter: string }) {
   const [active, setActive] = useState<FormMode | null>(null)
+  const [filters, setFilters] = useState({ text: "", status: initialFilter })
   const [feedback, setFeedback] = useState("")
   const [tabs, setTabs] = useState(section === "suppliers")
   const [selected, setSelected] = useState("")
@@ -2047,7 +2282,7 @@ function Screen({ section, organizationId }: Props) {
         active.product.version !==
           inventory.products.find((p) => p._id === active.product?._id)?.version))
   return (
-    <div className="bc-stack sp-root">
+    <div className={"bc-stack sp-root" + (stock ? " sp-stock-page" : "")}>
       <PageHeader
         title={titles[section]}
         description={
@@ -2065,20 +2300,12 @@ function Screen({ section, organizationId }: Props) {
         action={
           !active && (
             <div className="sp-links">
-              {stock && inventory.admin && (
-                <Button asChild variant="outline">
-                  <Link href="/reposicao">
-                    <Settings2 />
-                    Sincronização
-                  </Link>
-                </Button>
-              )}
               {allowSKU && (
                 <Button
                   variant={stock ? "default" : "outline"}
                   onClick={() => open({ kind: "product" })}
                 >
-                  <Archive />
+                  {stock ? <Plus /> : <Archive />}
                   Novo SKU
                 </Button>
               )}
@@ -2109,6 +2336,7 @@ function Screen({ section, organizationId }: Props) {
           )
         }
       />
+      {stock && inventory.admin && !active && <StockTabs active="stock" />}
       {!hasProducts && !stock && !active && allowSKU && (
         <p>Cadastre o primeiro SKU antes de lançar compras ou entregas.</p>
       )}
@@ -2158,7 +2386,7 @@ function Screen({ section, organizationId }: Props) {
         </div>
       )}
       {!active && stock && inventory.stock && (
-        <StockList {...{ organizationId, inventory, open }} />
+        <StockList {...{ organizationId, inventory, open, filters, setFilters }} />
       )}
       {!active &&
         orders &&
@@ -2182,5 +2410,13 @@ function Screen({ section, organizationId }: Props) {
   )
 }
 export function SupplyWorkspace(props: Props) {
-  return <Screen key={props.organizationId + props.section} {...props} />
+  const params = useSearchParams()
+  const initialFilter = props.section === "stock" ? (params?.get("filtro") ?? "") : ""
+  return (
+    <Screen
+      key={props.organizationId + props.section + initialFilter}
+      initialFilter={initialFilter}
+      {...props}
+    />
+  )
 }

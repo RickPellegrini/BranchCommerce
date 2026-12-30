@@ -1,4 +1,5 @@
 "use client"
+import { DasImport } from "./das-import"
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { ChevronDown, Landmark } from "lucide-react"
@@ -9,7 +10,7 @@ import { brDate, businessDay, stepMonth } from "@/lib/finance/payment-calendar"
 import { formatCurrency } from "@/lib/finance/calculations"
 import { forecastDas, monthsForRate, readRevenue, type TaxRow } from "@/lib/finance/das-forecast"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
-import { consistent, type Report } from "./order-audit"
+import { paidRevenue, type Report } from "@/lib/finance/order-report"
 import { Button, Input } from "./primitives"
 import "./das-forecast.css"
 
@@ -42,19 +43,7 @@ async function paidMonth(organizationId: string, month: string, signal: AbortSig
   })
   if (!response.ok) return null
   const { data, ok }: { data: Report; ok: boolean } = await response.json()
-  if (
-    ok !== true ||
-    data?.organizationId !== organizationId ||
-    data.month !== month ||
-    !Number.isFinite(Date.parse(data.fetchedAt)) ||
-    !consistent(data)
-  )
-    return null
-  const paid = data.byStatus.find((r) => r.status === "paid")
-  if (!paid) return 0
-  if (paid.amount === null) return null
-  const cents = Math.round(paid.amount * 100)
-  return cents / 100 === paid.amount && cents <= 100_000_000_000 ? cents : null
+  return ok === true ? paidRevenue(data, organizationId, month) : null
 }
 
 export function DasForecast(props: Props) {
@@ -88,7 +77,7 @@ function Estimate({
   const [draft, setDraft] = useState<{ revision: number; opening: string; fields: Fields } | null>(
     null,
   )
-  const [custom, setCustom] = useState("")
+
   const [feedback, setFeedback] = useState("")
   const [busy, setBusy] = useState(false)
   const [allowAuto, setAllowAuto] = useState(true)
@@ -138,25 +127,13 @@ function Estimate({
     summary.gross != null
       ? Math.round(summary.gross * 100)
       : null
-  const baseCents = custom.trim() ? readRevenue(custom) : gross
+  const baseCents = gross
   const result = forecastDas({ month, opening: opening || null, baseCents, rows, fallbackRate })
   const guide = history.guideCents
   const rate = result.rate === null ? "" : rateLabel(result.rate)
-  const heading =
-    guide !== null
-      ? "DAS registrado"
-      : custom.trim()
-        ? "Simulação do DAS"
-        : result.mode === "automatic"
-          ? "Previsão do DAS"
-          : "Simulação do DAS"
+  const heading = guide !== null ? "DAS registrado" : "DAS do Simples Nacional"
   const next = stepMonth(month, 1)
-  const short =
-    guide !== null
-      ? brl(guide)
-      : result.amountCents === null
-        ? "Conferir dados"
-        : rate + " · " + brl(result.amountCents)
+  const short = guide !== null ? brl(guide) : "Aguardando guia"
   const savedMonths = monthsForRate(month, history.opening)
     .filter((p) => !savedRows.has(p))
     .join(",")
@@ -230,7 +207,7 @@ function Estimate({
         rows: changes,
       })
       setDraft(null)
-      setFeedback("Histórico salvo. A previsão acompanha o mês selecionado.")
+      setFeedback("Histórico salvo. A faixa acompanha o mês selecionado.")
     } catch {
       setFeedback("Não foi possível salvar. Confira os valores e atualize a página.")
     } finally {
@@ -239,7 +216,7 @@ function Estimate({
   }
   const imported = rows.some((r) => r.source === "ml")
   return (
-    <details className="dre-disclosure das-panel" open={initiallyOpen} ref={panel}>
+    <details id="das-check" className="dre-disclosure das-panel" open={initiallyOpen} ref={panel}>
       <summary className="dre-summary">
         <Landmark size={18} aria-hidden />
         <span>{heading}</span>
@@ -247,84 +224,47 @@ function Estimate({
         <ChevronDown size={16} aria-hidden />
       </summary>
       <div className="dre-content">
-        {guide !== null && (
-          <p>
-            Guia de {brDate(month)} registrada em <b>{brl(guide)}</b>. A simulação abaixo é apenas
-            para comparação.
-          </p>
-        )}
-        <div className="das-figures" aria-live="polite">
-          <div>
-            <span>{custom.trim() ? "Receita informada" : "Pedidos pagos · ML"}</span>
-            <strong>{brl(baseCents)}</strong>
-          </div>
-          <div>
-            <span>
-              {result.bracket
-                ? "Faixa " + result.bracket + " · alíquota efetiva"
-                : "Taxa configurada"}
-            </span>
-            <strong>{rate || "—"}</strong>
-          </div>
-          <div>
-            <span>
-              {result.mode === "automatic" && !custom.trim() ? "DAS estimado" : "Valor simulado"}
-            </span>
-            <strong>{brl(result.amountCents)}</strong>
-          </div>
-        </div>
-        <div className="das-copy">
-          {result.reason && <p className="das-note">{result.reason}</p>}
-          {result.mode === "automatic" && (
+        {guide !== null ? (
+          <p>Valor registrado para {brDate(month)}. O pagamento afeta o caixa na data da saída.</p>
+        ) : (
+          <>
             <p>
-              {result.rbtCents === null ? (
-                "Primeiros dois meses de atividade na primeira faixa."
-              ) : (
-                <>
-                  Receita para a faixa{periods.length < 12 ? " (proporcional)" : ""}{" "}
-                  <b>{brl(result.rbtCents)}</b>
-                  {periods.length > 0
-                    ? " · " + brDate(periods[0]) + " a " + brDate(periods[periods.length - 1])
-                    : " · mês inicial × 12"}
-                  .
-                </>
-              )}{" "}
-              {imported && "Inclui meses estimados por pedidos pagos."}
+              Aguardando o DAS de {brDate(month)}. O valor a pagar aparecerá após a conferência da
+              guia.
             </p>
-          )}
-          <p>
-            {custom.trim()
-              ? "Você está simulando uma receita diferente. O valor digitado não será salvo."
-              : "A base usa os pedidos pagos criados no mês, antes de taxas e inclusive em trânsito. A DRE considera apenas os entregues."}{" "}
-            A previsão não altera a DRE nem o caixa.
-          </p>
-        </div>
+          </>
+        )}
+        {canConfigure && (
+          <DasImport
+            key={guide ?? "new"}
+            organizationId={organizationId}
+            month={month}
+            registered={guide}
+          />
+        )}
         <div className="das-tools">
-          <label>
-            Simular outro faturamento (R$)
-            <Input
-              inputMode="decimal"
-              value={custom}
-              placeholder={gross === null ? "Ex. 25.000,00" : decimal(gross)}
-              aria-invalid={!!custom.trim() && baseCents === null}
-              onChange={(e) => setCustom(e.target.value)}
-            />
-          </label>
-          {custom.trim() && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setCustom("")}>
-              Usar pedidos pagos
-            </Button>
-          )}
           <Link href={"/financeiro?tab=payables&month=" + next}>
             Contas a pagar · {brDate(next)} →
           </Link>
         </div>
         <details className="das-settings">
           <summary>
-            {!history.opening ? "Configurar cálculo automático" : "Conferir histórico da receita"}
+            {!history.opening ? "Configurar cálculo automático" : "Faixa e histórico da receita"}
             {draft ? " · Não salvo" : ""}
           </summary>
           <div className="das-copy">
+            <p>
+              {result.bracket ? (
+                <>
+                  <b>{"Faixa " + result.bracket + " · alíquota efetiva"}</b> · {rate} para planejar
+                  as margens.{" "}
+                  {result.rbtCents !== null && <>Receita anualizada de {brl(result.rbtCents)}. </>}
+                  {imported && "Inclui pedidos pagos no Mercado Livre."}
+                </>
+              ) : (
+                result.reason
+              )}
+            </p>
             <p>
               Use a receita bruta de todos os canais por competência. Inclua meses sem vendas com
               zero. O Mercado Livre preenche só meses em branco. Confira com o extrato do Simples

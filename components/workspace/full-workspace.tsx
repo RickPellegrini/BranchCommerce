@@ -1,6 +1,8 @@
 "use client"
 import Link from "next/link"
-import { useRef, useState, type FormEvent } from "react"
+import { useSearchParams } from "next/navigation"
+import { StockTabs } from "./stock-tabs"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQuery } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import {
@@ -9,7 +11,6 @@ import {
   ClipboardList,
   ChevronDown,
   Link2,
-  ArrowLeft,
   FileUp,
   PackageCheck,
   Plus,
@@ -27,6 +28,7 @@ import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Section, PageHeader } from "./primitives"
 import { useStockSyncStale } from "./use-stock-sync-stale"
 import { useFullRead } from "./use-full-read"
+import { clearBatch, readBatch, validateBatch } from "./stock-batch"
 import "./full-workspace.css"
 
 type Model = FunctionReturnType<typeof api.full.dashboard>
@@ -122,12 +124,14 @@ function Draft({
   run,
   busy,
   done,
-}: { row?: Row; done: () => void } & Props) {
+  batch,
+}: { row?: Row; done: () => void; batch?: Item[] } & Props) {
   const save = useMutation(api.full.draft)
   const token = useRef("")
   const [items, setItems] = useState<Item[]>(
-    row?.items.map(({ productId, quantity }) => ({ productId, quantity })) ?? [],
+    row?.items.map(({ productId, quantity }) => ({ productId, quantity })) ?? batch ?? [],
   )
+  const changed = batch && !validateBatch(batch, data.products)
   const [inbound, setInbound] = useState(row?.inboundId ?? "")
   const [notice, setNotice] = useState("")
   const [selected, choose] = useState("")
@@ -161,6 +165,7 @@ function Draft({
   }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    if (changed) return
     const fd = new FormData(e.currentTarget)
     run(async () => {
       token.current ||= crypto.randomUUID()
@@ -192,6 +197,20 @@ function Draft({
       description="Planeje no depósito e confirme a data no Mercado Livre. O rascunho não agenda coleta nem reserva unidades."
     >
       <form onSubmit={submit} className="fl-stack">
+        {batch &&
+          (changed ? (
+            <p role="alert">
+              O saldo ou a sugestão mudou.{" "}
+              <Link href="/estoque?filtro=transfer">Revise o lote em Estoque</Link> antes de
+              continuar.
+            </p>
+          ) : (
+            <p role="status">
+              Lote de Estoque · {batch.length} {batch.length === 1 ? "SKU" : "SKUs"} ·{" "}
+              {batch.reduce((sum, i) => sum + i.quantity, 0)} un. sugeridas. Confira os itens e as
+              quantidades abaixo antes de salvar.
+            </p>
+          ))}
         <div className="fl-fields">
           <label>
             Nome do envio
@@ -353,7 +372,7 @@ function Draft({
           </label>
         )}
         <div className="bc-row">
-          <Button disabled={busy || reading || !items.length}>Salvar rascunho</Button>
+          <Button disabled={busy || reading || !items.length || changed}>Salvar rascunho</Button>
           <Button type="button" variant="outline" onClick={done}>
             Voltar
           </Button>
@@ -580,7 +599,14 @@ function Details({
 function Shipments(props: Props) {
   const [tomorrow] = useState(() => localDay(Date.now() + 86400000))
   const { data } = props
-  const [edit, setEdit] = useState<Row | null | "new">(null)
+  const requested = useSearchParams()?.get("lote") === "estoque"
+  const [batch, setBatch] = useState(() =>
+    requested ? readBatch(props.organizationId, data.products) : null,
+  )
+  useEffect(() => {
+    if (batch) clearBatch()
+  }, [batch])
+  const [edit, setEdit] = useState<Row | null | "new">(batch?.length ? "new" : null)
   const [linked] = useState(() =>
     typeof window === "undefined"
       ? ""
@@ -596,7 +622,9 @@ function Shipments(props: Props) {
       <Draft
         {...props}
         row={edit === "new" ? undefined : edit}
+        batch={batch?.length ? batch : undefined}
         done={() => {
+          setBatch(null)
           setEdit(null)
           pick("Em andamento")
           setFilter("")
@@ -624,10 +652,21 @@ function Shipments(props: Props) {
           <h2>Envios Full</h2>
           <p>Da separação no depósito até a conferência no centro de distribuição.</p>
         </div>
-        <Button onClick={() => setEdit("new")}>
+        <Button
+          onClick={() => {
+            setBatch(null)
+            setEdit("new")
+          }}
+        >
           <Plus size={16} /> Criar envio
         </Button>
       </div>
+      {batch?.length === 0 && (
+        <p role="alert">
+          O lote expirou ou os saldos mudaram.{" "}
+          <Link href="/estoque?filtro=transfer">Revisar itens em Estoque</Link>
+        </p>
+      )}
       <Section title="Remessas" icon={<Truck size={18} />}>
         <div className="fl-stack">
           <div className="bc-row">
@@ -1145,17 +1184,17 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
   return (
     <>
       <PageHeader
-        title="Sincronização de estoque"
-        description="Vincule anúncios do Mercado Livre para reservar unidades nas vendas locais e dar baixa só no despacho confirmado, sem descontar vendas Full do depósito."
-        action={
-          <Button asChild variant="outline" size="sm">
-            <Link href="/estoque">
-              <ArrowLeft size={15} />
-              Voltar ao estoque
-            </Link>
-          </Button>
-        }
+        title="Estoque"
+        description="Vincule seus anúncios e confira a baixa automática de cada venda."
       />
+      <StockTabs active="sync" />
+      <div className="inventory-sync-note">
+        <p>
+          O despacho local baixa o saldo do depósito. As vendas Full usam o estoque do Mercado
+          Livre.
+        </p>
+        <Link href="/estoque?filtro=alert">Planejar reposição</Link>
+      </div>
       <details className="bc-panel fl-fold" open>
         <summary>
           <span className="bc-section-icon">
@@ -1385,12 +1424,16 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
           <span className="bc-section-icon">
             <Warehouse size={17} />
           </span>
-          Saldos Full e sugestões de reposição
+          Conferir saldos Full
           <ChevronDown size={17} />
         </summary>
         <p>
-          As sugestões usam as vendas pagas dos últimos 30 dias completos e as entregas previstas
-          dentro do prazo. Você decide o que comprar.
+          Confira os saldos e os vínculos por inventário. Para reunir produtos no mesmo envio ou
+          planejar compras,{" "}
+          <Link className="underline" href="/estoque?filtro=alert">
+            abra as sugestões em Produtos
+          </Link>
+          .
         </p>
         <div className="fl-stack">
           <label>
@@ -1440,12 +1483,7 @@ function Automation({ organizationId: o, data, busy, run }: Props) {
                       " un. informadas. Sugestões suspensas."
                     : p.needsReview
                       ? p.review?.reason || "Confira o saldo do Full antes de repor."
-                      : p.buy === null
-                        ? "Sem histórico suficiente para sugerir compra. Confira os vínculos e períodos sem estoque."
-                        : p.buy
-                          ? "Sugestão de compra · " + p.buy + " un."
-                          : "O saldo e as entradas previstas cobrem a meta."}{" "}
-                  {p.transferQty ? "Separe " + p.transferQty + " un. para repor o Full." : ""}
+                      : "Consulte os saldos dos anúncios vinculados abaixo."}
                 </p>
                 {!!p.plan?.unconfirmed && (
                   <p className="fl-attention">{p.plan.unconfirmed} un. sem data ou em atraso.</p>

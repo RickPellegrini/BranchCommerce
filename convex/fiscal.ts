@@ -66,37 +66,69 @@ export const summary = query({
     }
   },
 })
+function fiscalRow(r: Doc<"fiscalInvoices">): FiscalRow {
+  return {
+    _id: r._id,
+    number: r.number,
+    series: r.series,
+    date: r.date,
+    amountCents: r.amountCents,
+    items: r.items,
+    reference: r.reference,
+    software: r.software,
+    canceledAt: r.canceledAt,
+    orderId: r.orderId,
+    source: r.source,
+  }
+}
 export const list = query({
-  args: { organizationId: org, paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { organizationId, paginationOpts }) => {
+  args: {
+    organizationId: org,
+    paginationOpts: paginationOptsValidator,
+    unmatched: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { organizationId, paginationOpts, unmatched }) => {
     await requireOrgPermission(ctx, "finance:manage", organizationId)
-    const page = await ctx.db
+    const invoices = ctx.db.query("fiscalInvoices")
+    const rows = unmatched
+      ? invoices.withIndex("by_organizationId_and_orderId", (q) =>
+          q.eq("organizationId", organizationId).eq("orderId", undefined),
+        )
+      : invoices.withIndex("by_organizationId_and_date", (q) =>
+          q.eq("organizationId", organizationId),
+        )
+    const page = await rows.order("desc").paginate({
+      ...paginationOpts,
+      numItems: Math.min(60, paginationOpts.numItems),
+      maximumBytesRead: 4 * 1024 * 1024,
+    })
+    return { ...page, page: page.page.map(fiscalRow) }
+  },
+})
+
+// The same invoice often matches both indexes. A purchase reference alone
+// is evidence for review, never permission to link or account for a sale.
+export const orderHistory = query({
+  args: { organizationId: org, orderId: v.string() },
+  handler: async (ctx, { organizationId, orderId }) => {
+    await requireOrgPermission(ctx, "finance:manage", organizationId)
+    if (!marketId.test(orderId)) return fail("Confira o número do pedido.")
+    const linked = await ctx.db
       .query("fiscalInvoices")
-      .withIndex("by_organizationId_and_date", (q) => q.eq("organizationId", organizationId))
+      .withIndex("by_organizationId_and_orderId", (q) =>
+        q.eq("organizationId", organizationId).eq("orderId", orderId),
+      )
       .order("desc")
-      .paginate({
-        ...paginationOpts,
-        numItems: Math.min(60, paginationOpts.numItems),
-        maximumBytesRead: 4 * 1024 * 1024,
-      })
-    return {
-      ...page,
-      page: page.page.map(
-        (r): FiscalRow => ({
-          _id: r._id,
-          number: r.number,
-          series: r.series,
-          date: r.date,
-          amountCents: r.amountCents,
-          items: r.items,
-          reference: r.reference,
-          software: r.software,
-          canceledAt: r.canceledAt,
-          orderId: r.orderId,
-          source: r.source,
-        }),
-      ),
-    }
+      .take(11)
+    const referenced = await ctx.db
+      .query("fiscalInvoices")
+      .withIndex("by_organizationId_and_reference", (q) =>
+        q.eq("organizationId", organizationId).eq("reference", orderId),
+      )
+      .order("desc")
+      .take(11)
+    const rows = new Map([...linked, ...referenced].map((r) => [r._id, fiscalRow(r)]))
+    return { rows: [...rows.values()].slice(0, 10), more: rows.size > 10 }
   },
 })
 export const importScope = internalQuery({
@@ -785,7 +817,6 @@ export const archiveFull = internalMutation({
     // Never restore a canceled document from a stale authorized response.
     if (stored?.canceledAt || stored?.cancelFile)
       return event && stored.cancelHash === event.hash ? "duplicate" : "review"
-    if (stored?.orderId && !event) return "duplicate"
 
     if (
       !stored &&
@@ -819,6 +850,8 @@ export const archiveFull = internalMutation({
         if (conflict(related)) return "review"
       }
     }
+    // Replays must also catch a conflicting active reference imported later.
+    if (stored?.orderId && !event) return "duplicate"
     const total = p.total + Number(!stored)
     const canceled = p.canceled + Number(!!event)
     const activeCents = p.activeCents + (Number(!stored) - Number(!!event)) * d.amountCents

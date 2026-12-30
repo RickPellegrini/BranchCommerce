@@ -1,0 +1,106 @@
+.bc-repass {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.bc-repass-tools,
+.bc-repass-tools label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bc-repass-tools {
+  justify-content: space-between;
+}
+.bc-repass-tools p {
+  flex: 1 1 280px;
+}
+.bc-repass-tools input[type="search"] {
+  width: min(260px, 100%);
+  min-width: 0;
+}
+.bc-repass-tools label {
+  min-height: 40px;
+  cursor: pointer;
+}
+.bc-repass-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.bc-repass-grid dt,
+.bc-repass-row p {
+  font-size: 13px;
+  color: var(--bc-muted);
+}
+.bc-repass-grid dd {
+  font-weight: 640;
+  font-size: 16px;
+}
+.bc-repass-row {
+  border-top: 1px solid var(--bc-line);
+}
+.bc-repass-row > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+  padding-block: 12px;
+  gap: 5px 10px;
+}
+.bc-repass-row > summary::-webkit-details-marker {
+  display: none;
+}
+.bc-repass-row [data-review] {
+  font-size: 13px;
+  color: var(--bc-accent);
+  font-weight: 550;
+}
+.bc-repass-row [data-review="true"] {
+  color: var(--dre-amber);
+}
+.bc-repass-row[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.bc-repass-row .bc-repass-grid {
+  background: var(--bc-bg);
+  border-radius: 10px;
+  padding: 12px;
+}
+.bc-repass-row .bc-repass-grid dd {
+  font-size: 14px;
+}
+.bc-repass-row p {
+  margin-block: 9px;
+}
+@container home (max-width: 690px) {
+  .bc-repass-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container home (max-width: 400px) {
+  .bc-repass-grid {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .bc-repass-grid > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+}
+@container home (max-width: 570px) {
+  .bc-repass-row > summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bc-repass-row > summary > svg {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+  .bc-repass-row > summary > *:not(svg) {
+    grid-column: 1;
+  }
+}

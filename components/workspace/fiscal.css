@@ -475,3 +475,26 @@
     grid-column: 1/-1;
   }
 }
+.bc-fiscal .nf-sync-issue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--bc-line);
+  align-items: center;
+}
+.bc-fiscal .nf-sync-issue > div:first-child {
+  flex: 1 1 290px;
+  min-width: 0;
+}
+.bc-fiscal .nf-sync-difference {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+  color: var(--nf-gold);
+}
+.bc-fiscal .nf-sync select {
+  margin-block: 10px;
+  max-width: 100%;
+}

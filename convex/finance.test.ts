@@ -1803,6 +1803,39 @@ describe("Imposto pago após o mês de competência", () => {
       (await user1.query(api.finance.getWorkspaceSummary, period)).reconciliation?.groups,
     ).toMatchObject([{ count: 1, amount: payment.amount }])
   })
+  it("protege o DAS inclusive em reenvios, concorrência e edição sem bloquear outros tributos", async () => {
+    const { user1, organizationId, payment } = await taxSetup()
+    const input = { ...payment, description: "Pagamento do DAS 12/2024" }
+    const attempts = await Promise.allSettled(
+      ["a", "b"].map((requestId) =>
+        user1.mutation(api.finance.addTransaction, { ...input, requestId }),
+      ),
+    )
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1)
+    const index = attempts[0].status === "fulfilled" ? 0 : 1
+    expect(attempts[index]).toMatchObject({
+      value: await user1.mutation(api.finance.addTransaction, {
+        ...input,
+        requestId: index ? "b" : "a",
+      }),
+    })
+    const transactionId = await user1.mutation(api.finance.addTransaction, payment)
+    await expect(
+      user1.mutation(api.finance.updateTransaction, {
+        organizationId,
+        transactionId,
+        categoryId: payment.categoryId,
+        kind: payment.kind,
+        amount: payment.amount,
+        date: payment.date,
+        description: "DAS",
+      }),
+    ).rejects.toThrow(/DAS/)
+    expect(
+      (await user1.query(api.finance.taxHistory, { organizationId, month: payment.taxPeriod }))
+        .guideCents,
+    ).toBe(2835)
+  })
   it("rejeita competência inválida e pagamentos futuros ou pendentes", async () => {
     const { user1, payment } = await taxSetup()
     for (const change of [

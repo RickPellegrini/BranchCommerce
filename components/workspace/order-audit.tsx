@@ -2,18 +2,11 @@
 
 import { useEffect, useRef, useState } from "react"
 import { formatCurrency } from "@/lib/finance/calculations"
-import { sumMoney } from "@/lib/mercadolivre/outcomes"
+import { consistent, type Report, type Totals } from "@/lib/finance/order-report"
+export { consistent, type Report } from "@/lib/finance/order-report"
 import type { WorkspaceSalesSummary } from "@/lib/mercadolivre/workspace-sales-summary"
 import { Button } from "./primitives"
 
-type Totals = { orders: number; amount: number | null; units: number | null }
-export type Report = {
-  organizationId: string
-  month: string
-  fetchedAt: string
-  total: Totals
-  byStatus: (Totals & { status: string })[]
-}
 const labels = new Map([
   ["paid", "Pagos"],
   ["confirmed", "Confirmados"],
@@ -26,31 +19,6 @@ const labels = new Map([
   ["invalid", "Inválidos"],
   ["pending_cancel", "Cancelamento pendente"],
 ])
-export function consistent({ total, byStatus }: Report) {
-  if (
-    !Array.isArray(byStatus) ||
-    new Set(byStatus.map((row) => row.status)).size !== byStatus.length
-  )
-    return false
-  return (
-    byStatus.every(
-      ({ status, orders, amount, units }) =>
-        typeof status === "string" &&
-        /^[a-z][a-z_]{0,63}$/.test(status) &&
-        Number.isSafeInteger(orders) &&
-        orders > 0 &&
-        (amount === null || (Number.isFinite(amount) && amount >= 0)) &&
-        (units === null || (Number.isSafeInteger(units) && units > 0)),
-    ) &&
-    total.orders === byStatus.reduce((n, row) => n + row.orders, 0) &&
-    total.amount === sumMoney(byStatus.map((row) => row.amount)) &&
-    total.units ===
-      (byStatus.some((row) => row.units === null)
-        ? null
-        : byStatus.reduce((n, row) => n + (row.units ?? 0), 0))
-  )
-}
-
 function Values({ row }: { row: Totals }) {
   return (
     <>

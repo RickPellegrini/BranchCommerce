@@ -1,4 +1,5 @@
 "use client"
+import { CashOutlook } from "./cash-outlook"
 import { HelpHint } from "./help-hint"
 import { CalendarDays, ChevronDown } from "lucide-react"
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
@@ -228,6 +229,7 @@ export function WorkspaceFinance({
       )}
       {tab === "cash" && (
         <>
+          <CashOutlook organizationId={organizationId} />
           {!data ? (
             <p>Carregando movimentações…</p>
           ) : (
@@ -399,9 +401,10 @@ export function WorkspaceFinance({
                             />
                           </label>
                           <p className="bc-subtle">
-                            Use a data do pagamento para o caixa. Este lançamento fica fora dos
-                            ajustes da DRE. Registre o imposto no mês de competência em Custos
-                            complementares, se ainda não foi apurado.
+                            Use a data do pagamento para o caixa e a competência do imposto para a
+                            DRE. Se já registrou o DAS em Contas a pagar, pague por lá uma única
+                            vez. Confira outros tributos fora do DAS em Outras despesas / Ads do mês
+                            de competência.
                           </p>
                         </>
                       )}

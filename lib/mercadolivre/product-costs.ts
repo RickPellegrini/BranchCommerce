@@ -81,6 +81,7 @@ export function summarizeProductCosts(
   versions: CostVersion[] | null,
   defaults: CostDefaults[] | null = null,
   adjustments: { shipmentId: string; credit?: number; contract?: number }[] = [],
+  monthlyRate?: number | null,
 ) {
   const edits = new Map(adjustments.map((a) => [a.shipmentId, a]))
   const byItem = new Map<string, CostVersion[]>()
@@ -101,6 +102,7 @@ export function summarizeProductCosts(
       override: number | null
       credit: number | null
       flex: number | null
+      lines?: { merchandise: number | null; packaging: number | null; taxes: number | null }[]
     }
   > = {}
   const orders: Record<string, number | null> = {}
@@ -193,7 +195,7 @@ export function summarizeProductCosts(
       merchandise.push(price && !price.pending && qty != null ? cents(price.unitCost * qty) : null)
       const pack = price?.packaging ?? defaultPackaging(rule, logistics)
       packaging.push(pack != null && qty != null ? cents(pack) * qty : null)
-      const tax = price?.taxRate ?? rule?.taxRate
+      const tax = price?.taxRate ?? monthlyRate ?? rule?.taxRate
       const lineTax = (rate?: number | null) =>
         rate != null && qty != null && line.unit_price != null
           ? cents((line.unit_price * qty * rate) / 100)
@@ -211,6 +213,17 @@ export function summarizeProductCosts(
     const contract = valid ? (override ?? (uniqueFlex.length === 1 ? uniqueFlex[0] : null)) : null
     const credit = logistics === "self_service" ? (adjustment?.credit ?? null) : 0
     const detail = {
+      // Keep each listing/variation's effective cost. Reconstructing it from
+      // the order total would assign another item's purchase price or tax rate.
+      ...(valid && row.items.length > 1 && financial.orders[row.id]?.status === "delivered"
+        ? {
+            lines: merchandise.map((cost, i) => ({
+              merchandise: versions !== null ? cost : null,
+              packaging: packaging[i],
+              taxes: taxes[i],
+            })),
+          }
+        : {}),
       merchandise: valid && versions !== null ? sum(merchandise) : null,
       packaging: valid ? sum(packaging) : null,
       taxes: valid ? sum(taxes) : null,

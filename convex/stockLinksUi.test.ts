@@ -125,7 +125,7 @@ it("não escolhe automaticamente entre a liberação da reserva e o despacho", (
   expect(state.mutate).not.toHaveBeenCalled()
 })
 it("permite apenas a administradores abrir a sincronização", () => {
-  expect(routes.automation).toBe("/reposicao")
+  expect(routes.automation).toBe("/estoque?aba=sincronizacao")
   expect(allowedPage("admin", "automation")).toBe(true)
   expect(allowedPage("owner", "automation")).toBe(true)
   for (const role of ["operator", "stock", "purchasing", "viewer", "finance"] as const)
@@ -142,11 +142,13 @@ it("prioriza a busca por SKU e mantém o histórico e ações manuais recolhidos
   })
   vi.stubGlobal("fetch", read)
   open()
-  expect(screen.getByRole("heading", { name: "Sincronização de estoque" })).toBeTruthy()
-  expect(screen.getByText("Pausada").closest("details")?.open).toBe(false)
-  expect(screen.getByText("Saldos Full e sugestões de reposição").closest("details")?.open).toBe(
-    false,
+  expect(screen.getByRole("heading", { name: "Estoque" })).toBeTruthy()
+  expect(screen.getByRole("link", { name: "Sincronização" }).getAttribute("aria-current")).toBe(
+    "page",
   )
+  expect(screen.getByRole("link", { name: "Produtos" }).getAttribute("href")).toBe("/estoque")
+  expect(screen.getByText("Pausada").closest("details")?.open).toBe(false)
+  expect(screen.getByText("Conferir saldos Full").closest("details")?.open).toBe(false)
   expect(screen.getByText("Histórico de vendas e simulações").closest("details")?.open).toBe(false)
   fireEvent.change(screen.getByRole("combobox", { name: "Produto do estoque" }), {
     target: { value: "id1" },
@@ -162,9 +164,7 @@ it("prioriza a busca por SKU e mantém o histórico e ações manuais recolhidos
 it("mantém a quantidade contestada visível sem oferecer conciliação nem disparar ajustes", () => {
   state.count = 8
   open()
-  expect(screen.getByText("Saldos Full e sugestões de reposição").closest("details")?.open).toBe(
-    true,
-  )
+  expect(screen.getByText("Conferir saldos Full").closest("details")?.open).toBe(true)
   expect(screen.getByText(/No Mercado Livre · 10 disponíveis/).closest("details")?.open).toBe(true)
   expect(screen.getByText(/8 un. informadas. Conferência manual/)).toBeTruthy()
   expect(screen.getByText("Revisar contagem")).toBeTruthy()

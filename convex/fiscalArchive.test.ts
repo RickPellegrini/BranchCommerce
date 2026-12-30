@@ -350,3 +350,33 @@ it("recusa conteúdo inválido e falha de chave na fronteira Node antes de chama
   expect(await archiveFullInvoice({ runMutation }, { ...scope, bytes: raw })).toBe("imported")
   expect(runMutation.mock.calls[0][1]).toMatchObject({ ...scope, invoice })
 })
+
+it("detecta referência ativa duplicada após um vínculo, sem duplicar a nota na consulta ou desfazer o vínculo", async () => {
+  const { t, owner, user, args, manual, archive, snapshot } = await fixture()
+  const { organizationId } = manual
+  const query = { organizationId, orderId }
+  await t.mutation(internal.fiscal.archiveFull, {
+    ...args,
+    invoice: { ...invoice, reference: orderId },
+  })
+  expect((await owner.query(api.fiscal.orderHistory, query)).rows).toHaveLength(1)
+  await owner.mutation(internal.fiscal.applyBatch, {
+    ...manual,
+    revision: 1,
+    documents: [{ ...different, reference: orderId }],
+  })
+  const before = await snapshot()
+  expect(await archive()).toBe("review")
+  const report = await owner.query(api.fiscal.orderHistory, query)
+  expect(report.rows).toHaveLength(2)
+  expect(report.rows.filter((row) => row.orderId === orderId)).toHaveLength(1)
+  expect(JSON.stringify(report)).not.toMatch(/sellerId|protocol|hash|raw/)
+  const pending = await owner.query(api.fiscal.list, {
+    organizationId,
+    unmatched: true,
+    paginationOpts: { cursor: null, numItems: 40 },
+  })
+  expect(pending.page.map((x) => x.number)).toEqual(["13"])
+  await expect(user("other").query(api.fiscal.orderHistory, query)).rejects.toThrow()
+  expect(await snapshot()).toEqual(before)
+})

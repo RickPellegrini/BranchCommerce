@@ -226,7 +226,7 @@ it.each([
       const link = await ctx.db.query("fullLinks").unique()
       await ctx.db.patch(link!._id, { checkedAt: Date.now(), suggested: 4 })
     })
-    const suggestion = { productId, sku: "TESTSKU 127", kind: "transfer", quantity: 4 }
+    const suggestion = { productId, sku: "TESTSKU 127", kind: "transfer", quantity: 4, suggest: 4 }
     expect(await alerts()).toEqual([suggestion])
     expect(await view()).toMatchObject({ sellerId, accountConflict: false })
 

@@ -7,7 +7,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
 import { cycleDay } from "@/lib/finance/cards"
-import { billTypes, brDate, dasTitle } from "@/lib/finance/payment-calendar"
+import {
+  billTypes,
+  brDate,
+  dasReference,
+  dasTitle,
+  stepMonth,
+} from "@/lib/finance/payment-calendar"
 import { formatReais } from "./payable-notice"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { Button, Input } from "./primitives"
@@ -69,6 +75,15 @@ export function BillDialog({
   const [amount, setAmount] = useState(row ? String(row.amount) : "")
   const [type, setType] = useState<Payable["type"]>(row?.type ?? (dasPeriod ? "tax" : "fixed"))
   const [dueDate, setDueDate] = useState(initialDueDate)
+  const legacy =
+    action.kind === "edit" && row && !row.paidCents && !dasPeriod ? dasReference(row.title) : null
+  const candidate =
+    legacy && dueDate && dueDate >= "2000-02-01" ? stepMonth(dueDate.slice(0, 7), -1) : null
+  const [confirmed, setConfirmed] = useState<string | null>(null)
+  const confirmDasPeriod =
+    candidate && candidate === confirmed && (!legacy?.period || legacy.period === candidate)
+      ? confirmed
+      : undefined
   const [note, setNote] = useState(row?.note ?? "")
   const [repeatCount, setRepeatCount] = useState(1)
   const [paidOn, setPaidOn] = useState(today)
@@ -177,7 +192,15 @@ export function BillDialog({
       }
       switch (action.kind) {
         case "edit":
-          await edit({ ...target, ...fields })
+          await edit({
+            ...target,
+            ...fields,
+            ...(confirmDasPeriod && {
+              confirmDasPeriod,
+              title: dasTitle(confirmDasPeriod),
+              type: "tax" as const,
+            }),
+          })
           saved(`Conta atualizada para ${brDate(dueDate)}.`, dueDate)
           break
         case "remove":
@@ -298,9 +321,9 @@ export function BillDialog({
                 Descrição
                 <Input
                   required
-                  readOnly={!!dasPeriod}
+                  readOnly={!!dasPeriod || !!confirmDasPeriod}
                   maxLength={140}
-                  value={title}
+                  value={confirmDasPeriod ? dasTitle(confirmDasPeriod) : title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Ex. Aluguel do depósito"
                 />
@@ -309,8 +332,8 @@ export function BillDialog({
                 <label>
                   Tipo de despesa
                   <select
-                    disabled={!!dasPeriod}
-                    value={type}
+                    disabled={!!dasPeriod || !!confirmDasPeriod}
+                    value={confirmDasPeriod ? "tax" : type}
                     onChange={(e) => setType(e.target.value as Payable["type"])}
                   >
                     {Object.entries(billTypes).map(([id, label]) => (
@@ -363,6 +386,17 @@ export function BillDialog({
                   </label>
                 )}
               </div>
+              {candidate && (!legacy?.period || legacy.period === candidate) && (
+                <label className="bp-check">
+                  <input
+                    type="checkbox"
+                    checked={!!confirmDasPeriod}
+                    onChange={(e) => setConfirmed(e.target.checked ? candidate : null)}
+                  />
+                  Confirmo o valor integral da guia do DAS de {brDate(candidate)}. Usar esta conta
+                  na DRE sem criar outra cobrança.
+                </label>
+              )}
               {repeatCount > 1 && (
                 <p className="bp-note">
                   {repeatCount} vencimentos, incluindo o primeiro mês. Nos meses mais curtos, usamos

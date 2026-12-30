@@ -2,13 +2,14 @@ import { ConvexError, v } from "convex/values"
 import { paginationOptsValidator } from "convex/server"
 
 import { mutation, query } from "./_generated/server"
-import { validatePayable } from "./payables"
+import { checkDasBill, checkDasPayment, dasPayments, validatePayable } from "./payables"
 import { assertNewFile, isOnlyFileReference, privateFileUrl } from "./privateFiles"
 import { selectProductCost } from "../lib/mercadolivre/product-costs"
 import { reconcileDreCash } from "../lib/finance/dre-reconciliation"
-import { brDate, businessDay, stepMonth } from "../lib/finance/payment-calendar"
+import { businessDay, stepMonth } from "../lib/finance/payment-calendar"
 import { countsInCash, isCreditExpense, isPaidCredit, isPendingCredit } from "../lib/finance/cash"
-import { workspaceMlAccount } from "./integrationAccess"
+import { assertOpen, latestClose } from "./periodLock"
+import { workspaceMlAccount, requireIntegrationServerKey } from "./integrationAccess"
 
 import { addMonthsIsoDate, attachmentDedupeKey, firstDayOfIsoMonth } from "./dedupeHelpers"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -121,7 +122,7 @@ export const getDashboardData = query({
     return {
       categories,
       transactions: filteredTransactions,
-      bills,
+      bills: bills.filter((b) => !b.reimbursementOnHold),
       transactionAttachments,
       transactionReturns: returns.map(({ proofStorageId, ...record }) => ({
         ...record,
@@ -256,9 +257,12 @@ async function writeOnce(
       return { transactionIds: receipt.transactionIds, planId: original[0]?.installmentPlanId }
     }
   }
+  await assertOpen(ctx, scope.organizationId, ...entries.flatMap((e) => [e.date, e.taxPeriod]))
   const transactionIds: Id<"transactions">[] = []
   let planId: string | undefined
   for (const entry of entries) {
+    if (entry.taxPeriod)
+      await checkDasPayment(ctx, scope.organizationId, entry.taxPeriod, entry.description)
     const id = await ctx.db.insert("transactions", { ...entry, installmentPlanId: planId })
     transactionIds.push(id)
     // Equal purchases may be distinct. Use the first generated ID, never amount or date.
@@ -446,7 +450,15 @@ export const updateTransaction = mutation({
       throw new Error("Lancamento nao encontrado.")
     }
     guardPayableEntry(transaction)
+    await assertOpen(ctx, scope.organizationId, transaction.date, transaction.taxPeriod, args.date)
     validateTaxPayment(transaction.taxPeriod, args)
+    await checkDasPayment(
+      ctx,
+      scope.organizationId,
+      transaction.taxPeriod,
+      args.description,
+      transaction._id,
+    )
     guardDirectCredit(transaction)
     guardDirectCredit({ ...args, paymentMethod: args.paymentMethod ?? transaction.paymentMethod })
 
@@ -499,6 +511,7 @@ async function deleteOneTransaction(
   }
   guardPayableEntry(transaction)
 
+  await assertOpen(ctx, scope.organizationId, transaction.date, transaction.taxPeriod)
   // Sales linked to stock movement must be managed in estoque module.
   if (transaction.origin === "Venda online") {
     throw new Error("Lancamentos de venda devem ser alterados no estoque.")
@@ -523,6 +536,9 @@ async function deleteOneTransaction(
     .first()
 
   if (creditOfReturn && belongsToFinanceScope(creditOfReturn, scope)) {
+    const original = await ctx.db.get(creditOfReturn.sourceTransactionId)
+    if (original?.organizationId === scope.organizationId)
+      await assertOpen(ctx, scope.organizationId, original.taxPeriod)
     await ctx.db.delete(creditOfReturn._id)
   }
 
@@ -599,7 +615,10 @@ export const addBill = mutation({
     }
     if (args.kind === "payable" && args.status === "paid")
       throw new Error("A baixa exige aprovação em Contas a pagar.")
-    if (args.kind === "payable") validatePayable({ ...args, type: "other", note: "" })
+    if (args.kind === "payable") {
+      validatePayable({ ...args, type: "other", note: "" })
+      await checkDasBill(ctx, scope.organizationId, args.title, args.dueDate)
+    }
 
     const timestamp = Date.now()
     return ctx.db.insert("bills", {
@@ -926,6 +945,7 @@ export const markInstallmentPaid = mutation({
     }
     guardPayableEntry(tx)
     if (tx.payStatus === "paid") return
+    await assertOpen(ctx, scope.organizationId, tx.date, tx.taxPeriod)
     if (isCreditExpense(tx)) throw new ConvexError("Quite a parcela pela fatura em Contas a pagar.")
     await ctx.db.patch(args.transactionId, {
       payStatus: "paid",
@@ -957,6 +977,7 @@ export const startReturnForTransaction = mutation({
       throw new Error("Lancamento origem nao encontrado.")
     }
     guardPayableEntry(source)
+    await assertOpen(ctx, scope.organizationId, source.taxPeriod, businessDay())
     if (
       source.kind !== "expense" ||
       source.payStatus === "pending" ||
@@ -1182,6 +1203,7 @@ export const saveDreSelection = mutation({
       a.organizationId,
     )
     const { start, end } = dreRange(a.month)
+    await assertOpen(ctx, organizationId, a.month)
     const data = await readDre(
       ctx,
       organizationId,
@@ -1272,7 +1294,33 @@ export const getWorkspaceSummary = query({
           records,
         })
       : null
+    const repeats = new Map<
+      string,
+      { amount: number; date: string; description: string; count: number }
+    >()
+    if (args.includeDre && complete)
+      for (const tx of transactions) {
+        const key = JSON.stringify([
+          tx.kind,
+          tx.date,
+          tx.amount,
+          tx.categoryId,
+          tx.description.trim().toLowerCase(),
+        ])
+        const row = repeats.get(key)
+        if (row) row.count++
+        else
+          repeats.set(key, {
+            date: tx.date,
+            amount: tx.amount,
+            description: tx.description.slice(0, 100),
+            count: 1,
+          })
+      }
     return {
+      ...(args.includeDre
+        ? { possibleRepeats: [...repeats.values()].filter((r) => r.count > 1).slice(0, 30) }
+        : {}),
       reconciliation,
       pendingCredit: complete
         ? {
@@ -1401,15 +1449,11 @@ async function dasGuideCents(ctx: QueryCtx, organizationId: Id<"organizations">,
       : null
   }
   // taxPeriod can also refer to other taxes. Only accept an unambiguous standalone DAS.
-  const payments = await ctx.db
-    .query("transactions")
-    .withIndex("by_organizationId_and_taxPeriod", (q) =>
-      q.eq("organizationId", organizationId).eq("taxPeriod", month),
-    )
-    .take(2)
-  const [payment] = payments
+  const payments = await dasPayments(ctx, organizationId, month)
+  const [payment] = payments.entries
   if (
-    payments.length !== 1 ||
+    payments.partial ||
+    payments.entries.length !== 1 ||
     payment.kind !== "expense" ||
     payment.payStatus === "pending" ||
     payment.payableId ||
@@ -1421,10 +1465,6 @@ async function dasGuideCents(ctx: QueryCtx, organizationId: Id<"organizations">,
     payment.date.slice(0, 7) < month
   )
     return null
-  const match = /^DAS(?:[\s·:-]+Simples\s+Nacional)?(?:[\s·:-]+(\d{2}\/\d{4}|\d{4}-\d{2}))?$/i.exec(
-    payment.description.trim(),
-  )
-  if (!match || (match[1] && match[1] !== brDate(month) && match[1] !== month)) return null
   const reversal = await ctx.db
     .query("transactionReturns")
     .withIndex("by_organization_source_transaction", (q) =>
@@ -1497,6 +1537,11 @@ export const saveTaxHistory = mutation({
         throw new ConvexError("O Mercado Livre não pode substituir um faturamento manual.")
       return previous?.cents !== row.cents || previous.source !== row.source
     })
+    await assertOpen(
+      ctx,
+      organizationId,
+      ...changes.filter((r) => saved.has(r.month)).map((r) => r.month),
+    )
     const latest = profile?.revision ?? 0
     if (profile && !changes.length && revision <= latest) return latest
     if (revision !== latest)
@@ -1551,6 +1596,7 @@ export const setSaleCosts = mutation({
           new Date(args.period).toISOString().slice(0, 10) !== args.period))
     )
       throw new Error("Período inválido.")
+    await assertOpen(ctx, scope.organizationId, args.period)
     const fields = ["merchandise", "taxes", "other"] as const
     const touched = fields.filter((field) => args[field] !== undefined)
     if (
@@ -2169,5 +2215,151 @@ export const saveFlexCredit = mutation({
     }
     if (prev) await ctx.db.patch(prev._id, data)
     else await ctx.db.insert("shipmentCredits", data)
+  },
+})
+
+// A close freezes the managerial report. Source synchronizations continue
+// independently and can never rewrite an earlier version of the report.
+export const monthClosure = query({
+  args: taxHistoryArgs,
+  handler: async (ctx, { organizationId, month }) => {
+    const actor = await requireOrgPermission(ctx, "reports:view", organizationId)
+    dreRange(month)
+    const recent = await ctx.db
+      .query("financeMonthClosures")
+      .withIndex("by_org_month", (q) => q.eq("organizationId", organizationId).eq("month", month))
+      .order("desc")
+      .take(6)
+    const latest = recent[0]
+    return {
+      canClose: actor.role === "owner" || actor.role === "admin",
+      previous: latest ? latest._id : null,
+      active: latest && !latest.reopenedAt ? latest : null,
+      history: recent.filter((r) => r.reopenedAt),
+    }
+  },
+})
+export const closeMonth = mutation({
+  args: {
+    ...taxHistoryArgs,
+    serverKey: v.string(),
+    previous: v.union(v.id("financeMonthClosures"), v.null()),
+    cashBasis: v.string(),
+    revision: v.number(),
+    costRevision: v.string(),
+    taxRevision: v.number(),
+    orders: v.number(),
+    salesCents: v.number(),
+    taxCents: v.number(),
+    costCents: v.number(),
+    operatingCents: v.number(),
+    adjustmentCents: v.number(),
+    csv: v.string(),
+    mpCheckedAt: v.string(),
+  },
+  handler: async (ctx, a) => {
+    requireIntegrationServerKey(a.serverKey)
+    const { organizationId, month } = a
+    const user = await requireOrgPermission(ctx, "finance:manage", organizationId)
+    const { start, end } = dreRange(month)
+    if (!["owner", "admin"].includes(user.role) || month >= businessDay().slice(0, 7))
+      throw new ConvexError("Fechamento indisponível.")
+    const last = await latestClose(ctx, organizationId, month)
+    if ((last?._id ?? null) !== a.previous || (last && !last.reopenedAt))
+      throw new ConvexError("O fechamento mudou.")
+    const {
+      orders,
+      salesCents,
+      taxCents,
+      costCents,
+      operatingCents,
+      adjustmentCents,
+      mpCheckedAt,
+      csv,
+      cashBasis,
+    } = a
+    if (
+      ![orders, salesCents, taxCents, costCents, operatingCents, adjustmentCents].every(
+        Number.isSafeInteger,
+      ) ||
+      orders < 1 ||
+      salesCents <= 0 ||
+      taxCents <= 0 ||
+      salesCents - costCents + adjustmentCents !== operatingCents ||
+      !csv ||
+      csv.length > 100000 ||
+      !Number.isFinite(Date.parse(mpCheckedAt)) ||
+      Math.abs(Date.now() - Date.parse(mpCheckedAt)) > 180000
+    )
+      throw new ConvexError("Relatório incompleto ou vencido.")
+    const cash = await readDre(
+      ctx,
+      organizationId,
+      start,
+      end,
+      await readCash(ctx, organizationId, start, end),
+    )
+    const costs = await ctx.db
+      .query("financeSaleCosts")
+      .withIndex("by_organization_and_period", (q) =>
+        q
+          .eq("organizationId", organizationId)
+          .gte("period", month)
+          .lt("period", month + "Z"),
+      )
+      .take(32)
+    const { profile } = await readTaxHistory(ctx, organizationId, month)
+    if (
+      !cash ||
+      cash.basis !== cashBasis ||
+      cash.revision !== a.revision ||
+      cash.stale ||
+      cash.needsReview ||
+      (!cash.revision && cash.groups.length) ||
+      (profile?.revision ?? 0) !== a.taxRevision ||
+      JSON.stringify(costs.map((c) => [c._id, c.updatedAt])) !== a.costRevision ||
+      (await dasGuideCents(ctx, organizationId, month)) !== taxCents
+    )
+      throw new ConvexError("Caixa, impostos ou custos alterados. Confira o mês novamente.")
+    const adjustment = cash.groups
+      .filter((g) => cash.selected.includes(g.id))
+      .reduce((n, g) => n + (g.kind === "income" ? 1 : -1) * Math.round(g.amount * 100), 0)
+    if (adjustment !== adjustmentCents) throw new ConvexError("Ajustes alterados.")
+    return ctx.db.insert("financeMonthClosures", {
+      organizationId,
+      month,
+      orders,
+      salesCents,
+      taxCents,
+      costCents,
+      operatingCents,
+      adjustmentCents,
+      mpCheckedAt,
+      csv,
+      cashBasis,
+      closedAt: Date.now(),
+      closedBy: user.authUserId,
+    })
+  },
+})
+export const reopenMonth = mutation({
+  args: { ...taxHistoryArgs, closureId: v.id("financeMonthClosures"), reason: v.string() },
+  handler: async (ctx, { organizationId, month, closureId, reason }) => {
+    const actor = await requireOrgPermission(ctx, "finance:manage", organizationId)
+    const last = await latestClose(ctx, organizationId, month)
+    if (
+      !["owner", "admin"].includes(actor.role) ||
+      !last ||
+      last._id !== closureId ||
+      last.reopenedAt
+    )
+      throw new ConvexError("Reabertura indisponível.")
+    if (reason.trim().length < 8 || reason.length > 300)
+      throw new ConvexError("Explique o motivo em 8 a 300 caracteres.")
+    await ctx.db.patch(closureId, {
+      reason: reason.trim(),
+      reopenedAt: Date.now(),
+      reopenedBy: actor.authUserId,
+    })
   },
 })

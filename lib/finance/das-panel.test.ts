@@ -61,14 +61,14 @@ function report(id: string) {
     }),
   )
 }
-it("simula pela taxa vigente, permite substituir a base e separa a guia", () => {
+it("mostra apenas a guia registrada, sem simulações de pagamento", () => {
   const { container, rerender } = render(view())
-  expect(container.querySelector("summary")?.textContent).toContain("1.939,85")
+  expect(container.querySelector("summary")?.textContent).toContain("Aguardando guia")
   expect(container.querySelector("a")?.getAttribute("href")).toBe(
     "/financeiro?tab=payables&month=2026-04",
   )
-  update("Simular outro faturamento (R$)", "25.000,00")
-  expect(container.querySelector("summary")?.textContent).toContain("1.000,00")
+  expect(container.textContent).not.toContain("1.939,85")
+  expect(screen.queryByLabelText("Simular outro faturamento (R$)")).toBeNull()
   state.guideCents = 118300
   rerender(view())
   expect(container.querySelector("summary")?.textContent).toContain("1.183,00")
@@ -76,7 +76,7 @@ it("simula pela taxa vigente, permite substituir a base e separa a guia", () => 
 })
 it("não estima pedidos parciais, nem permite configurar com permissão de leitura", () => {
   const { container } = render(view(false, false))
-  expect(container.querySelector("summary")?.textContent).toContain("Conferir dados")
+  expect(container.querySelector("summary")?.textContent).toContain("Aguardando guia")
   expect(screen.queryByLabelText("Abertura do CNPJ")).toBeNull()
 })
 it("busca só meses em branco e salva somente o histórico a pedido", async () => {

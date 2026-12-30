@@ -55,6 +55,22 @@ export function dasTitle(period: string) {
   return "DAS · Simples Nacional · " + brDate(period)
 }
 
+// Only complete, recognizable descriptions identify the DAS. "Imposto das
+// vendas", a reference to a parcel, or an unrelated tax is not a monthly guide.
+export function dasReference(value: string) {
+  const match =
+    /^(?:(?:guia|pagamento|imposto|pgto)(?:\s+do)?[\s·:-]+)?(?:das(?:[\s·:-]+simples\s+nacional)?|simples\s+nacional)(?:[\s·:-]+(?:(0?[1-9]|1[0-2])[/-](20\d\d)|(20\d\d)[/-](0[1-9]|1[0-2])))?$/i.exec(
+      value.trim(),
+    )
+  if (!match) return null
+  const period = match[1]
+    ? match[2] + "-" + match[1].padStart(2, "0")
+    : match[3]
+      ? match[3] + "-" + match[4]
+      : null
+  return { period }
+}
+
 // Suggested date only. The issued guide takes precedence, including local extensions.
 export function expectedDasDate(month: string) {
   const day = new Date(month + "-20T00:00:00Z")

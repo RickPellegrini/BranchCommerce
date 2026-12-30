@@ -32,6 +32,7 @@ import {
 import { Button } from "./primitives"
 import { FlexCostNotice } from "./flex-cost-notice"
 import { MissingPurchaseCosts } from "./missing-purchase-costs"
+import { MonthReview, type Closure } from "./month-review"
 import { money } from "./workspace-finance"
 import "./home-results.css"
 import "./dre-panel.css"
@@ -166,8 +167,12 @@ export function DrePanel({
   showListingCosts,
   onCostsSaved,
   taxForecast,
+  closure,
+  guide,
   additionalCosts,
 }: Scope & {
+  closure?: Closure
+  guide?: number | null
   taxForecast?: ReactNode
   additionalCosts?: ReactNode
   onCostsSaved?: (notice: string) => void
@@ -320,6 +325,9 @@ export function DrePanel({
               <CircleAlert size={15} aria-hidden />
               {statement.profit == null ? "Vendas em conferência" : "Caixa a conferir"}
             </div>
+          )}
+          {summary.das && guide == null && (
+            <span className="dre-warning">Resultado provisório até receber o DAS</span>
           )}
           <div className="dre-actions">
             {previousAvailable && (
@@ -556,7 +564,7 @@ export function DrePanel({
         </table>
       </section>
       {taxForecast}
-      <details className="dre-disclosure" open={cashAction}>
+      <details id="cash-check" className="dre-disclosure" open={cashAction}>
         <summary className="dre-summary">
           <Wallet size={18} aria-hidden />
           <span>Conciliação com o caixa</span>
@@ -738,6 +746,17 @@ export function DrePanel({
           </summary>
           <div className="dre-content">{additionalCosts}</div>
         </details>
+      )}
+      {closure && (
+        <MonthReview
+          organizationId={organizationId}
+          summary={summary}
+          statement={statement}
+          draft={!!draft}
+          cash={cash}
+          closure={closure}
+          guide={guide ?? null}
+        />
       )}
     </div>
   )

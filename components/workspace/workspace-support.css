@@ -1,0 +1,263 @@
+.bc-app:has(.bc-support-launch) .bc-content {
+  padding-bottom: max(90px, calc(80px + env(safe-area-inset-bottom)));
+}
+.bc-support-launch {
+  position: fixed;
+  z-index: 20;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  width: 50px;
+  height: 50px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgb(255 255 255/0.44);
+  border-radius: 50% 50% 12px 50%;
+  background: #295834;
+  color: #fff;
+  box-shadow: 0 5px 18px #112f1b30;
+  cursor: pointer;
+}
+.bc-support-launch:hover {
+  background: #376f43;
+}
+.bc-support-launch:focus-visible,
+.bc-support-chat :is(a, button):focus-visible {
+  outline: 3px solid var(--bc-accent);
+  outline-offset: 3px;
+}
+body:has(.bc-support-chat[open]) {
+  overflow: hidden;
+}
+.bc-support-chat {
+  inset: auto 16px calc(16px + var(--bc-support-offset, 0px)) auto;
+  position: fixed;
+  width: min(408px, calc(100vw - 32px));
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--bc-line);
+  border-radius: 22px;
+  background: var(--bc-panel);
+  color: var(--bc-text);
+  font-size: 14px;
+  line-height: 1.48;
+  box-shadow: 0 12px 48px #102b1b38;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.bc-support-chat::backdrop {
+  background: rgb(14 30 19/0.24);
+}
+.bc-support-chat > div {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  height: min(610px, calc(var(--bc-support-height, 100dvh) - 34px));
+}
+.bc-support-chat button {
+  cursor: pointer;
+}
+.bc-support-chat header,
+.bc-support-chat form,
+.bc-support-picks button,
+.bc-support-source,
+.bc-support-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.bc-support-chat header {
+  color: #fff;
+  background: #22452e;
+  padding: 15px 14px 15px 18px;
+}
+.bc-support-mark {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  border-radius: 12px;
+  background: #bcdf90;
+  color: #173d25;
+  font-weight: 800;
+  letter-spacing: -1.2px;
+  font-size: 23px;
+  flex-shrink: 0;
+}
+.bc-support-chat header div {
+  margin-right: auto;
+}
+.bc-support-chat h2 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.bc-support-chat header small {
+  color: #d2e7d6;
+  font-size: 12px;
+}
+.bc-support-chat header button,
+.bc-support-chat form button {
+  height: 38px;
+  width: 38px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+}
+.bc-support-chat header button:hover {
+  background: #ffffff24;
+}
+.bc-support-chat header button:focus-visible {
+  outline-color: #bcdf90;
+}
+.bc-support-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  position: relative;
+  padding: 18px;
+  background: var(--bc-bg);
+}
+.bc-support-reply {
+  padding: 13px 15px;
+  border: 1px solid var(--bc-line);
+  background: var(--bc-panel);
+  border-radius: 6px 16px 16px;
+}
+.bc-support-turn {
+  padding-top: 12px;
+}
+.bc-support-asked {
+  padding: 10px 14px;
+  border-radius: 16px 16px 5px;
+  background: var(--bc-soft);
+  margin: 0 0 10px auto;
+  max-width: 90%;
+  width: fit-content;
+}
+.bc-support-source {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bc-line);
+  align-items: flex-start;
+  color: var(--bc-muted);
+  font-size: 13px;
+}
+.bc-support-chat svg {
+  flex: none;
+}
+.bc-support-source svg {
+  margin-top: 2px;
+}
+.bc-support-source b {
+  display: block;
+  font-weight: 650;
+}
+.bc-support-picks {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+}
+.bc-support-picks b {
+  color: var(--bc-muted);
+  font-weight: 600;
+  font-size: 13px;
+}
+.bc-support-picks button {
+  text-align: left;
+  padding: 10px 12px;
+  background: var(--bc-panel);
+  color: var(--bc-accent);
+  font-size: 14px;
+  font-weight: 550;
+  justify-content: space-between;
+  border-radius: 12px;
+  border: 1px solid var(--bc-line);
+  min-height: 42px;
+}
+.bc-support-picks button:hover {
+  border-color: var(--bc-accent);
+}
+.bc-support-link,
+.bc-support-picks .bc-support-tour {
+  justify-content: flex-start;
+  color: var(--bc-accent);
+  font-weight: 650;
+  font-size: 13px;
+  background: none;
+  border: 0;
+  padding: 0;
+  width: fit-content;
+  min-height: 36px;
+  margin-top: 4px;
+}
+.bc-support-link:hover,
+.bc-support-picks .bc-support-tour:hover {
+  text-decoration: underline;
+}
+.bc-support-chat footer {
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--bc-line);
+}
+.bc-support-chat form {
+  border: 1px solid var(--bc-line);
+  border-radius: 24px;
+  padding: 4px 4px 4px 15px;
+}
+.bc-support-chat form:focus-within {
+  outline: 2px solid var(--bc-accent);
+}
+.bc-support-chat input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  background: none;
+  outline: none;
+  color: inherit;
+}
+.bc-support-chat form button {
+  color: var(--bc-panel);
+  background: var(--bc-accent);
+}
+.bc-support-chat form button:disabled {
+  color: var(--bc-muted);
+  background: var(--bc-soft);
+  cursor: default;
+}
+.bc-support-chat footer small {
+  display: block;
+  color: var(--bc-muted);
+  font-size: 12px;
+  margin-top: 8px;
+  text-align: center;
+}
+@media (max-width: 500px) {
+  .bc-support-chat {
+    inset: auto 0 var(--bc-support-offset, 0px) 0;
+    width: 100%;
+    border-radius: 20px 20px 0 0;
+  }
+  .bc-support-chat > div {
+    height: min(650px, calc(var(--bc-support-height, 100dvh) - 12px));
+  }
+  .bc-support-scroll {
+    padding: 14px;
+  }
+  .bc-support-chat header {
+    padding: 12px;
+    gap: 5px;
+  }
+  .bc-support-chat header h2 {
+    font-size: 16px;
+  }
+}
+@media (max-height: 460px) {
+  .bc-support-chat header,
+  .bc-support-chat footer {
+    padding-block: 6px;
+  }
+  .bc-support-chat footer small {
+    display: none;
+  }
+}

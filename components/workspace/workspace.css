@@ -1757,3 +1757,142 @@ button.bc-market-stat[aria-pressed="true"] {
   a[href^="/api/ml/connect"] {
   display: none;
 }
+
+/* Keep wide data inside its own scrollport, including at browser zoom. */
+.bc-app .bc-content :is(.bc-table-wrap, .overflow-x-auto):has(> table) {
+  min-width: 0;
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+}
+.bc-app .bc-content [role="region"][tabindex="0"]:has(> table):focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: -2px;
+}
+
+@media (max-width: 900px) {
+  .bc-app .bc-content {
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .bc-app .bc-ops-sidebar {
+    padding-top: calc(10px + env(safe-area-inset-top));
+    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+    gap: 8px;
+  }
+  .bc-app .bc-ops-sidebar[data-open="true"]:not(:has(+ div .mg-tour[open])) {
+    max-height: 90dvh;
+    overflow-y: auto;
+    scroll-padding-block: 68px 12px;
+    overscroll-behavior-y: contain;
+  }
+  .bc-ops-sidebar[data-open="true"] > * {
+    flex-shrink: 0;
+  }
+  .bc-ops-sidebar[data-open="true"] > .ops-mobile-head {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: inherit;
+    padding-bottom: 6px;
+  }
+  .bc-app .bc-ops-sidebar :is(.bc-nav, .bc-side-bottom) a {
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .bc-app .ops-mobile-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .bc-app .ops-mobile-head :is(.ops-menu-trigger, .bc-sidebar-tour) {
+    min-height: 44px;
+  }
+  .bc-app .bc-company {
+    padding-block: 3px;
+    min-width: 0;
+  }
+  .bc-app .bc-header {
+    gap: 8px;
+    height: auto;
+    min-height: 56px;
+    padding-block: 6px;
+    flex-wrap: wrap;
+  }
+  .bc-app .bc-header > div:first-child {
+    flex: 1 1 100px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .bc-app .bc-header > .bc-row {
+    margin-left: auto;
+  }
+  /* Avoid automatic focus zoom without restricting user-controlled zoom. */
+  :is(.bc-app, .bc-onboarding)
+    :is(.bc-content, .bc-company, .bc-panel, dialog)
+    :is(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+    font-size: max(1rem, 16px);
+    scroll-margin-block: 16px;
+  }
+  .bc-app .bc-company select,
+  .bc-app .bc-content .bc-field :is(.bc-input, select),
+  .bc-app .bc-content form .bc-button {
+    min-height: 44px;
+  }
+  .bc-app .bc-content :is(.bc-stack, .bc-panel, .bc-field, .bc-row > *, .bc-page-heading > *) {
+    min-width: 0;
+  }
+  .bc-app .bc-content :is(.bc-field, .bc-alert, .bc-page-heading) {
+    overflow-wrap: anywhere;
+  }
+  .bc-app .bc-content .bc-button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .bc-app .bc-content .bc-button > svg {
+    flex: none;
+  }
+  .bc-app .bc-content .bc-button-size-sm {
+    min-height: 40px;
+  }
+  .bc-app .bc-content dialog[open] {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding: 16px;
+  }
+  body:has(.bc-app .bc-content dialog:modal) {
+    overflow: hidden;
+  }
+}
+@media (max-width: 540px) {
+  .bc-app .bc-content {
+    padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
+  }
+  .bc-app .bc-content .bc-market-tabs {
+    width: 100%;
+    gap: 4px;
+  }
+  .bc-market-tabs button {
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+    padding: 8px 2px;
+    font-size: 13px;
+    gap: 4px;
+  }
+  .bc-market-tabs + section > .border-t.flex {
+    flex-wrap: wrap;
+    padding-inline: 0;
+  }
+  .bc-market-tabs + section > .border-t .flex {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .bc-market-tabs + section > .border-t .bc-button {
+    flex: 1 1 102px;
+    padding-inline: 7px;
+  }
+}

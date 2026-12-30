@@ -38,7 +38,7 @@ export const excludedReasons = {
   linked: "Parcelas já vinculadas a faturas",
   stock: "Compras de estoque, custo apurado na venda",
   marketplace: "Vendas do Mercado Livre, apuradas por pedido",
-  tax: "Pagamento de tributos, apuração na linha Impostos",
+  tax: "Pagamento de tributos no caixa. Confira o DAS em Impostos e os demais em Outras despesas",
   review: "Crédito sem vínculo com fatura, conferir no caixa",
   invalid: "Lançamentos com categoria, vínculo ou valor inconsistente",
 }

@@ -1,6 +1,7 @@
 "use client"
 import { Journey } from "@/components/onboarding/journey"
 import { ProgressListener } from "@/components/onboarding/progress-listener"
+import { WorkspaceSupport } from "./workspace-support"
 import { ModuleGuide } from "@/components/onboarding/module-guide"
 import { UserButton } from "@clerk/nextjs"
 import { useConvexAuth, useMutation, useQuery } from "convex/react"
@@ -35,6 +36,7 @@ import { FullWorkspace } from "./full-workspace"
 import { CardsWorkspace } from "./cards-workspace"
 import { TaskQueue, OpsBell, OpsOverview } from "./ops-workspace"
 import "./ops.css"
+import { scrollableTables } from "./scrollable-tables"
 import { HomeAgenda } from "./home-agenda"
 import { PayableNotice } from "./payable-notice"
 import { WorkspaceFinance } from "./workspace-finance"
@@ -104,11 +106,15 @@ export function Workspace({
   const activePage =
     !view.dashboard && view.hunter
       ? "branchhunter"
-      : requested === "home"
-        ? landing(role)
-        : requested === "files"
-          ? "administrative"
-          : requested
+      : requested === "stock" &&
+          params.get("aba") === "sincronizacao" &&
+          allowedPage(role, "automation")
+        ? "automation"
+        : requested === "home"
+          ? landing(role)
+          : requested === "files"
+            ? "administrative"
+            : requested
   const showQueue = view.dashboard && allowedPage(role, "queue")
   const organizationId = current.organization._id
   const canFinance = ["owner", "admin", "finance"].includes(role)
@@ -303,7 +309,15 @@ export function Workspace({
 
   return (
     <div className="bc-app">
-      <aside className="bc-sidebar bc-ops-sidebar" data-open={openMenu}>
+      <aside
+        className="bc-sidebar bc-ops-sidebar"
+        data-open={openMenu}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || !openMenu) return
+          setMenu(false)
+          event.currentTarget.querySelector<HTMLButtonElement>(".ops-menu-trigger")?.focus()
+        }}
+      >
         <div className="ops-mobile-head">
           <Link href="/dashboard" className="bc-brand">
             <span className="bc-brand-mark">b.</span>branch.
@@ -429,14 +443,16 @@ export function Workspace({
                     : activePage === "settings"
                       ? "Configurações"
                       : activePage === "automation"
-                        ? "Sincronização de estoque"
+                        ? "Estoque · Sincronização"
                         : activeItem
                           ? itemName(activeItem)
                           : "Ferramentas"}
             </span>
           </div>
           <div className="bc-row">
-            {showQueue && !switching && <OpsBell organizationId={organizationId} />}
+            {showQueue && !switching && (
+              <OpsBell key={scope} organizationId={organizationId} role={role} />
+            )}
             {showGuide && (
               <ModuleGuide
                 key={scope + guidePage + financeTab}
@@ -453,7 +469,7 @@ export function Workspace({
             <UserButton />
           </div>
         </header>
-        <main className="bc-content">
+        <main className="bc-content" ref={scrollableTables}>
           {onboard && !switching && (
             <>
               <ProgressListener
@@ -495,6 +511,14 @@ export function Workspace({
             )}
           {switching ? "Trocando empresa…" : <div key={scope}>{content}</div>}
         </main>
+        {showGuide && !openMenu && (
+          <WorkspaceSupport
+            key={scope + ":" + visitor}
+            allowed={guides}
+            page={guidePage}
+            tab={financeTab}
+          />
+        )}
       </div>
     </div>
   )

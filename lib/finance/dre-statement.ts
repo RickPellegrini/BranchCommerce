@@ -139,7 +139,14 @@ export function salesStatement(
     },
     {
       label: "Impostos",
-      ...consolidate("taxes", "Impostos", summary?.productCosts?.taxes, "Alíquota configurada"),
+      ...(summary?.das?.guideCents != null
+        ? { value: summary.das.guideCents / 100, source: "DAS registrado · competência" }
+        : consolidate(
+            "taxes",
+            "Impostos",
+            summary?.productCosts?.taxes,
+            summary?.das ? "Provisão nas vendas · aguarda guia" : "Alíquota configurada",
+          )),
       color: "#8673a9",
     },
     {

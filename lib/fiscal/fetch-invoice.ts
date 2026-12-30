@@ -2,7 +2,7 @@ import { resolveFiscalOrder } from "./order-reference"
 import { identifier, object } from "../mercadolivre/full-api"
 import { apiRoot, checkResponse, loader, SyncIssue } from "../mercadolivre/full-reader"
 import { findFullInvoice } from "./fulfillment-invoice"
-import { parseFiscalUpload } from "./parse"
+import { parseFiscalUpload, type ParsedFiscal } from "./parse"
 
 const limit = 300 * 1024
 const numericId = /^[1-9]\d{0,23}$/
@@ -73,6 +73,7 @@ export async function downloadAuthorizedXml(
   invoice: Record<string, unknown>,
   orderId: string,
   shipmentId: string,
+  onValidated?: (invoice: ParsedFiscal) => void,
 ) {
   signal.throwIfAborted()
   const { sellerId } = scope
@@ -135,5 +136,6 @@ export async function downloadAuthorizedXml(
     (attrs.protocol != null && String(attrs.protocol) !== file.protocol)
   )
     throw invalid
+  onValidated?.(file)
   return bytes
 }

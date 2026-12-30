@@ -667,7 +667,7 @@ export const unlink = mutation({
     if (cfg) await ctx.db.patch(cfg._id, { historyAt: undefined })
   },
 })
-async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
+export async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
   const products = await ctx.db
     .query("supplyInventory")
     .withIndex("by_organizationId", (q) => q.eq("organizationId", org))
@@ -742,7 +742,8 @@ async function forecast(ctx: Ctx, org: Org, sellerId: string, admin: boolean) {
         days: p.coverageDays,
         transferQty,
         buy: admin ? plan.buy : null,
-        ...(admin ? { plan, units, suggest, links, needsReview, review, countReview } : {}),
+        suggest,
+        ...(admin ? { plan, units, links, needsReview, review, countReview } : {}),
       }
     }),
   )
@@ -757,13 +758,20 @@ export const alerts = query({
       sku: string
       quantity: number
       kind: "purchase" | "transfer"
+      suggest?: number
     }> = []
     if (!hasOrgPermission(actor.role, "stock:manage")) return alerts
     const s = await seller(ctx, org)
     if (!s) return alerts
     for (const p of await forecast(ctx, org, s, isAdmin(actor.role))) {
       const base = { productId: p.productId, sku: [p.sku, p.variation].filter(Boolean).join(" ") }
-      if (p.transferQty) alerts.push({ ...base, quantity: p.transferQty, kind: "transfer" })
+      if (p.transferQty)
+        alerts.push({
+          ...base,
+          quantity: p.transferQty,
+          kind: "transfer",
+          suggest: p.suggest ?? undefined,
+        })
       if (p.buy && isAdmin(actor.role)) alerts.push({ ...base, quantity: p.buy, kind: "purchase" })
     }
     return alerts

@@ -89,7 +89,7 @@ export function DasReminder({ organizationId, month, today, days, register }: Pr
             className="bc-button bc-button-outline bc-button-size-sm"
             href={"/financeiro?tab=dre&month=" + period + "&das=1"}
           >
-            Ver previsão
+            Conferir DAS
           </Link>
         )}
         {!state.partial && (

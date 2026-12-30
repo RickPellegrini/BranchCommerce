@@ -17,7 +17,11 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock("convex/react", () => ({
   useQuery: (query: FunctionReference<"query">) =>
-    getFunctionName(query) === "fiscalSync:status" ? state.sync : state.summary,
+    getFunctionName(query) === "fiscalSync:status"
+      ? state.sync
+      : getFunctionName(query) === "fiscal:orderHistory"
+        ? { rows: state.rows, more: false }
+        : state.summary,
   useMutation: () => state.refresh,
   usePaginatedQuery: () => ({ results: state.rows, status: "Exhausted" }),
   useAction: () => state.upload,
@@ -386,4 +390,46 @@ it("não exibe a fila ou a sincronização para o leitor", () => {
   state.sync = { enabled: true, report: null, issues: [] }
   open(false)
   expect(screen.queryByText("Notas do Full")).toBeNull()
+})
+
+it("abre a divergência do pedido, compara os totais e lista possíveis duplicidades sem escrever", () => {
+  state.sync = {
+    enabled: true,
+    report: { counts: { queued: 0, linked: 0, pending: 0, retry: 0, review: 1, canceled: 0 } },
+    issues: [
+      {
+        orderId: row.reference,
+        state: "review",
+        reason: "invoice_difference",
+        difference: {
+          number: "47",
+          series: "2",
+          orderCents: 10223,
+          invoiceCents: 10123,
+          orderUnits: 1,
+          invoiceUnits: 2,
+          codes: true,
+        },
+      },
+    ],
+  }
+  state.rows = [
+    row,
+    { ...row, number: "48", _id: "outra" as Id<"fiscalInvoices">, orderId: row.reference },
+  ]
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  open()
+  fireEvent.click(screen.getByText("Ver pedidos pendentes"))
+  expect(screen.getByText(/1,00 a menos na nota/)).toBeTruthy()
+  expect(screen.getByText(/Pedido com 1 un./)).toBeTruthy()
+  fireEvent.click(screen.getByText("Ver histórico"))
+  expect(screen.getByRole("region", { name: "Histórico do pedido" }).textContent).toContain(
+    "Possível duplicidade",
+  )
+  fireEvent.click(screen.getByText("Fechar consulta"))
+  expect(screen.queryByRole("region", { name: "Histórico do pedido" })).toBeNull()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(state.upload).not.toHaveBeenCalled()
+  expect(state.refresh).not.toHaveBeenCalled()
 })

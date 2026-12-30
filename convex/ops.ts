@@ -16,6 +16,7 @@ import {
   type OrganizationRole,
 } from "./tenant"
 import { fileKind } from "./opsSchema"
+import { approveExpense } from "./reimbursements"
 
 type Task = Doc<"opsTasks">
 type Actor = Pick<ActiveOrg, "organizationId" | "authUserId">
@@ -31,6 +32,7 @@ type TaskInput = Pick<
   | "amountCents"
   | "assignee"
   | "beneficiary"
+  | "personalExpense"
 >
 const org = v.id("organizations")
 const taskId = v.id("opsTasks")
@@ -157,6 +159,7 @@ export const decide = mutation({
     id: taskId,
     version: v.number(),
     action,
+    account: v.optional(v.string()),
     reason: v.optional(v.string()),
     assignee: v.optional(v.string()),
     dueDate: v.optional(v.string()),
@@ -204,6 +207,8 @@ export const decide = mutation({
       (t.beneficiary === who.authUserId || t.author === who.authUserId)
     )
       throw new Error("Outro administrador deve aprovar este reembolso.")
+    if (args.action === "approve" && t.kind === "reimbursement" && t.personalExpense)
+      await approveExpense(ctx, who, t, args.account)
     const status = (
       {
         approve: "approved",
@@ -279,6 +284,7 @@ function present(t: Task, who: ActiveOrg) {
     ...(manager(who.role) && stockSyncTask(t)
       ? { stockSync: t.ref.startsWith("full-count:") ? "count" : "inbox" }
       : {}),
+    ...(t.personalExpense ? { personalExpense: true } : {}),
     canApprove:
       manager(who.role) &&
       !(t.kind === "reimbursement" && [t.author, t.beneficiary].includes(who.authUserId)),
@@ -425,10 +431,16 @@ async function holderAccess(ctx: QueryCtx, who: Actor) {
 }
 export const myReimbursements = query({
   args: { organizationId: org },
-  handler: async (ctx, args) => holderAccess(ctx, await selected(ctx, args.organizationId)),
+  handler: async (ctx, args) => {
+    // Every active Gestão member can request a personal expense. Card access
+    // and other finance permissions are still checked independently.
+    await selected(ctx, args.organizationId)
+    return true
+  },
 })
 async function canUpload(ctx: QueryCtx, who: ActiveOrg, kind: FileKind) {
   return (
+    kind === "personalReceipt" ||
     mayUpload(who.role, kind) ||
     (["proof", "invoice"].includes(kind) && (await holderAccess(ctx, who)))
   )
@@ -478,6 +490,8 @@ export async function bindFile(
     f.author !== who.authUserId ||
     !ref.trim() ||
     (expected && expected !== f.kind) ||
+    (f.kind === "personalReceipt" &&
+      (expected !== f.kind || !ref.startsWith("claim:expense:") || reader !== who.authUserId)) ||
     f.ref
   )
     throw new Error("Anexo não disponível para este registro.")

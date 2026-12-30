@@ -1,6 +1,16 @@
 import { defineTable } from "convex/server"
 import { v } from "convex/values"
 
+export const fullDifferenceFields = v.object({
+  number: v.string(),
+  series: v.string(),
+  invoiceCents: v.number(),
+  orderCents: v.optional(v.number()),
+  invoiceUnits: v.optional(v.number()),
+  orderUnits: v.optional(v.number()),
+  codes: v.optional(v.boolean()),
+})
+
 export const checkState = v.union(
   v.literal("queued"),
   v.literal("linked"),
@@ -48,6 +58,7 @@ export const fiscalSyncTables = {
     orderId: v.string(),
     state: checkState,
     reason: v.optional(v.string()),
+    difference: v.optional(fullDifferenceFields),
     attempts: v.number(),
     checkedAt: v.optional(v.number()),
     due: v.number(),

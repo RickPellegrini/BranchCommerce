@@ -192,6 +192,28 @@ describe("Lembrete de DAS por empresa", () => {
     await expect(owner.mutation(api.payables.create, request)).rejects.toThrow(/Já existe/)
   })
 
+  it("confirma a competência de uma conta avulsa sem criar outra guia nem registrar pagamento", async () => {
+    const { owner, organizationId, bills, request } = await setup()
+    await owner.mutation(api.payables.create, {
+      ...request,
+      title: "Guia do DAS 12/2024",
+      dasPeriod: undefined,
+    })
+    const billId = (await bills())[0]._id
+    const read = () =>
+      owner.query(api.finance.taxHistory, { organizationId, month: request.dasPeriod })
+    expect((await read()).guideCents).toBeNull()
+    const edit = { organizationId, billId, ...guide, confirmDasPeriod: request.dasPeriod }
+    await expect(
+      owner.mutation(api.payables.edit, { ...edit, confirmDasPeriod: "2024-11" }),
+    ).rejects.toThrow()
+    await owner.mutation(api.payables.edit, edit)
+    expect((await read()).guideCents).toBe(45012)
+    expect(await bills()).toMatchObject([
+      { _id: billId, dasPeriod: request.dasPeriod, recordedCash: false },
+    ])
+  })
+
   it("consulta pagamentos do DAS pela competência mesmo quando pagos com atraso", async () => {
     const { owner, organizationId, request, query, set } = await setup()
     await set(month)
@@ -213,8 +235,12 @@ describe("Lembrete de DAS por empresa", () => {
     await add("IPTU", "2024-12")
     await add("DAS", "2024-11")
     expect((await query()).covered).toBe(false)
-    await add("DAS - Simples Nacional", "2024-12")
+    await add("Pagamento DAS 12/2024", "2024-12")
     expect((await query()).covered).toBe(true)
+    expect(
+      (await owner.query(api.finance.taxHistory, { organizationId, month: "2024-12" })).guideCents,
+    ).toBe(45012)
+    await expect(add("DAS - Simples Nacional", "2024-12")).rejects.toThrow(/DAS/)
     await expect(owner.mutation(api.payables.create, request)).rejects.toThrow(/Já existe/)
   })
 
@@ -234,6 +260,37 @@ describe("Lembrete de DAS por empresa", () => {
     ).rejects.toThrow(/competência/)
     await owner.mutation(api.payables.pay, payment)
     await owner.mutation(api.payables.pay, payment)
+    const categoryId = (await owner.run((ctx) => ctx.db.get(billId)))!.categoryId
+    await expect(
+      owner.mutation(api.finance.addTransaction, {
+        organizationId,
+        categoryId,
+        kind: "expense",
+        date: "2025-01-21",
+        description: "DAS",
+        taxPeriod: request.dasPeriod,
+        amount: guide.amount,
+      }),
+    ).rejects.toThrow(/DAS/)
+    await expect(
+      owner.mutation(api.payables.create, {
+        ...request,
+        requestId: "manual",
+        dasPeriod: undefined,
+        title: "DAS",
+      }),
+    ).rejects.toThrow(/DAS/)
+    await expect(
+      owner.mutation(api.finance.addBill, {
+        organizationId,
+        categoryId,
+        kind: "payable",
+        status: "pending",
+        dueDate: guide.dueDate,
+        amount: guide.amount,
+        title: "DAS",
+      }),
+    ).rejects.toThrow(/DAS/)
     expect(await owner.run((ctx) => ctx.db.query("transactions").take(2))).toMatchObject([
       {
         payableId: billId,

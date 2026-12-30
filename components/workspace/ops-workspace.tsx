@@ -1,13 +1,13 @@
 "use client"
 
-import { useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useSearchParams } from "next/navigation"
 import { useQuery, useMutation } from "convex/react"
 import type { FunctionReturnType } from "convex/server"
 import Link from "next/link"
 import {
   AlertTriangle,
   ArrowRight,
-  Bell,
   BellRing,
   Check,
   ChevronDown,
@@ -26,6 +26,9 @@ import { Button, Input, Section, PageHeader } from "./primitives"
 import { OpsFileLink, uploadOpsFile } from "./ops-files"
 import { formatReais, useBusinessDay } from "./payable-notice"
 import { useFullRead } from "./use-full-read"
+import type { OrganizationRole } from "@/convex/tenant"
+import { allowedPage, routes } from "@/lib/tenant/navigation"
+import { OpsNotifications, reviewRows } from "./ops-notifications"
 
 type Props = { organizationId: Id<"organizations"> }
 type Queue = FunctionReturnType<typeof api.ops.queue>
@@ -77,38 +80,21 @@ function label(data: Queue, id: string) {
 function pending(row: Row) {
   return ["payment", "reimbursement", "full"].includes(row.kind)
 }
-function attention(data: Queue) {
-  return data.rows.filter((r) =>
-    data.isManager
-      ? r.status === "open"
-      : r.status === "approved" ||
-        r.status === "returned" ||
-        r.kind === "discrepancy" ||
-        r.kind === "followup",
-  ).length
-}
-export function OpsBell({ organizationId }: Props) {
-  const data = useQuery(api.ops.queue, { organizationId })
-  const count = data ? attention(data) : 0
-  return (
-    <Link
-      href="/pendencias"
-      className="ops-bell"
-      aria-label={count + " pendências para revisar"}
-      title="Pendências"
-    >
-      <Bell size={18} />
-      {count > 0 && <span>{count > 99 ? "99+" : count}</span>}
-    </Link>
-  )
+export function OpsBell({ organizationId, role }: Props & { role: OrganizationRole }) {
+  if (!allowedPage(role, "queue")) return null
+  return <OpsNotifications organizationId={organizationId} role={role} />
 }
 
 export function OpsOverview({ organizationId }: Props) {
   const data = useQuery(api.ops.queue, { organizationId })
   const { data: alerts, failed } = useFullRead("alerts", organizationId)
   if (!data || (!alerts && !failed)) return <p role="status">Buscando pendências…</p>
-  const count = attention(data)
+  const review = reviewRows(data)
+  const count = review.length
   const a = alerts?.[0]
+  const transfers = alerts?.filter((r) => r.kind === "transfer") ?? []
+  const units = transfers.reduce((n, r) => n + r.quantity, 0)
+  const purchases = (alerts?.length ?? 0) - transfers.length
   if (!count && !failed && !a) return null
   return (
     <div className="ops-overview">
@@ -119,9 +105,7 @@ export function OpsOverview({ organizationId }: Props) {
           </span>
           <span>
             <b>{count === 1 ? "1 pendência para revisar" : count + " pendências para revisar"}</b>
-            <small>
-              {data.rows.find((r) => r.status === "open")?.title ?? "Abrir fila e histórico"}
-            </small>
+            <small>{review[0]?.title ?? "Abrir fila e histórico"}</small>
           </span>
           <ChevronRight size={16} aria-hidden />
         </Link>
@@ -139,15 +123,26 @@ export function OpsOverview({ organizationId }: Props) {
         </Link>
       )}
       {a && alerts && (
-        <Link className="ha-item ha-blue" href="/estoque">
+        <Link className="ha-item ha-blue" href="/estoque?filtro=alert">
           <span className="ha-icon">
             <PackageSearch size={18} aria-hidden />
           </span>
           <span>
-            <b>{a.kind === "purchase" ? "Reposição sugerida" : "Enviar ao Full"}</b>
+            <b>{units ? "Planejar lote Full" : "Revisar reposição"}</b>
             <small>
-              {a.sku} · {a.quantity} un.
-              {alerts.length > 1 ? " · Mais " + (alerts.length - 1) + " sugestões" : ""}
+              {units
+                ? (units === 1
+                    ? "1 unidade para juntar ao próximo lote"
+                    : units +
+                      " un. disponíveis em " +
+                      transfers.length +
+                      (transfers.length === 1 ? " SKU" : " SKUs")) +
+                  (purchases ? " · " + purchases + " para revisar em compras" : "")
+                : a.sku +
+                  " · " +
+                  a.quantity +
+                  " un." +
+                  (purchases > 1 ? " · Mais " + (purchases - 1) + " sugestões" : "")}
             </small>
           </span>
           <ChevronRight size={16} aria-hidden />
@@ -177,7 +172,7 @@ function TaskDetails({
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
-    if (!choice || busy) return
+    if (!choice || busy || (choice === "approve" && !item.canApprove)) return
     setBusy(true)
     warn("")
     const reason = String(form.get("reason") ?? "").trim()
@@ -195,6 +190,9 @@ function TaskDetails({
           ...args,
           action: choice as "approve" | "return" | "reject" | "resolve" | "request" | "assign",
           reason: reason || undefined,
+          ...(item.personalExpense && choice === "approve"
+            ? { account: String(form.get("account") ?? "") }
+            : {}),
           ...(choice === "assign"
             ? { assignee: String(form.get("person")), dueDate: String(form.get("dueDate")) }
             : {}),
@@ -202,7 +200,9 @@ function TaskDetails({
       }
       done(
         choice === "approve"
-          ? "Aprovação registrada. A execução continua no módulo de origem."
+          ? item.kind === "reimbursement"
+            ? "Reembolso aprovado. O financeiro já pode registrar o pagamento."
+            : "Aprovação registrada. A execução continua no módulo de origem."
           : "Decisão registrada no histórico.",
       )
     } catch {
@@ -232,10 +232,12 @@ function TaskDetails({
             href={
               item.stockSync
                 ? item.stockSync === "count"
-                  ? "/reposicao#conferencias-full"
-                  : "/reposicao"
+                  ? routes.automation + "#conferencias-full"
+                  : routes.automation
                 : item.kind === "reimbursement"
-                  ? "/reembolsos"
+                  ? item.status === "approved" && item.dueDate
+                    ? "/financeiro?tab=payables&month=" + item.dueDate.slice(0, 7)
+                    : "/reembolsos"
                   : item.kind === "followup" &&
                       item.area === "finance" &&
                       item.title.startsWith("Conferir compra")
@@ -293,6 +295,17 @@ function TaskDetails({
           )}
           {choice && (
             <>
+              {choice === "approve" && item.personalExpense && (
+                <label>
+                  Conta de pagamento da empresa
+                  <Input
+                    name="account"
+                    required
+                    maxLength={70}
+                    placeholder="Apelido da conta, sem dados bancários"
+                  />
+                </label>
+              )}
               <label>
                 {choice === "approve" ? "Observação opcional" : "Motivo ou orientação"}
                 <Input name="reason" maxLength={600} required={choice !== "approve"} />
@@ -339,7 +352,11 @@ function TaskDetails({
                 disabled={busy}
                 variant={choice === "reject" ? "destructive" : "default"}
               >
-                {busy ? "Salvando…" : "Confirmar e avançar"}
+                {busy
+                  ? "Salvando…"
+                  : item.kind === "reimbursement" && choice === "approve"
+                    ? "Confirmar aprovação do reembolso"
+                    : "Confirmar e avançar"}
               </Button>
             </>
           )}
@@ -350,6 +367,17 @@ function TaskDetails({
   )
 }
 export function TaskQueue({ organizationId }: Props) {
+  const claim = useSearchParams().get("reembolso") ?? ""
+  return (
+    <TaskQueueList
+      key={organizationId + "/" + claim}
+      organizationId={organizationId}
+      claim={claim}
+    />
+  )
+}
+
+function TaskQueueList({ organizationId, claim }: Props & { claim: string }) {
   const today = useBusinessDay()
   const [history, past] = useState(false)
   const data = useQuery(api.ops.queue, { organizationId, ...(history ? { history: true } : {}) })
@@ -357,7 +385,20 @@ export function TaskQueue({ organizationId }: Props) {
   const [status, filterStatus] = useState("")
   const [person, filterPerson] = useState("")
   const [term, search] = useState("")
-  const [selected, select] = useState("")
+  const [selection, select] = useState<string>()
+  // A notification can only expand a visible reimbursement from the active queue.
+  const requested =
+    claim && !history
+      ? data?.rows.find((r) => r.kind === "reimbursement" && r._id === claim)
+      : undefined
+  const selected = selection ?? requested?._id ?? ""
+  const target = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (requested?._id && selection === undefined) {
+      target.current?.focus({ preventScroll: true })
+      target.current?.scrollIntoView?.({ block: "center" })
+    }
+  }, [requested?._id, selection])
   const [due, setDue] = useState("")
   const [msg, notify] = useState("")
   if (!data) return <p role="status">Carregando pendências…</p>
@@ -494,6 +535,11 @@ export function TaskQueue({ organizationId }: Props) {
             <Input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
           </label>
         </div>
+        {claim && selection === undefined && !requested && !history && (
+          <p role="status" className="bc-alert">
+            Este reembolso não está na fila disponível. Confira o histórico ou a empresa ativa.
+          </p>
+        )}
         {msg && (
           <p role="status" className="bc-alert">
             {msg}
@@ -512,6 +558,7 @@ export function TaskQueue({ organizationId }: Props) {
           <section className="ops-line" key={r._id}>
             <button
               className="ops-toggle"
+              ref={requested?._id === r._id ? target : undefined}
               type="button"
               aria-expanded={selected === r._id}
               onClick={() => select(selected === r._id ? "" : r._id)}

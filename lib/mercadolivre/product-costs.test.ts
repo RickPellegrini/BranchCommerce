@@ -460,3 +460,21 @@ describe("Prévia de impostos no início do mês", () => {
     },
   )
 })
+
+it("aplica a faixa mensal à margem e conserva a exceção manual de cada SKU", () => {
+  const sales = make()
+  const f = summarizeCompleted(sales, shipments)
+  const rules = [{ validFrom: "2026-12-01", packaging: 0.5, flexCost: 0, taxRate: 4 }]
+  const result = summarizeProductCosts(
+    sales,
+    f,
+    [versions[0], { ...versions[1], taxRate: 0 }],
+    rules,
+    [],
+    5.25,
+  )
+  expect(result.details["1"].taxes).toBe(5.25)
+  expect(result.details["2"].taxes).toBe(0)
+  expect(result.taxes).toBe(5.25)
+  expect(rules[0].taxRate).toBe(4)
+})

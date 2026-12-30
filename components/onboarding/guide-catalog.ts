@@ -277,7 +277,7 @@ const guides: Guide[] = [
   ),
   moduleGuide(
     "automation",
-    "Reposição e baixas",
+    "Estoque · Sincronização",
     [
       [
         ".fl-fold > summary",
@@ -328,13 +328,17 @@ const guides: Guide[] = [
       [
         ".bc-cards header",
         "Identifique os gastos da empresa",
-        "Confira o cartão usado por você para pagar despesas da empresa.",
+        "Registre uma despesa avulsa que você pagou do próprio bolso. Se já lançou o gasto no cartão vinculado, use Fatura pessoal para evitar duplicidade.",
       ],
-      invoice,
       [
-        '[aria-label="Lançamentos da fatura"]',
-        "Revise os lançamentos",
-        "Confira os valores e os comprovantes antes de solicitar o reembolso. Verifique o que já foi pago.",
+        '[aria-label="Registrar despesa"]',
+        "Envie para aprovação",
+        "Informe categoria, valor, data e motivo. Você pode anexar um comprovante. Confirme o pagamento e envie para a administração.",
+      ],
+      [
+        '[aria-label="Meus pedidos"]',
+        "Acompanhe o reembolso",
+        "Confira o status e corrija o pedido se necessário. Durante a análise, use Copiar mensagem para o gestor para compartilhar o link de acesso restrito.",
       ],
     ],
     [

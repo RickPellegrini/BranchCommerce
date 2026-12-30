@@ -176,3 +176,60 @@ it("isolates a forbidden document but stops on an account-wide denial", async ()
   expect(result?.failures).toBe(1)
   expect(result?.error).toMatch(/permissões/)
 })
+
+it("confere a venda Full com o XML, preserva o vínculo e remove o alerta na nova consulta", async () => {
+  const { run, snapshot, data, owner, organizationId } = await fixture()
+  const order = (data["/orders/search"] as { results: Record<string, unknown>[] }).results[0]
+  Object.assign(order, {
+    total_amount: 130,
+    currency_id: "BRL",
+    buyer: { name: "Não retornar" },
+    order_items: [
+      { quantity: 1, item: { seller_sku: "SKU-A" } },
+      { quantity: 1, item: { seller_sku: "SKU-C" } },
+    ],
+  })
+  let job = await run()
+  const report = await owner.query(api.fiscalSync.status, { organizationId })
+  const alert = report?.issues.find((i) => i.orderId === orderId)
+  expect(alert).toMatchObject({
+    state: "review",
+    reason: "invoice_difference",
+    difference: {
+      number: "12",
+      series: "1",
+      invoiceCents: 12999,
+      orderCents: 13000,
+      invoiceUnits: 3,
+      orderUnits: 2,
+      codes: true,
+    },
+  })
+  expect(JSON.stringify(report)).not.toMatch(/Não retornar|SKU-C/)
+  const page = await owner.query(api.fiscalSync.issuesPage, {
+    organizationId,
+    state: "review",
+    paginationOpts: { numItems: 1, cursor: null },
+  })
+  expect(page.page).toEqual([alert])
+  expect(page.isDone).toBe(false)
+  const before = await snapshot()
+  expect(before.invoice).toMatchObject({ orderId, amountCents: 12999 })
+  for (let i = 0; job?.history && i < 15; i++) {
+    vi.setSystemTime(Date.now() + 2000)
+    job = await run()
+  }
+  Object.assign(order, {
+    total_amount: 129.99,
+    order_items: [
+      { quantity: 1, item: { seller_sku: "SKU-A" } },
+      { quantity: 2, item: { seller_sku: "SKU-B" } },
+    ],
+  })
+  vi.setSystemTime(Date.now() + 16 * 60000)
+  expect(await run()).toMatchObject({ counts: { review: 1, linked: 1 } })
+  const after = await snapshot()
+  expect(after.invoice).toEqual(before.invoice)
+  expect(after.profile).toEqual(before.profile)
+  expect(after.orders.find((o) => o.orderId === orderId)?.difference).toBeUndefined()
+})

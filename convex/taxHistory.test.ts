@@ -232,7 +232,18 @@ describe("Histórico para estimativa de DAS", () => {
     }
     await owner.run((ctx) => ctx.db.patch(id, { description: "DAS · Simples Nacional · 12/2024" }))
     expect((await read()).guideCents).toBe(118300)
-    const duplicate = await owner.mutation(api.finance.addTransaction, { ...input, amount: 22.11 })
+    await expect(
+      owner.mutation(api.finance.addTransaction, { ...input, amount: 22.11 }),
+    ).rejects.toThrow(/DAS/)
+    // Legacy duplicates can predate the write guard and must stay ambiguous.
+    const duplicate = await owner.run((ctx) =>
+      ctx.db.insert("transactions", {
+        ...input,
+        amount: 22.11,
+        userId: "legacy",
+        createdAt: 1,
+      }),
+    )
     expect((await read()).guideCents).toBeNull()
     await owner.run((ctx) => ctx.db.delete(duplicate))
     await owner.mutation(api.finance.startReturnForTransaction, {

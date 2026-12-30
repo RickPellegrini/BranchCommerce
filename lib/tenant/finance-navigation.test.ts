@@ -217,7 +217,7 @@ it("mostra a fatura só uma vez, atravessa a virada do ano e avisa no dia config
   const view = render(page("/dashboard", "home"))
   expect(
     screen.getByRole("link", { name: /Falha na sincronização de estoque/ }).getAttribute("href"),
-  ).toBe("/reposicao")
+  ).toBe("/estoque?aba=sincronizacao")
   expect(screen.getByText(/baixa automática continua desligada/)).toBeTruthy()
   const item = screen.getByRole("link", { name: /Fatura teste/ })
   expect(item.textContent).toContain("434,67")

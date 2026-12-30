@@ -1,4 +1,6 @@
-import { AuthenticatedModulePage } from "@/components/layout/authenticated-module-page"
+import { redirect } from "next/navigation"
+import { routes } from "@/lib/tenant/navigation"
+
 export default function Page() {
-  return <AuthenticatedModulePage module="automation" />
+  redirect(routes.automation)
 }

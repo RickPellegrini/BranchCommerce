@@ -1,3 +1,6 @@
+import { GET as lookupPeriod } from "../workspace-order-audit/route"
+import { paidRevenue } from "@/lib/finance/order-report"
+import { forecastDas, type TaxRow } from "@/lib/finance/das-forecast"
 import { shippingFacts } from "@/lib/mercadolivre/shipping-facts"
 import { getOutcomes } from "@/lib/mercadolivre/outcomes"
 import { api } from "@/convex/_generated/api"
@@ -128,12 +131,57 @@ export async function GET(request: Request) {
           })
           .catch(() => null)
       : []
+    const history = await client.query(api.finance.taxHistory, { organizationId, month })
+    const calculate = (rows: TaxRow[]) =>
+      forecastDas({
+        month,
+        opening: history.opening,
+        rows,
+        baseCents:
+          !summary.complete || !summary.monetaryComplete || summary.gross === null
+            ? null
+            : Math.round(summary.gross * 100),
+        fallbackRate: null,
+      })
+    let tax = history?.opening && Array.isArray(history.rows) ? calculate(history.rows) : null
+    // Fill short gaps on roll-over only for a history sourced entirely from ML.
+    // Historical edits and the official DAS are always kept separate from this provisional rate.
+    if (
+      tax?.missing.length &&
+      tax.missing.length <= 2 &&
+      history.rows.length &&
+      history.rows.every((r) => r.source === "ml" && !tax?.missing.includes(r.month))
+    ) {
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)])
+      const extra = await Promise.all(
+        tax.missing.map(async (period) => {
+          try {
+            const url = new URL(request.url)
+            url.pathname = "/api/ml/workspace-order-audit"
+            url.search = new URLSearchParams({ organizationId, month: period }).toString()
+            const response = await lookupPeriod(
+              new Request(url, { headers: request.headers, signal }),
+            )
+            if (!response.ok) return null
+            const result = await response.json()
+            const cents =
+              result.ok === true ? paidRevenue(result.data, organizationId, period) : null
+            return cents === null ? null : { month: period, cents, source: "ml" as const }
+          } catch {
+            return null
+          }
+        }),
+      )
+      if (extra.every((r) => r !== null)) tax = calculate([...history.rows, ...extra])
+    }
+    const rate = tax?.mode === "automatic" ? tax.rate : null
     const productCosts = summarizeProductCosts(
       summary,
       financial,
       versions,
       defaults,
       credits ?? [],
+      rate,
     )
     stage = "tenant"
     if (!(await access.stillCurrent()))
@@ -141,6 +189,7 @@ export async function GET(request: Request) {
     return jsonOk({
       outcomes: getOutcomes(summary, financial, productCosts),
       productCosts,
+      das: { guideCents: history?.guideCents ?? null, revision: history?.revision ?? 0, rate },
       flexCreditsAvailable: credits !== null,
       ...summary,
       financial,

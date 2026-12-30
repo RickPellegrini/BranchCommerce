@@ -42,6 +42,7 @@ import { formatReais, useBusinessDay } from "./payable-notice"
 import { Button } from "./primitives"
 import { uploadOpsFile, OpsFileLink } from "./ops-files"
 import { CardPaidHistory } from "./card-paid-history"
+import { Reimbursements } from "./reimbursements"
 import "./cards.css"
 
 type Overview = FunctionReturnType<typeof api.cards.overview>
@@ -180,6 +181,7 @@ export function CardsWorkspace({
   const data = useQuery(api.cards.overview, { organizationId })
   const viewKey = "bc:cards:" + organizationId + ":" + section
   const [requested] = useState(() => (section === "cards" ? linkedInvoice() : undefined))
+  const [invoiceMode, setInvoiceMode] = useState(false)
   const [selected, select] = useTabSelection(viewKey, "", false, requested?.card),
     [adding, setAdding] = useState(false)
   if (!data) return <p role="status">Consultando cartões…</p>
@@ -213,11 +215,23 @@ export function CardsWorkspace({
           }}
         />
       )}
-      {!card ? (
+      {mine && !!card && (
+        <div className="cc-strip" role="group" aria-label="Tipo de reembolso">
+          <button type="button" aria-pressed={!invoiceMode} onClick={() => setInvoiceMode(false)}>
+            <ReceiptText size={17} />
+            Despesa avulsa
+          </button>
+          <button type="button" aria-pressed={invoiceMode} onClick={() => setInvoiceMode(true)}>
+            <CreditCard size={17} />
+            Fatura pessoal
+          </button>
+        </div>
+      )}
+      {mine && (!invoiceMode || !card) ? (
+        <Reimbursements key={organizationId} organizationId={organizationId} />
+      ) : !card ? (
         <p className="cc-panel">
-          {mine
-            ? "Você ainda não tem cartão para reembolso. Solicite o cadastro ao Financeiro."
-            : "Nenhum cartão disponível. Cadastre o primeiro cartão para começar."}
+          Nenhum cartão disponível. Cadastre o primeiro cartão para começar.
         </p>
       ) : (
         <>

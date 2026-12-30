@@ -5,13 +5,21 @@ import { forwardShipment, identifier, object, units } from "../mercadolivre/full
 import { apiRoot, type Load, loader, SyncIssue } from "../mercadolivre/full-reader"
 import { shippingFacts } from "../mercadolivre/shipping-facts"
 import { downloadAuthorizedXml } from "./fetch-invoice"
+import { fullDifference, fullSaleFacts, type FullDifference } from "./reconcile-full"
 import { InvalidUpload } from "./parse"
 
 type Scope = { sellerId: string; issuer: string }
 type Window = { from: string; to: string; history: boolean; offset: number; limit?: number }
 type Row = Record<string, unknown>
 export type FullRead =
-  | { status: "authorized"; orderId: string; packId?: string; key: string; bytes: Uint8Array }
+  | {
+      status: "authorized"
+      orderId: string
+      packId?: string
+      key: string
+      bytes: Uint8Array
+      difference?: FullDifference
+    }
   | { status: "canceled"; orderId: string; key?: string }
   | { status: "review" | "pending" | "other"; orderId: string }
 
@@ -155,8 +163,8 @@ export function createFullSource(
     }))
   }
 
-  // Hold only the order references for one page, never the buyer or payment data.
-  let current = new Map<string, Row>()
+  // Hold only references and comparable order facts, never buyer or payment data.
+  let current = new Map<string, Row & { facts: ReturnType<typeof fullSaleFacts> }>()
   let previous:
     | { from: string; to: string; history: boolean; nextOffset: number | null; total: number }
     | undefined
@@ -202,7 +210,7 @@ export function createFullSource(
       (!result.results.length && offset < total)
     )
       throw badPage()
-    const refs = new Map<string, Row>()
+    const refs: typeof current = new Map()
     for (const raw of result.results) {
       const row = object(raw)
       const id = identifier(row.id)
@@ -220,6 +228,7 @@ export function createFullSource(
         canceled: row.cancel_detail != null,
         pack_id: row.pack_id,
         complete: "pack_id" in row,
+        facts: fullSaleFacts(row),
       })
     }
     const next = offset + refs.size
@@ -315,8 +324,27 @@ export function createFullSource(
     if (typeof key !== "string") return review("invoice_key_missing")
     if (invoice.status !== "authorized") return review("invoice_status")
     try {
-      const bytes = await downloadAuthorizedXml(token, signal, scope, invoice, orderId, shipmentId)
-      return { status: "authorized", orderId, ...(packId ? { packId } : {}), key, bytes }
+      const facts = order === cached ? cached.facts : fullSaleFacts(order)
+      let difference: FullDifference | undefined
+      const bytes = await downloadAuthorizedXml(
+        token,
+        signal,
+        scope,
+        invoice,
+        orderId,
+        shipmentId,
+        (file) => {
+          difference = fullDifference(facts, file)
+        },
+      )
+      return {
+        status: "authorized",
+        orderId,
+        ...(packId ? { packId } : {}),
+        key,
+        bytes,
+        difference,
+      }
     } catch (error) {
       if (signal.aborted) throw error
       if (error instanceof SyncIssue && error.status === 404) return absent

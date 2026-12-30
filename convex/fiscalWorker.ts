@@ -6,6 +6,7 @@ import { internal } from "./_generated/api"
 import { archiveFullInvoice } from "./fiscalImport"
 import { accessToken } from "./fullSync"
 import type { checkState } from "./fiscalSyncSchema"
+import type { FullDifference } from "../lib/fiscal/reconcile-full"
 import { createFullSource } from "../lib/fiscal/full-source"
 import { SyncIssue } from "../lib/mercadolivre/full-reader"
 
@@ -14,6 +15,7 @@ type Result = {
   state: Infer<typeof checkState>
   canceledKey?: string
   reason?: string
+  difference?: FullDifference
 }
 type Failure = "access" | "limit" | "source" | "timeout" | "archive"
 
@@ -103,11 +105,19 @@ export const run = internalAction({
               key: record.key,
               bytes: record.bytes,
             })
-            results.push({
-              orderId,
-              reason: saved === "review" ? "archive_conflict" : undefined,
-              state: saved === "review" || saved === "canceled" ? saved : "linked",
-            })
+            // A verified identity link and the XML are preserved even if the
+            // financial values need attention. Reuse the regular review queue.
+            if (saved === "review")
+              results.push({ orderId, state: "review", reason: "archive_conflict" })
+            else if (saved === "canceled") results.push({ orderId, state: "canceled" })
+            else if (record.difference)
+              results.push({
+                orderId,
+                state: "review",
+                reason: "invoice_difference",
+                difference: record.difference,
+              })
+            else results.push({ orderId, state: "linked" })
           } catch {
             // Preserve the queue on a lost acknowledgement. Archive replay is idempotent.
             error = "archive"

@@ -254,6 +254,7 @@ export function ResultsOverview({
   const today = useBusinessDay()
   const loading = !summary && !error
   const result = statement.beforeCredit ?? statement
+  const waitingForDas = !!summary?.das && summary.das.guideCents == null
   const partial = result.total == null
   const cost =
     partial && statement.breakdown.some((r) => r.value != null) ? statement.known : result.total
@@ -272,7 +273,7 @@ export function ResultsOverview({
           : "Custos a conferir"
   const stats = [
     {
-      label: statement.beforeCredit ? "Resultado parcial" : "Resultado",
+      label: statement.beforeCredit || waitingForDas ? "Resultado parcial" : "Resultado",
       value: result.profit == null ? "Em apuração" : money(result.profit),
       icon: TrendingUp,
     },
@@ -369,6 +370,7 @@ export function ResultsOverview({
                     ? "1 pedido entregue"
                     : financial.completed + " pedidos entregues"}
               </span>
+              {waitingForDas && <span>Aguardando guia do DAS</span>}
               {finance && summary && <OrderHighlights summary={summary} />}
               {statement.profit == null ? (
                 <details className="hr-review">
@@ -379,7 +381,9 @@ export function ResultsOverview({
                   {children}
                 </details>
               ) : (
-                <span className="sr-only">Resultado apurado</span>
+                <span className="sr-only">
+                  {waitingForDas ? "Resultado parcial" : "Resultado apurado"}
+                </span>
               )}
               <Link href={"/financeiro?tab=dre&month=" + month}>
                 Ver DRE <ArrowUpRight size={15} aria-hidden />

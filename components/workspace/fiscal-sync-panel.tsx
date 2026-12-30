@@ -1,10 +1,12 @@
 "use client"
 
 import { useState } from "react"
-import { useMutation, useQuery } from "convex/react"
+import { useMutation, usePaginatedQuery, useQuery } from "convex/react"
 import { CloudDownload, RefreshCw } from "lucide-react"
 import { api } from "@/convex/_generated/api"
 import type { Id } from "@/convex/_generated/dataModel"
+import type { FullDifference } from "@/lib/fiscal/reconcile-full"
+import { formatReais } from "./payable-notice"
 import { Button } from "./primitives"
 
 const date = new Intl.DateTimeFormat("pt-BR", {
@@ -48,7 +50,8 @@ const checks: Record<string, string> = {
   xml_location: "Confira o local do XML no Faturador",
   xml_invalid_upload: "Confira a assinatura e o conteúdo do XML",
   xml_validation: "Confira a chave e o protocolo do XML",
-  archive_conflict: "Confira a série, o número e o vínculo no histórico",
+  archive_conflict: "Confira possíveis duplicidades, a série e o vínculo no histórico",
+  invoice_difference: "Nota vinculada com divergência",
 }
 function explainReview(reason: string) {
   if (Object.hasOwn(checks, reason)) return checks[reason]
@@ -60,7 +63,109 @@ function explainReview(reason: string) {
   return reasons.review
 }
 
-export function FiscalSyncPanel({ organizationId }: { organizationId: Id<"organizations"> }) {
+const situations = {
+  review: "Em revisão",
+  canceled: "Cancelamento",
+  retry: "Nova tentativa",
+  pending: "Aguardando nota",
+}
+type Situation = keyof typeof situations
+type Props = {
+  organizationId: Id<"organizations">
+  onInspect: (id: string) => void
+  onImport: (id?: string) => void
+}
+type Issue = {
+  orderId: string
+  state: keyof typeof reasons
+  reason?: string
+  difference?: FullDifference
+}
+function Difference({ value: d }: { value: FullDifference }) {
+  const delta = d.orderCents != null ? d.invoiceCents - d.orderCents : null
+  return (
+    <div className="nf-sync-difference">
+      <b>
+        NF-e nº {d.number} · Série {d.series}
+      </b>
+      {delta != null && delta !== 0 && (
+        <span>
+          Pedido {formatReais(d.orderCents! / 100)} · Nota {formatReais(d.invoiceCents / 100)} ·{" "}
+          {formatReais(Math.abs(delta) / 100)} a {delta > 0 ? "mais" : "menos"} na nota. Confira
+          descontos, frete e outros ajustes.
+        </span>
+      )}
+      {d.invoiceUnits != null && d.orderUnits != null && d.invoiceUnits !== d.orderUnits && (
+        <span>
+          Pedido com {d.orderUnits} un. · Nota com{" "}
+          {d.invoiceUnits.toLocaleString("pt-BR", { maximumFractionDigits: 4 })} un.
+        </span>
+      )}
+      {d.codes && <span>Confira os códigos dos produtos e as quantidades por SKU no XML.</span>}
+    </div>
+  )
+}
+function IssueList({
+  rows,
+  onInspect,
+  onImport,
+}: Pick<Props, "onInspect" | "onImport"> & { rows: Issue[] }) {
+  return (
+    <ul>
+      {rows.map(({ orderId, state, reason, difference }) => (
+        <li key={orderId} className="nf-sync-issue">
+          <div title={reason ? "Referência para suporte · " + reason : undefined}>
+            <b>#{orderId}</b> · {reason ? explainReview(reason) : reasons[state]}
+            {difference && <Difference value={difference} />}
+          </div>
+          <div className="bc-row">
+            <Button size="sm" variant="outline" onClick={() => onInspect(orderId)}>
+              Ver histórico
+            </Button>
+            {(state === "pending" || state === "retry") && (
+              <Button size="sm" variant="outline" onClick={() => onImport(orderId)}>
+                Ver prévia do XML
+              </Button>
+            )}
+            {state === "canceled" && (
+              <Button size="sm" variant="outline" onClick={() => onImport()}>
+                Importar evento
+              </Button>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+function AllIssues({ state, ...props }: Props & { state: Situation }) {
+  const { results, status, loadMore } = usePaginatedQuery(
+    api.fiscalSync.issuesPage,
+    { organizationId: props.organizationId, state },
+    { initialNumItems: 20 },
+  )
+  if (status === "LoadingFirstPage") return <p role="status">Carregando pedidos…</p>
+  return (
+    <>
+      <IssueList {...props} rows={results} />
+      {!results.length && <small role="status">Nenhum pedido nesta situação.</small>}
+      {status !== "Exhausted" && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={status === "LoadingMore"}
+          onClick={() => loadMore(20)}
+        >
+          Carregar mais pedidos
+        </Button>
+      )}
+    </>
+  )
+}
+
+export function FiscalSyncPanel(props: Props) {
+  const { organizationId } = props
+  const [state, setState] = useState<Situation | "">("")
   const data = useQuery(api.fiscalSync.status, { organizationId })
   const refresh = useMutation(api.fiscalSync.refresh)
   const [waiting, setWaiting] = useState(false)
@@ -132,7 +237,8 @@ export function FiscalSyncPanel({ organizationId }: { organizationId: Id<"organi
       {counts && (
         <div className="nf-sync-counts" aria-live="polite">
           <span>
-            <b>{counts.linked}</b> {counts.linked === 1 ? "venda vinculada" : "vendas vinculadas"}
+            <b>{counts.linked}</b> {counts.linked === 1 ? "venda vinculada" : "vendas vinculadas"}{" "}
+            sem alerta
           </span>
           {counts.queued > 0 && (
             <span>
@@ -155,16 +261,28 @@ export function FiscalSyncPanel({ organizationId }: { organizationId: Id<"organi
         <details>
           <summary>Ver pedidos pendentes</summary>
           <small>
-            Até 10 exemplos por situação. Use o número da venda para conferir no Faturador.
-            Cancelamentos exigem o XML do evento.
+            O Full compara o total, a quantidade e os códigos quando o pedido e o XML informam esses
+            dados. Diferenças vão para revisão e preservam o vínculo. Cancelamentos exigem o XML do
+            evento.
           </small>
-          <ul>
-            {issues.map(({ orderId, state, reason }) => (
-              <li key={orderId} title={reason ? "Referência para suporte · " + reason : undefined}>
-                <b>#{orderId}</b> · {reason ? explainReview(reason) : reasons[state]}
-              </li>
-            ))}
-          </ul>
+          {counts &&
+            (state || Object.keys(situations).some((key) => counts[key as Situation] > 10)) && (
+              <div className="bc-row">
+                <select
+                  aria-label="Pendências do Full"
+                  value={state}
+                  onChange={(event) => setState(event.target.value as Situation | "")}
+                >
+                  <option value="">Até 10 por situação</option>
+                  {(Object.keys(situations) as Situation[]).map((key) => (
+                    <option key={key} value={key}>
+                      {situations[key]} ({counts[key]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          {state ? <AllIssues {...props} state={state} /> : <IssueList {...props} rows={issues} />}
           {!!counts?.review && (
             <Button
               size="sm"

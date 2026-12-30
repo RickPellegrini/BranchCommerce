@@ -1,0 +1,186 @@
+.panel {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  container: outlook / inline-size;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.panel > *,
+.panel :is(div, label, span, dd, dt, strong, small) {
+  min-width: 0;
+}
+.panel h2,
+.panel h3 {
+  color: var(--bc-text);
+  font-size: 1.02rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.panel h3 {
+  font-size: 0.95rem;
+}
+.panel small,
+.panel dt,
+.panel p,
+.plot {
+  color: var(--bc-muted);
+  font-size: 0.8rem;
+}
+.panel small {
+  display: block;
+}
+.row,
+.tools,
+.check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+}
+.tools {
+  justify-content: flex-start;
+}
+.tools label {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 12rem;
+  font-weight: 550;
+}
+.tools input {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+}
+.tools small {
+  flex: 3 1 15rem;
+}
+.check {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  cursor: pointer;
+  padding-block: 0.4rem;
+}
+.check input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--bc-accent);
+  flex: none;
+}
+.range {
+  display: flex;
+  gap: 3px;
+  background: var(--bc-bg);
+  border-radius: 0.75rem;
+  padding: 3px;
+}
+.range button {
+  border-radius: 0.55rem;
+  min-height: 44px;
+  padding: 0 0.8rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--bc-muted);
+}
+.range button[aria-pressed="true"] {
+  background: var(--bc-panel);
+  box-shadow: 0 1px 5px #0001;
+  color: var(--bc-accent);
+  outline: 1px solid var(--bc-line);
+}
+.panel :is(button, summary):focus-visible {
+  outline: 2px solid var(--bc-accent);
+  outline-offset: 2px;
+}
+.panel summary {
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding-block: 0.68rem;
+  cursor: pointer;
+  min-height: 44px;
+  color: var(--bc-accent);
+}
+.panel details p {
+  margin: 0.25rem 0 0.6rem;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+.metrics dd {
+  font-size: clamp(1rem, 2.2cqi, 1.35rem);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  margin-top: 0.25rem;
+}
+.metrics dt {
+  font-weight: 500;
+}
+.panel .risk {
+  color: var(--bc-danger);
+  font-weight: 600;
+}
+.panel .note {
+  color: var(--bc-accent);
+  font-weight: 600;
+}
+.capital {
+  display: grid;
+  gap: 0.7rem;
+  border-top: 1px solid var(--bc-line);
+  padding-top: 1rem;
+}
+.timeline {
+  max-height: min(60vh, 32rem);
+  overflow: auto;
+  padding-inline-end: 0.4rem;
+}
+.timeline > div {
+  display: grid;
+  gap: 0.35rem;
+  padding-block: 0.8rem;
+  border-top: 1px solid var(--bc-line);
+}
+.timeline .row > span:first-child {
+  flex: 1 1 10rem;
+}
+.timeline b {
+  font-weight: 600;
+  color: var(--bc-accent);
+}
+.plot {
+  display: grid;
+  gap: 0.2rem;
+}
+.plot svg {
+  width: 100%;
+  height: 5.5rem;
+  color: var(--bc-accent);
+}
+@container outlook (max-width:680px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.9rem 0.65rem;
+  }
+  .range {
+    width: 100%;
+  }
+  .range button {
+    flex: 1;
+    padding: 0 0.15rem;
+  }
+  .panel select {
+    font-size: 1rem;
+  }
+}
+@container outlook (max-width:225px) {
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

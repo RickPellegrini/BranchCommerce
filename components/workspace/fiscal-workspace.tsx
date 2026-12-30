@@ -597,6 +597,9 @@ function Invoice({ organizationId, canImport, row }: { row: FiscalRow } & Fiscal
             {row.items.length > 1 &&
               " · +" + (row.items.length - 1) + (row.items.length === 2 ? " item" : " itens")}
             {row.orderId && " · Pedido ML " + row.orderId}
+            {!row.orderId && !row.canceledAt && (
+              <span className="nf-sync-warning"> · Sem vínculo no ML</span>
+            )}
           </small>
         </span>
         <time dateTime={row.date}>{brDate(row.date)}</time>
@@ -684,13 +687,71 @@ function Invoice({ organizationId, canImport, row }: { row: FiscalRow } & Fiscal
   )
 }
 
+function OrderHistory({
+  organizationId,
+  canImport,
+  orderId,
+  onClose,
+}: FiscalProps & { orderId: string; onClose: () => void }) {
+  const result = useQuery(api.fiscal.orderHistory, { organizationId, orderId })
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => heading.current?.focus(), [orderId])
+  const active = result?.rows.filter((row) => !row.canceledAt) ?? []
+  return (
+    <section className="bc-panel bc-stack" aria-label="Histórico do pedido">
+      <div className="bc-row bc-between">
+        <h2 ref={heading} tabIndex={-1}>
+          Notas do pedido #{orderId}
+        </h2>
+        <Button size="sm" variant="outline" onClick={onClose}>
+          Fechar consulta
+        </Button>
+      </div>
+      <small>
+        Busca no histórico da empresa por vínculo ou referência exata no XML. Uma referência sozinha
+        não confirma o vínculo.
+      </small>
+      {!result ? (
+        <p role="status">Buscando notas…</p>
+      ) : !result.rows.length ? (
+        <p role="status">
+          Nenhuma nota encontrada com este número. Confira também a referência do pacote.
+        </p>
+      ) : (
+        <>
+          {active.length > 1 && (
+            <p role="alert" className="bc-alert">
+              Possível duplicidade. Há {active.length} notas ativas com esse número de pedido ou
+              referência. Confira a série, os itens e os cancelamentos antes de vincular.
+            </p>
+          )}
+          <div>
+            {result.rows.map((row) => (
+              <Invoice
+                key={row._id}
+                organizationId={organizationId}
+                canImport={canImport}
+                row={row}
+              />
+            ))}
+          </div>
+          {result.more && (
+            <small>Mostrando as 10 primeiras notas. Confira as demais no histórico de saída.</small>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 function History({ organizationId, canImport, summary }: FiscalProps & { summary: FiscalSummary }) {
+  const [filter, setFilter] = useState("all")
+  const [lookup, setLookup] = useState("")
   const { results, status, loadMore } = usePaginatedQuery(
     api.fiscal.list,
-    { organizationId },
+    { organizationId, unmatched: filter === "pending" },
     { initialNumItems: 40 },
   )
-  const [filter, setFilter] = useState("all")
   const [search, setSearch] = useState("")
   const [month, setMonth] = useState("")
   const query = folded(search.trim())
@@ -713,7 +774,7 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
     )
   })
   if (status === "LoadingFirstPage") return <p role="status">Carregando documentos…</p>
-  if (!results.length)
+  if (!results.length && !summary.total)
     return (
       <div className="bc-panel bc-empty">
         <FileText size={30} aria-hidden />
@@ -757,14 +818,22 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
           <option value="all">Todas as notas</option>
           <option value="active">Ativas</option>
           <option value="canceled">Canceladas</option>
-          <option value="pending">Ativas sem vínculo no ML</option>
+          <option value="pending">
+            Ativas sem vínculo no ML ({summary.active - summary.matched})
+          </option>
         </select>
+        {/^[1-9]\d{0,23}$/.test(query) && (
+          <Button variant="outline" size="sm" onClick={() => setLookup(query)}>
+            Consultar pedido ou pacote
+          </Button>
+        )}
         {(search || month || filter !== "all") && (
           <Button
             variant="ghost"
             size="sm"
             onClick={() => {
               setSearch("")
+              setLookup("")
               setMonth("")
               setFilter("all")
             }}
@@ -774,6 +843,14 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
         )}
       </div>
       <div>
+        {lookup && lookup === query && (
+          <OrderHistory
+            organizationId={organizationId}
+            canImport={canImport}
+            orderId={lookup}
+            onClose={() => setLookup("")}
+          />
+        )}
         <div className="nf-columns nf-head" aria-hidden>
           <span>Nota fiscal</span>
           <span>Produto</span>
@@ -817,6 +894,7 @@ function History({ organizationId, canImport, summary }: FiscalProps & { summary
 function FiscalContent(props: FiscalProps) {
   const summary = useQuery(api.fiscal.summary, { organizationId: props.organizationId })
   const [panel, setPanel] = useState<"import" | "export">()
+  const [inspect, setInspect] = useState("")
   const [initialOrder, setInitialOrder] = useState<SelectedOrder>()
   const [notice, setNotice] = useState("")
   return (
@@ -862,7 +940,20 @@ function FiscalContent(props: FiscalProps) {
       />
       {summary ? (
         <>
-          {props.canImport && !panel && <FiscalSyncPanel organizationId={props.organizationId} />}
+          {props.canImport && !panel && (
+            <FiscalSyncPanel
+              organizationId={props.organizationId}
+              onInspect={setInspect}
+              onImport={(id) => {
+                setInitialOrder(id ? { id } : undefined)
+                setNotice("")
+                setPanel("import")
+              }}
+            />
+          )}
+          {props.canImport && !panel && inspect && (
+            <OrderHistory {...props} orderId={inspect} onClose={() => setInspect("")} />
+          )}
           {props.canImport && !panel && (
             <Faturador
               organizationId={props.organizationId}

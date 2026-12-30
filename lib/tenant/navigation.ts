@@ -53,7 +53,7 @@ export const routes = {
   suppliers: "/fornecedores",
   purchases: "/compras",
   full: "/envios-full",
-  automation: "/reposicao",
+  automation: "/estoque?aba=sincronizacao",
   cards: "/cartoes",
   reimbursements: "/reembolsos",
   files: "/arquivo-operacional",

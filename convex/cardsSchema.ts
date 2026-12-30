@@ -15,6 +15,9 @@ export const cardBillFields = {
   evidenceFile: v.optional(file),
   cardCycleId: v.optional(v.id("cardCycles")),
   beneficiary: v.optional(v.string()),
+  // Preserve the payment history after a personal reimbursement is reversed.
+  // The bill becomes payable again only after a fresh approval.
+  reimbursementOnHold: v.optional(v.boolean()),
   sourcePurchase: v.optional(v.string()),
   paidCents: v.optional(v.number()),
   stockCents: v.optional(v.number()),

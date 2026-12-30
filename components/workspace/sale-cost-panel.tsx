@@ -22,6 +22,7 @@ type PanelProps = {
   organizationId: Id<"organizations">
   month: string
   costs: SaleCost[]
+  guideCents?: number | null
   productCosts?: ProductCostSummary
 }
 
@@ -29,7 +30,7 @@ export function SaleCostPanel(props: PanelProps) {
   return <PeriodCosts key={props.organizationId + "/" + props.month} {...props} />
 }
 
-function PeriodCosts({ organizationId, month, costs, productCosts }: PanelProps) {
+function PeriodCosts({ organizationId, month, costs, productCosts, guideCents }: PanelProps) {
   const save = useMutation(api.finance.setSaleCosts)
   const [period, setPeriod] = useState(month)
   const [open, setOpen] = useState(false)
@@ -37,7 +38,7 @@ function PeriodCosts({ organizationId, month, costs, productCosts }: PanelProps)
   const [feedback, setFeedback] = useState("")
   const [busy, setBusy] = useState(false)
   const automaticTax = productCosts?.taxes
-  const preview = productCosts?.taxPreview
+  const preview = guideCents == null ? productCosts?.taxPreview : null
   const monthly = costs.find((c) => c.period === month)
   const existing = costs.find((c) => c.period === period)
   const version = existing?.updatedAt ?? null
@@ -47,6 +48,7 @@ function PeriodCosts({ organizationId, month, costs, productCosts }: PanelProps)
   let populated = false
   let invalid = false
   for (const [name, title] of fields) {
+    if (guideCents != null && name === "taxes") continue
     const saved = existing?.[name]
     const text = draft?.values[name] ?? String(saved ?? "")
     if (text === "") {
@@ -89,12 +91,21 @@ function PeriodCosts({ organizationId, month, costs, productCosts }: PanelProps)
           {open ? "Fechar" : "Registrar custos"}
         </Button>
       </div>
-      {monthly?.taxes != null && automaticTax != null && monthly.taxes !== automaticTax && (
+      {guideCents != null && (
         <p className="bc-subtle mt-2">
-          O resultado usa {formatCurrency(automaticTax)} de impostos calculados por venda. O total
-          manual de {formatCurrency(monthly.taxes)} continua salvo e não foi somado.
+          O DAS de {formatCurrency(guideCents / 100)} já está na DRE. Inclua apenas tributos fora da
+          guia em Outras despesas / Ads, sem repetir custos.
         </p>
       )}
+      {guideCents == null &&
+        monthly?.taxes != null &&
+        automaticTax != null &&
+        monthly.taxes !== automaticTax && (
+          <p className="bc-subtle mt-2">
+            O resultado usa {formatCurrency(automaticTax)} de impostos calculados por venda. O total
+            manual de {formatCurrency(monthly.taxes)} continua salvo e não foi somado.
+          </p>
+        )}
       {preview && (
         <p className="mt-3 rounded-lg bg-[var(--bc-soft)] p-3 text-sm">
           <strong>Simulação de imposto · {formatCurrency(preview.total)}</strong>. A alíquota de{" "}
@@ -163,29 +174,32 @@ function PeriodCosts({ organizationId, month, costs, productCosts }: PanelProps)
             }}
           >
             <p className="bc-subtle">
-              Preencha apenas o que souber. Use 0 para confirmar que não houve custo. Em impostos,
-              use a competência das vendas, mesmo que a guia seja paga em outro mês.
+              Preencha apenas o que souber. Use 0 para confirmar que não houve custo.
+              {guideCents == null &&
+                " Em impostos, use a competência das vendas, mesmo que a guia seja paga em outro mês."}
             </p>
             <fieldset disabled={busy || stale} className="grid gap-3 sm:grid-cols-3">
-              {fields.map(([name, , label]) => (
-                <label className="bc-field" key={name}>
-                  {label}
-                  <Input
-                    name={name}
-                    type="number"
-                    min="0"
-                    max="1000000000"
-                    step="0.01"
-                    value={draft?.values[name] ?? existing?.[name] ?? ""}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value
-                      setFeedback("")
-                      setDraft({ version, values: { ...draft?.values, [name]: value } })
-                    }}
-                    placeholder="Opcional"
-                  />
-                </label>
-              ))}
+              {fields
+                .filter(([name]) => guideCents == null || name !== "taxes")
+                .map(([name, , label]) => (
+                  <label className="bc-field" key={name}>
+                    {label}
+                    <Input
+                      name={name}
+                      type="number"
+                      min="0"
+                      max="1000000000"
+                      step="0.01"
+                      value={draft?.values[name] ?? existing?.[name] ?? ""}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value
+                        setFeedback("")
+                        setDraft({ version, values: { ...draft?.values, [name]: value } })
+                      }}
+                      placeholder="Opcional"
+                    />
+                  </label>
+                ))}
             </fieldset>
             <p className="bc-subtle">
               Em cada dia, os valores automáticos completos têm prioridade. Quando faltarem dados,

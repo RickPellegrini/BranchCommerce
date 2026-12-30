@@ -130,7 +130,7 @@ export const resolveDownload = internalQuery({
         (role === "finance" && f.kind !== "label") ||
         (f.ref.startsWith("claim:") &&
           f.reader === authUserId &&
-          ["proof", "invoice"].includes(f.kind)) ||
+          ["proof", "invoice", "personalReceipt"].includes(f.kind)) ||
         (role === "stock" &&
           (f.kind === "label" || (f.kind === "evidence" && f.author === authUserId))) ||
         (role === "purchasing" && f.kind === "invoice" && f.reader === authUserId)

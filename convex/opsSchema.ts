@@ -6,6 +6,7 @@ export const fileKind = v.union(
   v.literal("invoice"),
   v.literal("evidence"),
   v.literal("proof"),
+  v.literal("personalReceipt"),
   v.literal("label"),
   v.literal("boleto"),
   v.literal("statement"),
@@ -44,6 +45,16 @@ export const opsTables = {
     amountCents: v.optional(v.number()),
     author: v.string(),
     beneficiary: v.optional(v.string()),
+    personalExpense: v.optional(
+      v.object({
+        requestId: v.string(),
+        date: v.string(),
+        description: v.string(),
+        category: v.string(),
+        payee: v.string(),
+        billId: v.optional(v.id("bills")),
+      }),
+    ),
     assignee: v.optional(v.string()),
     version: v.number(),
     updatedAt: v.number(),
@@ -54,6 +65,12 @@ export const opsTables = {
     .index("by_org_ref", ["organizationId", "ref"])
     .index("by_org_area_status", ["organizationId", "area", "status"])
     .index("by_org_author", ["organizationId", "author"])
+    .index("by_organizationId_and_author_and_kind", ["organizationId", "author", "kind"])
+    .index("by_organizationId_and_author_and_personalExpense_requestId", [
+      "organizationId",
+      "author",
+      "personalExpense.requestId",
+    ])
     .index("by_org_assignee", ["organizationId", "assignee"]),
   opsEvents: defineTable({
     organizationId,

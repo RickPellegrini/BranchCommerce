@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server"
 import { v, type Infer } from "convex/values"
 import { internal } from "./_generated/api"
 import type { Doc, Id } from "./_generated/dataModel"
@@ -14,7 +15,7 @@ import { fullAccount } from "./fullAccount"
 import { billingAccess } from "./billingAccess"
 import { requireOrgPermission } from "./tenant"
 import { claimRefresh, refreshGuard } from "./integrationAccess"
-import { checkState, syncCounts } from "./fiscalSyncSchema"
+import { checkState, syncCounts, fullDifferenceFields } from "./fiscalSyncSchema"
 import schema from "./schema"
 
 type Job = Doc<"fiscalSyncJobs">
@@ -326,6 +327,7 @@ const result = v.object({
   state: checkState,
   canceledKey: v.optional(v.string()),
   reason: v.optional(v.string()),
+  difference: v.optional(fullDifferenceFields),
 })
 export const complete = internalMutation({
   args: {
@@ -384,7 +386,15 @@ export const complete = internalMutation({
       counts[state]++
       const reason =
         state === "review" && r.reason && /^[a-z_]{3,60}$/.test(r.reason) ? r.reason : undefined
-      await ctx.db.patch(old._id, { state, attempts, reason, checkedAt: now, due: now + delay })
+      const difference = reason === "invoice_difference" ? r.difference : undefined
+      await ctx.db.patch(old._id, {
+        state,
+        attempts,
+        reason,
+        difference,
+        checkedAt: now,
+        due: now + delay,
+      })
     }
     const errors = {
       access: "Confira a conexão e as permissões fiscais do Mercado Livre.",
@@ -473,7 +483,12 @@ export const status = query({
       enabled: v.boolean(),
       report: v.union(v.null(), v.object(reportFields)),
       issues: v.array(
-        v.object({ orderId: v.string(), state: checkState, reason: v.optional(v.string()) }),
+        v.object({
+          orderId: v.string(),
+          state: checkState,
+          reason: v.optional(v.string()),
+          difference: v.optional(fullDifferenceFields),
+        }),
       ),
     }),
   ),
@@ -491,8 +506,45 @@ export const status = query({
         .query("fiscalSyncOrders")
         .withIndex("by_jobId_and_state", (q) => q.eq("jobId", job._id).eq("state", state))
         .take(10)
-      for (const { orderId, reason } of rows) issues.push({ orderId, state, reason })
+      for (const { orderId, reason, difference } of rows)
+        issues.push({ orderId, state, reason, difference })
     }
     return { enabled: true, report: report(job), issues }
+  },
+})
+
+// The status card shows a small sample. Page through every outstanding order
+// by state without returning job identifiers, credentials or buyer details.
+export const issuesPage = query({
+  args: {
+    ...orgArgs,
+    state: v.union(
+      v.literal("review"),
+      v.literal("pending"),
+      v.literal("retry"),
+      v.literal("canceled"),
+    ),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { organizationId, state, paginationOpts }) => {
+    await requireOrgPermission(ctx, "integrations:manage", organizationId)
+    const job =
+      organizationId === getBranchOrganizationId() ? await byOrg(ctx, organizationId) : null
+    const current = job && (await live(ctx))
+    if (!job || !current || !same(current.scope, job))
+      return { page: [], isDone: true, continueCursor: "" }
+    const page = await ctx.db
+      .query("fiscalSyncOrders")
+      .withIndex("by_jobId_and_state", (q) => q.eq("jobId", job._id).eq("state", state))
+      .paginate({ ...paginationOpts, numItems: Math.min(40, paginationOpts.numItems) })
+    return {
+      ...page,
+      page: page.page.map(({ orderId, reason, difference }) => ({
+        orderId,
+        state,
+        reason,
+        difference,
+      })),
+    }
   },
 })
