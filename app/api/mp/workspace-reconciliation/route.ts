@@ -11,17 +11,21 @@ import {
   classifyIntegrationError,
   type IntegrationStage,
 } from "@/lib/mercadolivre/integration-diagnostic"
-import { fetchMlApi, getMlConnectionByAppUser } from "@/lib/mercadolivre/storage"
+import {
+  fetchMlApi,
+  getMlConnectionByAppUser,
+  getValidMlConnection,
+} from "@/lib/mercadolivre/storage"
 import { marketplaceAccess } from "@/lib/mercadolivre/workspace-access"
 import { monthRange } from "@/lib/mercadolivre/workspace-sales-summary"
 import { MP_API } from "@/lib/mercadopago/http"
-import { getMpConnectionByAppUser } from "@/lib/mercadopago/storage"
+import { getMpConnectionByAppUser, getValidMpConnection } from "@/lib/mercadopago/storage"
 
 export const maxDuration = 60
 const maxDetails = 300
 
-// Use only already-authorized credentials. A read of this report never rotates
-// credentials, generates a statement, or writes a sale or a ledger movement.
+// Keep the existing seller grants. Only refresh expired sessions, via the
+// scoped integration. This report never creates sales or ledger entries.
 function activeToken(connection: { accessToken: string; expiresAt: number }) {
   if (
     !connection.accessToken ||
@@ -89,10 +93,12 @@ export async function GET(request: Request) {
       ])
     const [ml, mp] = await readAccounts()
     if (!ml) return jsonError("Conecte a conta do Mercado Livre da empresa.", 409)
+    const renewal = access.manageIntegrations ? { code: "MP_RECONNECT" } : undefined
     if (!mp)
       return jsonError(
         "O administrador precisa conectar o Mercado Pago do vendedor para consultar os repasses.",
         409,
+        renewal,
       )
     if (
       ml.organizationId !== organizationId ||
@@ -105,13 +111,35 @@ export async function GET(request: Request) {
         "Confira se as duas conexões são do mesmo vendedor e estão em produção.",
         409,
       )
-    const mlToken = activeToken(ml)
-    const mpToken = activeToken(mp)
-    if (!mlToken || !mpToken)
+    let mlToken = activeToken(ml)
+    if (!mlToken && ml.refreshToken) {
+      const renewed = await getValidMlConnection(userId, organizationId).catch(() => null)
+      if (
+        renewed?._id === ml._id &&
+        renewed.organizationId === organizationId &&
+        renewed.mlUserId === ml.mlUserId
+      )
+        mlToken = activeToken(renewed)
+    }
+    if (!mlToken) return jsonError("Renove a conexão do Mercado Livre em Configurações.", 409)
+    let mpToken = activeToken(mp)
+    if (!mpToken && mp.refreshToken) {
+      const renewed = await getValidMpConnection(userId, organizationId).catch(() => null)
+      if (
+        renewed?._id === mp._id &&
+        renewed.organizationId === organizationId &&
+        renewed.mpUserId === mp.mpUserId &&
+        renewed.liveMode !== false
+      )
+        mpToken = activeToken(renewed)
+    }
+    if (!mpToken)
       return jsonError(
-        "Peça ao administrador para renovar a conexão do " +
-          (!mlToken ? "Mercado Livre." : "Mercado Pago."),
+        renewal
+          ? "Renove a conexão do Mercado Pago com a conta do vendedor."
+          : "Peça ao administrador para renovar a conexão do Mercado Pago.",
         409,
+        renewal,
       )
 
     stage = "provider"
@@ -156,6 +184,7 @@ export async function GET(request: Request) {
     const payments = orders.flatMap((o) => o.payments?.map((p) => p.id) ?? [])
     const shipments = orders.flatMap((o) => (o.shipping?.id ? [o.shipping.id] : []))
     let blocked = false
+    let needsRenewal = false
     const [details, freight] = await Promise.all([
       detailsById(payments, signal, async (id) => {
         if (blocked) return null
@@ -167,6 +196,7 @@ export async function GET(request: Request) {
           signal,
           headers: { Authorization: `Bearer ${mpToken}`, Accept: "application/json" },
         })
+        if (response.status === 401) needsRenewal = true
         if (response.status === 401 || response.status === 429) blocked = true
         return response.ok ? ((await response.json()) as unknown) : null
       }),
@@ -192,6 +222,12 @@ export async function GET(request: Request) {
       latestMp.liveMode === false
     )
       return jsonError("A conta vinculada mudou. Consulte novamente.", 409)
+    if (needsRenewal)
+      return jsonError(
+        "O Mercado Pago solicitou nova autorização da conta do vendedor.",
+        502,
+        renewal,
+      )
     if (payments.length && !Array.from(details.values()).some(Boolean))
       return jsonError(
         "O Mercado Pago não retornou os pagamentos. Confira o acesso da conta e tente novamente.",

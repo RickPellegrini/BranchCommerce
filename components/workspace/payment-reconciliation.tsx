@@ -188,6 +188,7 @@ function Results({ report }: { report: PaymentReconciliationReport }) {
 function Lookup({ organizationId, month, onReport }: Scope) {
   const [report, setReport] = useState<PaymentReconciliationReport>()
   const [error, setError] = useState("")
+  const [connect, setConnect] = useState(false)
   const [busy, setBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
@@ -196,6 +197,7 @@ function Lookup({ organizationId, month, onReport }: Scope) {
     if (controller.current) return
     const request = new AbortController()
     controller.current = request
+    setConnect(false)
     setBusy(true)
     setReport(undefined)
     setError("")
@@ -208,6 +210,7 @@ function Lookup({ organizationId, month, onReport }: Scope) {
       const body = await response.json()
       if (request.signal.aborted) return
       if (!response.ok && body.ok === false && typeof body.error === "string") {
+        setConnect(body.details?.code === "MP_RECONNECT")
         setError(body.error)
         return
       }
@@ -254,7 +257,9 @@ function Lookup({ organizationId, month, onReport }: Scope) {
               : report.rows.length + " pedidos"
             : busy
               ? "Consultando…"
-              : "Abrir para conferir repasses"}
+              : error
+                ? "Conferência pendente"
+                : "Abrir para conferir repasses"}
         </small>
         <ChevronDown size={16} aria-hidden />
       </summary>
@@ -275,6 +280,12 @@ function Lookup({ organizationId, month, onReport }: Scope) {
         {error && (
           <p className="bc-alert" role="alert">
             {error}
+            {connect ? " " : ""}
+            {connect && (
+              <a className="underline font-semibold" href="/api/mp/connect">
+                Conectar Mercado Pago
+              </a>
+            )}
           </p>
         )}
         {report && <Results report={report} />}

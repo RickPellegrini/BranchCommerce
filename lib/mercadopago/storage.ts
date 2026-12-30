@@ -90,6 +90,15 @@ const REFRESH_THRESHOLD_MS = 600_000
 
 async function refreshConnection(connection: Exclude<MpConnection, null>) {
   const refreshed = await refreshMpAccessToken(connection.refreshToken)
+  if (
+    String(refreshed.user_id) !== connection.mpUserId ||
+    (refreshed.live_mode === false && connection.liveMode !== false) ||
+    !refreshed.access_token ||
+    !refreshed.refresh_token ||
+    !Number.isSafeInteger(refreshed.expires_in) ||
+    refreshed.expires_in <= 0
+  )
+    throw new Error("Renovação do Mercado Pago não confirmada para esta conta.")
   const expiresAt = Date.now() + refreshed.expires_in * 1000
 
   await updateMpTokens({

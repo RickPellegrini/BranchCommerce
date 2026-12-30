@@ -124,3 +124,16 @@ it("sinaliza ao fechamento apenas o relatório confirmado e limpa a seleção ao
   fireEvent.click(screen.getByRole("button", { name: "Atualizar repasses" }))
   expect(onReport).toHaveBeenLastCalledWith(null)
 })
+it("mostra o link para reconectar apenas se a integração permitir", async () => {
+  fetchReport.mockResolvedValueOnce(
+    Response.json(
+      { ok: false, error: "Reconecte a conta do vendedor.", details: { code: "MP_RECONNECT" } },
+      { status: 409 },
+    ),
+  )
+  render(panel())
+  expand()
+  expect(
+    (await screen.findByRole("link", { name: "Conectar Mercado Pago" })).getAttribute("href"),
+  ).toBe("/api/mp/connect")
+})

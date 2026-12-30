@@ -59,7 +59,7 @@ export function dasTitle(period: string) {
 // vendas", a reference to a parcel, or an unrelated tax is not a monthly guide.
 export function dasReference(value: string) {
   const match =
-    /^(?:(?:guia|pagamento|imposto|pgto)(?:\s+do)?[\s·:-]+)?(?:das(?:[\s·:-]+simples\s+nacional)?|simples\s+nacional)(?:[\s·:-]+(?:(0?[1-9]|1[0-2])[/-](20\d\d)|(20\d\d)[/-](0[1-9]|1[0-2])))?$/i.exec(
+    /^(?:(?:guia|pagamento|imposto|pgto)(?:\s+do)?[\s·:-]+)?(?:das(?:[\s·:-]+(?:do\s+)?simples\s+nacional)?|simples\s+nacional)(?:[\s·:-]+(?:(0?[1-9]|1[0-2])[/-](20\d\d)|(20\d\d)[/-](0[1-9]|1[0-2])))?$/i.exec(
       value.trim(),
     )
   if (!match) return null

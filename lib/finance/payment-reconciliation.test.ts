@@ -4,6 +4,7 @@ import { reconcilePayments, reconciliationPage, sellerFreight } from "./payment-
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(),
+  renew: vi.fn(),
   current: vi.fn(),
   ml: vi.fn(),
   mp: vi.fn(),
@@ -18,7 +19,10 @@ vi.mock("@/lib/mercadolivre/storage", () => ({
   getMlConnectionByAppUser: mocks.ml,
   fetchMlApi: mocks.orders,
 }))
-vi.mock("@/lib/mercadopago/storage", () => ({ getMpConnectionByAppUser: mocks.mp }))
+vi.mock("@/lib/mercadopago/storage", () => ({
+  getMpConnectionByAppUser: mocks.mp,
+  getValidMpConnection: mocks.renew,
+}))
 
 const now = new Date("2026-03-03T02:15:00Z")
 const organizationId = "one"
@@ -379,4 +383,25 @@ it("distingue cancelamento sem cobrança de pagamento desconhecido", () => {
   ]) {
     expect(report([row], []).complete).toBe(false)
   }
+})
+it("renova o acesso expirado só para o vendedor da empresa ativa e confere a identidade", async () => {
+  const expired = { ...mp, expiresAt: +now - 1, refreshToken: "private" }
+  mocks.mp.mockResolvedValueOnce(expired)
+  mocks.renew.mockResolvedValueOnce(mp)
+  const response = await GET(request())
+  expect(response.status).toBe(200)
+  expect(mocks.renew).toHaveBeenCalledWith("me", organizationId)
+  expect(JSON.stringify(await response.json())).not.toContain("private")
+})
+it.each([
+  { ...mp, mpUserId: "43" },
+  { ...mp, organizationId: "other" },
+  { ...mp, liveMode: false },
+  { ...mp, _id: "other" },
+  null,
+])("não usa renovação divergente ou ausente %#", async (value) => {
+  mocks.mp.mockResolvedValueOnce({ ...mp, expiresAt: +now - 1, refreshToken: "private" })
+  mocks.renew.mockResolvedValueOnce(value)
+  expect((await GET(request())).status).toBe(409)
+  expect(mocks.fetch).not.toHaveBeenCalled()
 })

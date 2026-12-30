@@ -226,7 +226,15 @@ describe("Histórico para estimativa de DAS", () => {
     const id = await owner.mutation(api.finance.addTransaction, input)
     expect((await read()).guideCents).toBe(118300)
     expect((await read("2025-03")).guideCents).toBeNull()
-    for (const description of ["Imposto das vendas", "DAS 01/2025", "DAS · parcela 1", "IPTU"]) {
+    await owner.run((ctx) => ctx.db.patch(id, { description: "DAS do Simples Nacional · 12/2024" }))
+    expect((await read()).guideCents).toBe(118300)
+    for (const description of [
+      "DAS do Simples Nacional · 01/2025",
+      "Imposto das vendas",
+      "DAS 01/2025",
+      "DAS · parcela 1",
+      "IPTU",
+    ]) {
       await owner.run((ctx) => ctx.db.patch(id, { description }))
       expect((await read()).guideCents).toBeNull()
     }
