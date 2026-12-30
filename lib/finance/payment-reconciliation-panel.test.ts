@@ -120,7 +120,7 @@ it("sinaliza ao fechamento apenas o relatório confirmado e limpa a seleção ao
   const details = document.getElementById("mp-check") as HTMLDetailsElement
   details.open = true
   await screen.findByText("Pedido #123")
-  expect(onReport).toHaveBeenLastCalledWith(report)
+  await waitFor(() => expect(onReport).toHaveBeenLastCalledWith(report))
   fireEvent.click(screen.getByRole("button", { name: "Atualizar repasses" }))
   expect(onReport).toHaveBeenLastCalledWith(null)
 })

@@ -111,7 +111,7 @@ it("preserva a edição em caso de erro e só confirma quando salvo", async () =
   expect(warn()).toBe(true)
   click("Confirmar compra")
   await screen.findByText(/Compra salva em Um/)
-  expect(warn()).toBe(false)
+  await waitFor(() => expect(warn()).toBe(false))
   expect(save.mock.calls[1][0].requestId).toEqual(save.mock.calls[0][0].requestId)
   expect(JSON.stringify(sessionStorage)).not.toContain("Compra teste")
 })
